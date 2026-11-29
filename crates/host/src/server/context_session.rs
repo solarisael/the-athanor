@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 // The adapter holds the same value in `AUTOMATIC_CONTEXT_IO_TIMEOUT_MS`
 // (adapters/omp/house-proof/constants.ts). Change both together.
-const CONTEXT_BUDGET_MS: u64 = 12_000;
+const CONTEXT_BUDGET_MS: u64 = 20_000;
 const COMMIT_RESERVE_MS: u64 = 500;
 
 struct AssemblyLifetime {

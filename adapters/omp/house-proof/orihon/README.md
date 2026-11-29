@@ -117,12 +117,14 @@ An earlier accepted batch can retain its checkpoint if a later batch fails.
 A missing baseline, checkpoint source, or ancestor produces a visible gap.
 
 Capture failures produce a UI warning and a console warning.
+When session preparation or the mode read fails, the warning says no record batch was sent. A write that lost its receipt after dispatch instead reports an unknown outcome.
 Capture failures do not abort ordinary turns in log mode.
 Normal lifecycle boundaries retry from the last accepted checkpoint.
 No new daemon or event spool runs.
 Session attachment reads the mode before normal work starts.
 OMP session persistence does not establish power-loss durability or an fsync guarantee.
 Lifecycle callbacks await each capture batch and its checkpoint.
+After a lifecycle capture reaches the front of its session queue, its mode request gets 10 seconds and each capture write gets 20 seconds, starting at the respective request. Neither response generation nor queue time spends those budgets. Pre-turn capture instead shares the live preparation deadline described below.
 Portable shutdown invokes capture before it detaches the room.
 Listener failures remain visible and do not prevent detachment.
 

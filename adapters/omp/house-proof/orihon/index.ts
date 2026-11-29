@@ -104,6 +104,12 @@ export function errorDetail(error: unknown): string {
   return error instanceof OrganError ? `${error.code}: ${error.message}` : error instanceof Error ? error.message : "unknown failure";
 }
 
+class CapturePreparationError extends Error {
+  constructor(cause: unknown) {
+    super(`Orihon capture preparation failed (${errorDetail(cause)}); no record batch was sent`, { cause });
+  }
+}
+
 // Child sessions are proven by their transcript headers under this session's artifacts directory.
 export function childResolver(ctx: any): ReplayOptions["resolveChild"] {
   let file = "";
@@ -135,14 +141,15 @@ export function installOrihon(pi: any): OrihonCapture {
   }
 
   function failure(ctx: any, error: unknown): void {
-    notify(ctx, `Orihon capture is incomplete (${errorDetail(error)}). The last accepted checkpoint stays in place; a later lifecycle boundary retries it.`, "warning");
+    const detail = error instanceof CapturePreparationError ? error.message : `Orihon capture is incomplete (${errorDetail(error)})`;
+    notify(ctx, `${detail}. The last accepted checkpoint stays in place; a later lifecycle boundary retries it.`, "warning");
   }
 
   async function prepare(ctx: any, requestedMode?: "off" | "log" | "fold", folder: Record<string, unknown> = {}, deadline?: number): Promise<PreparedSession | null> {
     const initial = identity(ctx);
     if (!initial) return null;
     const receipt = await requestOrgan(initial.binding, "orihon_mode",
-      requestedMode ? { mode: requestedMode, ...folder } : {}, { timeoutMs: preparationTimeout(3_000, deadline), write: requestedMode !== undefined });
+      requestedMode ? { mode: requestedMode, ...folder } : {}, { timeoutMs: preparationTimeout(10_000, deadline), write: requestedMode !== undefined });
     const mode = modeReceipt(receipt, initial.binding.spirit, initial.session);
     const current = identity(ctx);
     if (!current || current.key !== initial.key) throw new Error("Orihon session changed before its mode response");
@@ -159,7 +166,8 @@ export function installOrihon(pi: any): OrihonCapture {
   }
 
   async function capture(ctx: any, options: CaptureOptions = {}): Promise<PreparedSession | null> {
-    const prepared = await prepare(ctx, undefined, {}, options.deadline);
+    const prepared = await prepare(ctx, undefined, {}, options.deadline)
+      .catch((error) => { throw new CapturePreparationError(error); });
     if (!prepared?.scope || !prepared.state) return prepared;
     const { binding, session, entries, mode, scope, state } = prepared;
     const records = replayRecords(entries, session, state.baselineId, state.cursor, { ...options, resolveChild: childResolver(ctx) });
@@ -173,7 +181,7 @@ export function installOrihon(pi: any): OrihonCapture {
       if (!stillOwned(ctx, scope)) throw new Error("Orihon replay source changed before dispatch");
       let result: Record<string, unknown>;
       try {
-        result = await requestOrgan(binding, "orihon_capture", params(pending), { timeoutMs: preparationTimeout(10_000, options.deadline), write: true });
+        result = await requestOrgan(binding, "orihon_capture", params(pending), { timeoutMs: preparationTimeout(20_000, options.deadline), write: true });
       } catch (error) {
         if (!(error instanceof OrganError) || error.code !== "prepared_batch_too_large" || pending.length < 2) throw error;
         // Rust knows the redacted size. This refusal occurs before any record is accepted.
@@ -230,7 +238,7 @@ export function installOrihon(pi: any): OrihonCapture {
       if (!current) return Promise.resolve();
       key = current.key;
     } catch (error) {
-      failure(ctx, error);
+      failure(ctx, new CapturePreparationError(error));
       return Promise.resolve();
     }
     return run(ctx, key, {}).then(() => undefined, (error) => failure(ctx, error));
@@ -247,7 +255,7 @@ export function installOrihon(pi: any): OrihonCapture {
       await prepare(ctx);
       return schedule(ctx);
     } catch (error) {
-      failure(ctx, error);
+      failure(ctx, new CapturePreparationError(error));
     }
   }
 

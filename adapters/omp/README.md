@@ -136,6 +136,11 @@ OMP sends normalized turn facts, capability facts, and observed work evidence.
 The Host refreshes lesson rules before context preparation, including replay and timeout paths.
 OMP installs the returned rules into its TTSR manager.
 
+OMP starts the automatic context timer before each model request. The 20-second limit applies to context preparation, not to model generation.
+At turn end, Orihon starts a separate timer for each Host request when it sends the request.
+If capture times out, Orihon keeps the last accepted checkpoint. A later capture resumes from that checkpoint.
+Portable session requests have a separate 9-second limit. Heartbeats continue between turns.
+
 The Host stores prepared turns under `<Host state directory>/context-turns/<digest>.json`.
 It keeps at most 128 resident sessions.
 Visible-turn pruning removes only turns that leave the supplied context window.

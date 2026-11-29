@@ -22,6 +22,10 @@
 //!   pass the room, archived, superseded and type guard: 761 ms.
 //! * The three `SET LOCAL` planner settings below let that scan go parallel:
 //!   105-121 ms with 6-7 workers.
+//! * On the laptop (i7-8550U, 4 cores / 8 threads, 14 674 chunks, 2026-11-29)
+//!   one lane runs in 0.9 s with 4 or 8 workers. Three rooms recalling at once
+//!   finish in 2.9 s with 4 workers each and 4.4 s with 8: workers past the
+//!   physical cores only compete with the other rooms' lanes.
 //!
 //! The settings compensate for one wrong number, not for the planner in
 //! general. `word_similarity` really costs about 60 000 `cpu_operator_cost`
@@ -35,14 +39,26 @@ use super::scope::ScopeFilter;
 use crate::config::AppError;
 use sqlx::PgPool;
 use sqlx::postgres::PgRow;
+use std::sync::LazyLock;
 
 /// One round trip that applies all three planner settings for the lane's
 /// transaction. `set_config(..., true)` is `SET LOCAL`, so the settings end
 /// with the transaction and never leak back into the pooled connection.
+/// `$1` is the worker count from [`lane_parallel_workers`].
 const LANE_PLANNER_SETTINGS: &str = "SELECT \
      set_config('min_parallel_table_scan_size','0',true),\
      set_config('parallel_setup_cost','10',true),\
-     set_config('max_parallel_workers_per_gather','8',true)";
+     set_config('max_parallel_workers_per_gather',$1,true)";
+
+/// Half the logical CPUs, so one lane uses about the physical cores, within
+/// 2..=8. The server's `max_parallel_workers` still caps the total.
+fn lane_parallel_workers() -> &'static str {
+    static WORKERS: LazyLock<String> = LazyLock::new(|| {
+        let logical = std::thread::available_parallelism().map_or(4, usize::from);
+        (logical / 2).clamp(2, 8).to_string()
+    });
+    &WORKERS
+}
 
 /// The lane SQL for `pattern_count` term patterns.
 ///
@@ -110,7 +126,10 @@ pub(crate) async fn content_lane_rows(
 ) -> Result<Vec<PgRow>, AppError> {
     let sql = content_lane_sql_scoped(patterns.len(), &scope.predicate("m", patterns.len() + 6));
     let mut tx = pool.begin().await?;
-    sqlx::query(LANE_PLANNER_SETTINGS).execute(&mut *tx).await?;
+    sqlx::query(LANE_PLANNER_SETTINGS)
+        .bind(lane_parallel_workers())
+        .execute(&mut *tx)
+        .await?;
     let mut lane = sqlx::query(&sql)
         .bind(query)
         .bind(rooms)

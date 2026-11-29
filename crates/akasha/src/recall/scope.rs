@@ -60,6 +60,13 @@ impl ScopeFilter {
 
     /// `AND (...)` over the memories row aliased `alias`, reading the reader
     /// key from placeholder `$param`. Empty only before the axis exists.
+    ///
+    /// The `up` grant is an uncorrelated `ARRAY(SELECT ...)`, so PostgreSQL
+    /// runs it once as an InitPlan and hands the array to parallel workers.
+    /// A correlated `EXISTS` here became a hashed SubPlan, which is
+    /// parallel-restricted: every lane that carries this predicate lost its
+    /// parallel plan, and the content lane ran serially (4.7 s instead of
+    /// 1.0 s on the laptop, 2026-11-29).
     pub(crate) fn predicate(&self, alias: &str, param: usize) -> String {
         if !self.active {
             return String::new();
@@ -68,13 +75,12 @@ impl ScopeFilter {
             " AND ({alias}.operator IS NULL
                   OR {alias}.scope = 'company'
                   OR {alias}.operator = ${param}
-                  OR ({alias}.scope = 'up' AND EXISTS (
-                        SELECT 1
+                  OR ({alias}.scope = 'up' AND {alias}.operator = ANY(ARRAY(
+                        SELECT writer.key
                         FROM operators writer
                         JOIN operators reader ON reader.key = ${param}
-                        WHERE writer.key = {alias}.operator
-                          AND reader.unit @> writer.unit
-                          AND reader.rank > writer.rank)))"
+                        WHERE reader.unit @> writer.unit
+                          AND reader.rank > writer.rank))))"
         )
     }
 

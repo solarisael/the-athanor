@@ -4,7 +4,8 @@
 import { hostHttpEndpoint, HostUnavailable } from "./host.ts";
 
 const SESSION_PATH = "/session";
-const REQUEST_TIMEOUT_MS = 5_000;
+// Keep a stalled request shorter than the Host's 10-second heartbeat interval.
+const REQUEST_TIMEOUT_MS = 9_000;
 
 type Json = Record<string, any>;
 

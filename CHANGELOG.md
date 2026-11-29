@@ -89,9 +89,10 @@ the exact implementation record.
   registered conversation". The dump now runs on a blocking thread. The write
   still waits for the dump and reports its result. Two writes that ask at the
   same time make one dump: the second write waits and reports `fresh`.
-- The automatic context budget is 12 s on every platform. Before this change,
+- The automatic context budget is 20 s on every platform. Before this change,
   the Host kept 2 s off Windows and the adapter kept 8 s. The Host used the
-  earlier deadline, so automatic Recall rarely completed on Linux.
+  earlier deadline, so automatic Recall rarely completed on Linux. OMP stops
+  a `context` handler at 30 s, so the budget stays below that limit.
 - Automatic context works on OMP 19.1. OMP 19.1 removed `settings.get(key)`, so
   each turn from 22 Nov 2026 lost the wake boat, the Recall working set, and the
   Presence contract. The adapter now reads the compaction settings through

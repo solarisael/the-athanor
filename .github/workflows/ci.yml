@@ -19,6 +19,14 @@ jobs:
       - name: Test the Rust workspace
         run: cargo test --workspace --locked
 
+  rust-linux:
+    name: Linux headless Rust workspace
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - run: cargo test --locked --workspace --exclude athanor-pulse
+
   installer-contract:
     name: Native release contract
     runs-on: windows-latest
@@ -48,6 +56,21 @@ jobs:
           [Environment]::SetEnvironmentVariable("PGUSER", $null, "Process")
           [Environment]::SetEnvironmentVariable("PGPASSWORD", $null, "Process")
           bun run test:omp
+
+  house-mcp:
+    name: House MCP adapter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: adapters/house-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Run House MCP unit tests
+        env:
+          ATHANOR_CLIENT_ROOM_DIR: ""
+        run: bun run test
 
   pages:
     name: Public Pages artifact

@@ -403,28 +403,40 @@ mod tests {
 
     #[test]
     fn cutover_shutdown_preserves_only_keeper_harnesses() {
+        fn wait_until(message: &str, mut ready: impl FnMut() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !ready() {
+                assert!(Instant::now() < deadline, "{message}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
         for cutover in [false, true] {
             let temp = tempfile::tempdir().unwrap();
             let program = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
                 .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-            let config = temp.path().join("keeper.json");
-            let completed = temp.path().join("keeper-completed");
-            let script = format!(
-                "& {{ Start-Sleep -Seconds 2; [IO.File]::WriteAllText('{}', 'finished') }}",
-                completed.display().to_string().replace('\'', "''")
-            );
+            // Removal releases both fixtures, including a detached keeper on panic.
+            let hold = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
+            let gate = hold.path().file_name().unwrap().to_str().unwrap();
+            let fixture = |id: &str| {
+                format!(
+                    "& {{ Set-Content -LiteralPath '{id}-ready' -Value ready; \
+                     while (Test-Path -LiteralPath '{gate}') {{ Start-Sleep -Milliseconds 20 }}; \
+                     Set-Content -LiteralPath '{id}-completed' -Value finished }}"
+                )
+            };
             let registry = HarnessRegistry::parse(
                 &serde_json::json!({
                     "format": 1,
                     "harnesses": [
                         {
                             "harnessId": "keeper", "label": "keeper", "program": program,
-                            "arguments": ["-NoProfile", "-Command", script, "--config", config],
+                            "arguments": ["-NoProfile", "-NonInteractive", "-Command", fixture("keeper"), "--config", "keeper.json"],
                             "workspace": temp.path(), "console": "new_window"
                         },
                         {
                             "harnessId": "ordinary", "label": "ordinary", "program": program,
-                            "arguments": ["-NoProfile", "-Command", "Start-Sleep -Seconds 2"],
+                            "arguments": ["-NoProfile", "-NonInteractive", "-Command", fixture("ordinary")],
                             "workspace": temp.path(), "console": "new_window"
                         }
                     ]
@@ -434,20 +446,18 @@ mod tests {
             .unwrap();
             let owner = HarnessOwner::new(registry, "test".into())
                 .with_cutover_state_root(temp.path().to_path_buf());
-            owner.start("keeper").unwrap();
-            owner.start("ordinary").unwrap();
-            let watched = |id: &str| {
-                let pid = owner
-                    .list()
-                    .into_iter()
-                    .find(|status| status.harness_id == id)
-                    .unwrap()
-                    .pid
-                    .unwrap();
-                interactive_process::ProcessWatch::open(pid).unwrap()
+            let start = |id: &str| {
+                let pid = owner.start(id).unwrap()[0].pid.unwrap();
+                let watch = interactive_process::ProcessWatch::open(pid).unwrap();
+                let ready = temp.path().join(format!("{id}-ready"));
+                wait_until(&format!("{id} fixture did not become ready"), || {
+                    assert!(!watch.has_exited().unwrap(), "{id} exited before shutdown");
+                    ready.try_exists().unwrap()
+                });
+                watch
             };
-            let keeper = watched("keeper");
-            let ordinary = watched("ordinary");
+            let keeper = start("keeper");
+            let ordinary = start("ordinary");
             if cutover {
                 let marker = omp_keeper::cutover::marker_path(temp.path());
                 std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
@@ -455,27 +465,23 @@ mod tests {
             }
 
             owner.shutdown();
-            drop(owner);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !ordinary.has_exited().unwrap() {
-                assert!(
-                    Instant::now() < deadline,
-                    "ordinary harness survived shutdown"
-                );
-                thread::sleep(Duration::from_millis(20));
-            }
+            // A kill-on-close job could hide a missed stop if we dropped the owner first.
+            assert!(ordinary.has_exited().unwrap(), "ordinary survived shutdown");
+            assert!(!temp.path().join("ordinary-completed").try_exists().unwrap());
+            let completed = temp.path().join("keeper-completed");
             if cutover {
+                drop(owner);
                 assert!(!keeper.has_exited().unwrap(), "cutover killed its keeper");
+                assert!(!completed.try_exists().unwrap(), "keeper completed before release");
+                hold.close().unwrap();
+                wait_until("released keeper did not exit after the gate opened", || {
+                    keeper.has_exited().unwrap()
+                });
+                assert!(completed.try_exists().unwrap(), "released keeper did not complete");
+            } else {
+                assert!(keeper.has_exited().unwrap(), "keeper survived shutdown");
+                assert!(!completed.try_exists().unwrap());
             }
-            while !keeper.has_exited().unwrap() {
-                assert!(Instant::now() < deadline, "keeper fixture did not exit");
-                thread::sleep(Duration::from_millis(20));
-            }
-            assert_eq!(
-                completed.exists(),
-                cutover,
-                "keeper completion disagrees with shutdown mode"
-            );
         }
     }
 }

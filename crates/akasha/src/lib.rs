@@ -103,6 +103,8 @@ pub use presence::{
     presence_session_write_ledger,
 };
 pub use recall::{RecallResult, recall, refresh_semantic_vocabulary};
+#[doc(hidden)]
+pub use recall::explain_content_lane_for_test;
 pub use remember::{
     MemoryAmendParams, MemoryAmendReceipt, MemoryThreadJoinParams, MemoryThreadJoinReceipt,
     MemoryThreadLeaveParams, MemoryThreadLeaveReceipt, memory_amend, memory_thread_join,

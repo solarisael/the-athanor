@@ -11,6 +11,7 @@ mod semantic_vocabulary;
 mod temporal;
 mod thread_neighbors;
 
+pub use content_lane::explain_content_lane_for_test;
 pub use semantic_vocabulary::refresh_semantic_vocabulary;
 
 use crate::bm25f;

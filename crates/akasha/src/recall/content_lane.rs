@@ -38,7 +38,8 @@
 use super::scope::ScopeFilter;
 use crate::config::AppError;
 use sqlx::PgPool;
-use sqlx::postgres::PgRow;
+use serde_json::Value;
+use sqlx::{Row, postgres::PgRow};
 use std::sync::LazyLock;
 
 /// One round trip that applies all three planner settings for the lane's
@@ -124,10 +125,68 @@ pub(crate) async fn content_lane_rows(
     patterns: &[String],
     excluded_kind: &str,
 ) -> Result<Vec<PgRow>, AppError> {
-    let sql = content_lane_sql_scoped(patterns.len(), &scope.predicate("m", patterns.len() + 6));
+    run_content_lane::<false>(
+        pool,
+        query,
+        rooms,
+        scope,
+        min_similarity,
+        fetch_limit,
+        patterns,
+        excluded_kind,
+        lane_parallel_workers(),
+    )
+    .await
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn explain_content_lane_for_test(
+    pool: &PgPool,
+    query: &str,
+    rooms: &[String],
+    reader: &str,
+    min_similarity: f64,
+    fetch_limit: Option<i64>,
+    patterns: &[String],
+    excluded_kind: &str,
+) -> Result<Value, AppError> {
+    let scope = ScopeFilter::load(pool, Some(reader), &mut Vec::new()).await?;
+    let rows = run_content_lane::<true>(
+        pool,
+        query,
+        rooms,
+        &scope,
+        min_similarity,
+        fetch_limit,
+        patterns,
+        excluded_kind,
+        "4",
+    )
+    .await?;
+    Ok(rows[0].try_get(0)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_content_lane<const EXPLAIN: bool>(
+    pool: &PgPool,
+    query: &str,
+    rooms: &[String],
+    scope: &ScopeFilter,
+    min_similarity: f64,
+    fetch_limit: Option<i64>,
+    patterns: &[String],
+    excluded_kind: &str,
+    workers: &str,
+) -> Result<Vec<PgRow>, AppError> {
+    let mut sql = content_lane_sql_scoped(patterns.len(), &scope.predicate("m", patterns.len() + 6));
+    if EXPLAIN {
+        sql.insert_str(0, "EXPLAIN (FORMAT JSON) ");
+    }
+
     let mut tx = pool.begin().await?;
     sqlx::query(LANE_PLANNER_SETTINGS)
-        .bind(lane_parallel_workers())
+        .bind(workers)
         .execute(&mut *tx)
         .await?;
     let mut lane = sqlx::query(&sql)

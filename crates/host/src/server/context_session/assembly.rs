@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct Assembly {
     pub blocks: Vec<Block>,
     pub activities: Vec<String>,
-    pub warnings: Vec<String>,
+    pub(super) warnings: AssemblyWarnings,
     boat: Option<Value>,
     counsel: Vec<Value>,
 }
@@ -63,7 +63,9 @@ pub(super) async fn assemble(
                         "configuration_load",
                     )
                     .await;
-                    output.warnings.push("Recall Policy Host degraded".into());
+                    output
+                        .warnings
+                        .push("recall_evaluation", "Recall Policy Host degraded".into());
                 }
             }
         }
@@ -87,7 +89,17 @@ pub(super) async fn assemble(
         sieve.then(|| lessons::sieve_once(&mut context.sieves, state, request, plan, cancellation));
     let retrieve = async {
         match refresh {
-            Some(decision) => recall::retrieve(state, meta, request, plan.deadline, decision).await,
+            Some(decision) => {
+                recall::retrieve(
+                    state,
+                    meta,
+                    request,
+                    plan.deadline,
+                    decision,
+                    &mut output.warnings,
+                )
+                .await
+            }
             None => {
                 if let Some(evaluation) = evaluation.as_ref() {
                     telemetry::record(state,meta,request,telemetry::Observation {
@@ -98,7 +110,7 @@ pub(super) async fn assemble(
                 let presentation = cache::latest(saved, BlockKind::RecallContext)
                     .map(|block| block.details["presentation"].clone())
                     .unwrap_or(Value::Null);
-                Ok((None, presentation, Vec::new()))
+                Ok((None, presentation))
             }
         }
     };
@@ -112,13 +124,12 @@ pub(super) async fn assemble(
     let (recall, (kept_ids, receipt)) = tokio::join!(retrieve, sift);
     let mut recalled = Vec::new();
     match recall {
-        Ok((block, presentation, warnings)) => {
+        Ok((block, presentation)) => {
             recalled = materials::recalled(&presentation);
             if let Some(block) = block {
                 output.blocks.push(block);
                 output.activities.push("automatic Recall loaded".into());
             }
-            output.warnings.extend(warnings);
         }
         Err(error) => {
             if let Err(failure) = command(
@@ -136,9 +147,10 @@ pub(super) async fn assemble(
             )
             .await
             {
-                output
-                    .warnings
-                    .push(format!("Recall failure state unavailable: {failure}"));
+                output.warnings.push(
+                    "recall_failure_state",
+                    format!("Recall failure state unavailable: {failure}"),
+                );
             }
             telemetry::record_failure(
                 state,
@@ -152,7 +164,9 @@ pub(super) async fn assemble(
                 "request_parse",
             )
             .await;
-            output.warnings.push("Recall Policy Host degraded".into());
+            output
+                .warnings
+                .push("recall_refresh", "Recall Policy Host degraded".into());
         }
     }
     if (clear || refresh.is_some())
@@ -178,7 +192,9 @@ pub(super) async fn assemble(
         plan.deadline,
     )
     .await;
-    output.warnings.extend(warnings);
+    for warning in warnings {
+        output.warnings.push("orihon_navigation", warning);
+    }
 
     if let Some(content) = navigation {
         if let Some(block) = output
@@ -224,9 +240,10 @@ pub(super) async fn assemble(
         )
         .await
         {
-            output
-                .warnings
-                .push(format!("Presence unavailable: {error}"));
+            output.warnings.push(
+                "presence_unavailable",
+                format!("Presence unavailable: {error}"),
+            );
         }
     }
     Ok(output)
@@ -274,7 +291,7 @@ async fn wake(
                 if cache::commit(state, &meta.sender_session, saved).is_err() {
                     output
                         .warnings
-                        .push("wake receipt durability degraded".into());
+                        .push("wake_checkpoint", "wake receipt durability degraded".into());
                     record_point(
                         state.insula_binding.as_ref(),
                         "host",
@@ -293,7 +310,9 @@ async fn wake(
                     details["memory_id"] = wake["id"].clone();
                 }
             }
-            _ => output.warnings.push("paper boat unavailable".into()),
+            _ => output
+                .warnings
+                .push("paper_boat_unavailable", "paper boat unavailable".into()),
         }
         let board = organ(
             state,
@@ -333,7 +352,9 @@ async fn wake(
                     json!({"mode":"wake","warnings":result["warnings"]}),
                 );
             }
-            Err(_) => output.warnings.push("Anamnesis wake unavailable".into()),
+            Err(_) => output
+                .warnings
+                .push("anamnesis_wake", "Anamnesis wake unavailable".into()),
         }
     }
 }
@@ -628,7 +649,9 @@ async fn prepare_static_blocks(
             }
         }
     } else {
-        output.warnings.push("Context Host degraded".into());
+        output
+            .warnings
+            .push("context_analysis", "Context Host degraded".into());
     }
     if request.fresh_conversation && !saved.woken {
         wake(state, meta, request, saved, context, output).await;
@@ -648,7 +671,9 @@ async fn prepare_static_blocks(
         }
     }
     if bell(state, meta, request, output).await.is_err() {
-        output.warnings.push("Hallway Bell unavailable".into());
+        output
+            .warnings
+            .push("hallway_bell", "Hallway Bell unavailable".into());
     }
     analysis
 }
@@ -661,10 +686,10 @@ async fn house_guide(state: &AppState, output: &mut Assembly) -> String {
     let loaded = crate::routing::load_spellbook(&state.config.room, &pages);
     let Some(spellbook) = loaded.status.spellbook else {
         if pages.is_err() || !loaded.sources.is_empty() {
-            output.warnings.push(format!(
-                "House spellbook refused: {}",
-                loaded.status.errors.join(" ")
-            ));
+            output.warnings.push(
+                "house_spellbook",
+                format!("House spellbook refused: {}", loaded.status.errors.join(" ")),
+            );
         }
         return String::new();
     };

@@ -20,6 +20,19 @@ use serde::{Deserialize, Serialize};
 const CONTEXT_BUDGET_MS: u64 = 20_000;
 const COMMIT_RESERVE_MS: u64 = 500;
 
+#[derive(Default)]
+struct AssemblyWarnings {
+    first_class: Option<&'static str>,
+    messages: Vec<String>,
+}
+
+impl AssemblyWarnings {
+    fn push(&mut self, class: &'static str, message: String) {
+        self.first_class.get_or_insert(class);
+        self.messages.push(message);
+    }
+}
+
 struct AssemblyLifetime {
     cancellation: CancellationToken,
     span: Option<EmitterSpan>,
@@ -327,16 +340,18 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
                 settlement_fields(&identity_fence, meta, &saved, &request.turn_id)?;
             let durable = cache::commit(state, &meta.sender_session, &saved).is_ok();
             if !durable {
-                result
-                    .warnings
-                    .push("native context memo durability degraded".into());
+                result.warnings.push(
+                    "memo_durability",
+                    "native context memo durability degraded".into(),
+                );
             }
-            let outcome = if result.warnings.is_empty() {
-                OutcomeClass::Ok
-            } else {
+            let error_class = result.warnings.first_class;
+            let outcome = if error_class.is_some() {
                 OutcomeClass::Degraded
+            } else {
+                OutcomeClass::Ok
             };
-            let output = json!({"turns":saved.turns,"replayed":false,"activities":result.activities,"warnings":result.warnings,"presenceSettlement":pending,"presenceSettledContractId":settled,"nativeOwned":durable,"adoption":identity.adoption,"adoptionRejection":request.legacy_rejection,"invalidationReason":identity.invalidation,"coverage":report_coverage});
+            let output = json!({"turns":saved.turns,"replayed":false,"activities":result.activities,"warnings":result.warnings.messages,"presenceSettlement":pending,"presenceSettledContractId":settled,"nativeOwned":durable,"adoption":identity.adoption,"adoptionRejection":request.legacy_rejection,"invalidationReason":identity.invalidation,"coverage":report_coverage});
             context.saved = Some(saved);
             if now_ms() >= plan.deadline {
                 end_span(
@@ -349,7 +364,7 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
                         .into(),
                 );
             }
-            end_span(lifetime.span.take(), outcome, None);
+            end_span(lifetime.span.take(), outcome, error_class);
             Ok(output)
         }
         Err(error) => {

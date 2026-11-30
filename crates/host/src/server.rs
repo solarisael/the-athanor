@@ -3734,14 +3734,25 @@ async fn run_receipt_bridge(state: AppState, nats_url: String) {
                                     None,
                                 );
                             }
-                            Ok(ReceiptIngest::Stale | ReceiptIngest::ForeignRoom) => {
+                            Ok(ReceiptIngest::Stale) => {
                                 record_point(
                                     state.insula_binding.as_ref(),
                                     "host",
                                     "host",
                                     "receipt_projection",
                                     OutcomeClass::Refused,
+                                    Some("receipt_stale"),
                                     None,
+                                );
+                            }
+                            Ok(ReceiptIngest::ForeignRoom) => {
+                                record_point(
+                                    state.insula_binding.as_ref(),
+                                    "host",
+                                    "host",
+                                    "receipt_projection",
+                                    OutcomeClass::Refused,
+                                    Some("receipt_foreign_room"),
                                     None,
                                 );
                             }
@@ -3752,7 +3763,7 @@ async fn run_receipt_bridge(state: AppState, nats_url: String) {
                                     "host",
                                     "receipt_projection",
                                     OutcomeClass::Refused,
-                                    None,
+                                    Some("receipt_malformed"),
                                     None,
                                 );
                                 let event = receipt_snapshot(&state, None, receipt_state);

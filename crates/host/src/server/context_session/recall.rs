@@ -272,7 +272,8 @@ pub(super) async fn retrieve(
     request: &ContextPrepareRequest,
     deadline: u64,
     evaluation: &Evaluation,
-) -> Result<(Option<Block>, Value, Vec<String>), String> {
+    notices: &mut AssemblyWarnings,
+) -> Result<(Option<Block>, Value), String> {
     let decision = &evaluation.decision;
     let policy = judge(
         state,
@@ -324,6 +325,11 @@ pub(super) async fn retrieve(
             } else {
                 error.message.clone()
             };
+            let error_class = if budget_spent {
+                "recall_budget_exhausted"
+            } else {
+                "recall_failed"
+            };
             record_point(
                 state.insula_binding.as_ref(),
                 "host",
@@ -334,11 +340,7 @@ pub(super) async fn retrieve(
                 } else {
                     OutcomeClass::Error
                 },
-                Some(if budget_spent {
-                    "recall_budget_exhausted"
-                } else {
-                    "recall_failed"
-                }),
+                Some(error_class),
                 None,
             );
             command(
@@ -377,15 +379,15 @@ pub(super) async fn retrieve(
                 },
             )
             .await;
-            return Ok((
-                None,
-                Value::Null,
-                vec![if budget_spent {
+            notices.push(
+                error_class,
+                if budget_spent {
                     "automatic Recall ran out of budget".into()
                 } else {
                     "automatic Recall failed".into()
-                }],
-            ));
+                },
+            );
+            return Ok((None, Value::Null));
         }
     };
     let baseline = array(&raw["retrievalCandidates"]).to_vec();
@@ -482,15 +484,17 @@ pub(super) async fn retrieve(
         content: format!("<athanor-memories>\nRoom-local Athanor Recall working set ({}; {}).\nThis working set supersedes every earlier Athanor Recall working set in this conversation; use this copy as current.\n{}\n</athanor-memories>", text(&decision["resolvedMode"]), text(&decision["refreshReason"]), serde_json::to_string_pretty(presentation).expect("Recall presentation serializes")),
         details: json!({"found":presentation["found"],"warnings":warnings,"mode":decision["resolvedMode"],"refreshReason":decision["refreshReason"],"viewport":viewport["result"]["diagnostics"],"jev":receipt,"planning":evaluation.planning,"presentation":presentation}), timestamp: now_ms(),
     });
-    let mut notices = Vec::new();
     if policy["mode"] != "off" && !matches!(text(&receipt["status"]), "active" | "shadow") {
-        notices.push(format!(
-            "automatic Recall Jev baseline: {}",
-            text(&receipt["reason"])
-        ));
+        notices.push(
+            "recall_jev_baseline",
+            format!("automatic Recall Jev baseline: {}", text(&receipt["reason"])),
+        );
     }
     if let Some(warning) = warnings.first() {
-        notices.push(format!("automatic Recall warning: {}", text(warning)));
+        notices.push(
+            "recall_viewport_warning",
+            format!("automatic Recall warning: {}", text(warning)),
+        );
     }
     let mut diagnostics = viewport["result"]["diagnostics"].clone();
     diagnostics["jev"] = receipt;
@@ -514,7 +518,7 @@ pub(super) async fn retrieve(
         },
     )
     .await;
-    Ok((block, presentation.clone(), notices))
+    Ok((block, presentation.clone()))
 }
 
 pub(super) fn prepare_viewport(mut raw: Value, reranked: &Value, active: bool) -> Value {

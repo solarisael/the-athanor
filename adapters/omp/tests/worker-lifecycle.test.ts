@@ -532,7 +532,7 @@ describe("project stage admission at the registered task and worker hooks", () =
     expect(workers).toHaveLength(2);
     for (const [index, worker] of workers.entries()) {
       const instructions = fullPrompt(worker);
-      expect(instructions).toContain(root);
+      expect(instructions).toContain(realpathSync.native(root));
       for (const row of index === 0 ? rows : rows.slice(0, -1)) {
         expect(instructions).toContain(row.lesson);
         if (row.proofPattern) expect(instructions).toContain(row.proofPattern);

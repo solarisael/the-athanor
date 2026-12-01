@@ -252,6 +252,7 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
             .runtime
             .lock()
             .await
+            .policy
             .sessions
             .get(&meta.sender_session)
             .is_some_and(RecallPolicySession::has_pending_recovery)
@@ -437,11 +438,10 @@ async fn response(
                 direct: vec![serialize(
                     &outcome(state, meta, RECALL_POLICY_COMMAND_FAILED, Some(failure)).await,
                 )],
-                delta: None,
             };
         }
     };
-    let sequence = state.runtime.lock().await.cursor.sequence;
+    let sequence = state.runtime.lock().await.policy.cursor.sequence;
     let metadata = event_meta_for_projection(
         state,
         Some(meta),
@@ -457,7 +457,6 @@ async fn response(
     event["result"] = result;
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -513,9 +512,6 @@ async fn command(state: &AppState, command: ClientCommand, hash: Value) -> Resul
         body_hash(&hash)?,
     ))
     .await;
-    if let Some(delta) = response.delta {
-        let _ = state.deltas.send(delta);
-    }
     let mut answer = None;
     for raw in response.direct {
         let value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;

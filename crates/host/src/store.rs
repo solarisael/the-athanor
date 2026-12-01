@@ -478,6 +478,8 @@ pub struct HostDurableStore {
     sessions_path: PathBuf,
     commit_path: PathBuf,
     receipts: Vec<DurableReceipt>,
+    #[cfg(test)]
+    pub(crate) before_commit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl HostDurableStore {
@@ -497,6 +499,8 @@ impl HostDurableStore {
             sessions_path: state_dir.join("recall-policy-sessions.json"),
             commit_path: state_dir.join("recall-policy-commit.json"),
             receipts: Vec::new(),
+            #[cfg(test)]
+            before_commit: None,
         };
         store.finish_pending(room_store)?;
 
@@ -565,13 +569,13 @@ impl HostDurableStore {
         ))
     }
 
-    pub fn commit_policy(
+    pub fn record_policy(
         &mut self,
         room_store: &RoomStateStore,
         checkpoint: PolicyCheckpoint,
         receipt: Option<DurableReceipt>,
     ) -> Result<PolicyCheckpoint, String> {
-        self.finish_pending(room_store)?;
+        self.require_no_pending()?;
         room_store.load()?;
 
         let mut receipts = self.receipts.clone();
@@ -590,54 +594,60 @@ impl HostDurableStore {
         };
         commit.validate(&room_store.room)?;
 
+        #[cfg(test)]
+        if let Some(park) = self.before_commit.take() {
+            park();
+        }
+
         // This replacement commits the whole change. Mirrors may lag, never authority.
         atomic_json_write(&self.commit_path, &commit)?;
-
-        if let Err(error) = self.materialize(room_store, &commit) {
-            tracing::warn!(%error, "Recall policy committed; checkpoint recovery is pending");
-        }
 
         self.receipts = commit.receipts;
 
         Ok(commit.checkpoint)
     }
 
-    pub fn finish_pending(&self, room_store: &RoomStateStore) -> Result<(), String> {
+    pub fn finish_pending(&self, room_store: &RoomStateStore) -> Result<bool, String> {
         let bytes = match fs::read(&self.commit_path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(format!("cannot read Host policy recovery record: {error}")),
         };
         let commit: PolicyCommit = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Host policy recovery record is malformed: {error}"))?;
         commit.validate(&room_store.room)?;
 
-        self.materialize(room_store, &commit)
+        self.materialize(room_store, &commit.checkpoint, &commit.receipts)?;
+        Ok(true)
+    }
+
+    pub fn materialize_committed(
+        &self,
+        room_store: &RoomStateStore,
+        checkpoint: &PolicyCheckpoint,
+    ) -> Result<(), String> {
+        self.materialize(room_store, checkpoint, &self.receipts)
     }
 
     fn materialize(
         &self,
         room_store: &RoomStateStore,
-        commit: &PolicyCommit,
+        checkpoint: &PolicyCheckpoint,
+        receipts: &[DurableReceipt],
     ) -> Result<(), String> {
         // Merge policy fields only; later room edits and the manual spirit body are not ours.
-        if room_store.load()? != commit.checkpoint.projection {
-            room_store.write_policy(&commit.checkpoint.projection)?;
+        if room_store.load()? != checkpoint.projection {
+            room_store.write_policy(&checkpoint.projection)?;
         }
 
         atomic_json_write(
             &self.sessions_path,
             &SessionFile {
-                sessions: &commit.checkpoint.sessions,
+                sessions: &checkpoint.sessions,
             },
         )?;
-        atomic_json_write(&self.cursor_path, &commit.checkpoint.cursor)?;
-        atomic_json_write(
-            &self.receipts_path,
-            &ReceiptFile {
-                receipts: &commit.receipts,
-            },
-        )?;
+        atomic_json_write(&self.cursor_path, &checkpoint.cursor)?;
+        atomic_json_write(&self.receipts_path, &ReceiptFile { receipts })?;
         fs::remove_file(&self.commit_path)
             .map_err(|error| format!("cannot retire Host policy recovery record: {error}"))
     }

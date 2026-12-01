@@ -1,5 +1,6 @@
 mod context_session;
 mod native_commands;
+mod policy_commit;
 #[path = "portable.rs"]
 mod portable;
 pub use portable::reference_span;
@@ -18,7 +19,7 @@ use crate::routing::{
     spellbook_write_errors,
 };
 use crate::store::{
-    DurableReceipt, HostDurableStore, PolicyCheckpoint, ProjectionCursor, RoomIdentity,
+    DurableReceipt, HostDurableStore, PolicyCheckpoint, RoomIdentity,
     RoomStateStore, body_hash, state_hash, timestamp,
 };
 use crate::viewport::{ViewportSession, apply_viewport};
@@ -135,14 +136,12 @@ impl KnockPollObservations {
 }
 
 struct RuntimeState {
-    projection: RecallPolicyState,
-    sessions: HashMap<String, RecallPolicySession>,
+    policy: Arc<PolicyCheckpoint>,
+    policy_mirror_pending: bool,
     presence: PresenceRuntime,
     viewport_sessions: HashMap<String, ViewportSession>,
     hallway_inbox_fingerprints: HashMap<String, String>,
     knock_poll: KnockPollObservations,
-    cursor: ProjectionCursor,
-    durable: HostDurableStore,
 }
 
 #[derive(Clone)]
@@ -150,6 +149,7 @@ struct AppState {
     config: Arc<HostConfig>,
     room_store: RoomStateStore,
     runtime: Arc<Mutex<RuntimeState>>,
+    policy_store: Arc<Mutex<HostDurableStore>>,
     context_sessions: Arc<Mutex<context_session::ContextSessions>>,
     chat: Arc<Mutex<ChatLog>>,
     #[cfg(test)]
@@ -227,15 +227,14 @@ impl Host {
                 config: Arc::new(config),
                 room_store,
                 runtime: Arc::new(Mutex::new(RuntimeState {
-                    projection,
-                    sessions,
+                    policy: Arc::new(PolicyCheckpoint { projection, cursor, sessions }),
+                    policy_mirror_pending: false,
                     presence: PresenceRuntime::default(),
                     viewport_sessions: HashMap::new(),
                     hallway_inbox_fingerprints: HashMap::new(),
                     knock_poll: KnockPollObservations::default(),
-                    cursor,
-                    durable,
                 })),
+                policy_store: Arc::new(Mutex::new(durable)),
                 chat: Arc::new(Mutex::new(chat)),
                 #[cfg(test)]
                 chat_write_hook: Arc::new(Mutex::new(None)),
@@ -317,9 +316,9 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "hostApi": protocol::HOST_API_VERSION,
         "websocket_path": format!("{}{DEFAULT_HOST_WS_PATH}", state.config.room_path()),
         "projection_id": RECALL_POLICY_PROJECTION_ID,
-        "version": runtime.cursor.version,
-        "sequence": runtime.cursor.sequence,
-        "state_hash": runtime.cursor.state_hash,
+        "version": runtime.policy.cursor.version,
+        "sequence": runtime.policy.cursor.sequence,
+        "state_hash": runtime.policy.cursor.state_hash,
         "akasha_delivery": receipt_health,
         "insula": state.insula.health(),
     }))
@@ -506,9 +505,6 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 return;
                             }
                         }
-                        if let Some(delta) = responses.delta {
-                            let _ = state.deltas.send(delta);
-                        }
                     }
                     Ok(Message::Close(_)) => return,
                     Ok(Message::Ping(payload)) => {
@@ -567,7 +563,6 @@ fn semantic_command_hash(raw: &Value) -> Result<String, String> {
 
 struct Responses {
     direct: Vec<String>,
-    delta: Option<String>,
 }
 
 async fn process_text(state: &AppState, text: &str) -> Responses {
@@ -581,7 +576,6 @@ async fn process_text(state: &AppState, text: &str) -> Responses {
             );
             return Responses {
                 direct: vec![diagnostic_refusal(state, None, failure).await],
-                delta: None,
             };
         }
     };
@@ -595,7 +589,6 @@ async fn process_text(state: &AppState, text: &str) -> Responses {
             let failure = Failure::new(FailureClass::InputRefused, "malformed_command", message);
             return Responses {
                 direct: vec![diagnostic_refusal(state, projection, failure).await],
-                delta: None,
             };
         }
     };
@@ -614,7 +607,6 @@ async fn process_text(state: &AppState, text: &str) -> Responses {
             .await;
             return Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             };
         }
     };
@@ -631,7 +623,6 @@ async fn process_text(state: &AppState, text: &str) -> Responses {
         .await;
         return Responses {
             direct: vec![serialize(&event)],
-            delta: None,
         };
     }
     execute_command(state, command, command_hash).await
@@ -687,7 +678,6 @@ async fn execute_service_command(
             .await;
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         ClientCommand::PaperBoatReceiptSubscribe { meta } => {
@@ -695,30 +685,10 @@ async fn execute_service_command(
             let snapshot = receipt_snapshot(state, Some(&meta), receipt_state);
             Responses {
                 direct: vec![serialize(&snapshot)],
-                delta: None,
             }
         }
         ClientCommand::Subscribe { meta } | ClientCommand::Resync { meta } => {
-            let mut runtime = state.runtime.lock().await;
-            if let Err(failure) = refresh_from_room_state(state, &mut runtime) {
-                let failed = outcome_with_runtime(
-                    state,
-                    &meta,
-                    RECALL_POLICY_COMMAND_FAILED,
-                    Some(failure),
-                    &runtime,
-                    None,
-                );
-                return Responses {
-                    direct: vec![serialize(&failed)],
-                    delta: None,
-                };
-            }
-            let snapshot = snapshot(state, &meta, &runtime);
-            Responses {
-                direct: vec![serialize(&snapshot)],
-                delta: None,
-            }
+            policy_commit::resync(state, meta).await
         }
         ClientCommand::Acknowledge {
             meta,
@@ -726,8 +696,8 @@ async fn execute_service_command(
             sequence,
         } => {
             let runtime = state.runtime.lock().await;
-            let (kind, failure) = if version == runtime.cursor.version
-                && sequence == runtime.cursor.sequence
+            let (kind, failure) = if version == runtime.policy.cursor.version
+                && sequence == runtime.policy.cursor.sequence
             {
                 (RECALL_POLICY_COMMAND_ACCEPTED, None)
             } else {
@@ -738,173 +708,48 @@ async fn execute_service_command(
                         "stale_acknowledgement",
                         format!(
                             "stale acknowledgement version/sequence {version}/{sequence}; current is {}/{}",
-                            runtime.cursor.version, runtime.cursor.sequence
+                            runtime.policy.cursor.version, runtime.policy.cursor.sequence
                         ),
                     )),
                 )
             };
-            let event = outcome_with_runtime(state, &meta, kind, failure, &runtime, None);
+            let event = policy_outcome(state, &meta, kind, failure, &runtime.policy);
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         ClientCommand::SetRequestedMode {
             meta,
             base_version,
             requested_mode,
-        } => set_requested_mode(state, meta, base_version, requested_mode, command_hash).await,
+        } => policy_commit::set_requested_mode(state, meta, base_version, requested_mode, command_hash).await,
         ClientCommand::JudgedMode { meta, judged } => {
-            let mut runtime = state.runtime.lock().await;
-            let mut sessions = runtime.sessions.clone();
-            let session = sessions
-                .entry(meta.sender_session.clone())
-                .or_insert_with(|| RecallPolicySession::fresh(&runtime.projection));
-            session.judge_mode(judged.mode);
-            let saved = runtime
-                .durable
-                .finish_pending(&state.room_store)
-                .and_then(|()| runtime.durable.save_sessions(&sessions));
-
-            if let Err(message) = saved {
-                let failed = outcome_with_runtime(
-                    state,
-                    &meta,
-                    RECALL_POLICY_COMMAND_FAILED,
-                    Some(Failure::new(
-                        FailureClass::Configuration,
-                        "policy_store_failed",
-                        message,
-                    )),
-                    &runtime,
-                    None,
-                );
-                return Responses {
-                    direct: vec![serialize(&failed)],
-                    delta: None,
-                };
-            }
-            runtime.sessions = sessions;
-
-            // The judgment moves no projection field, so the reply is the
-            // standing snapshot: the caller sees the state it is judging for.
-            let snapshot = snapshot(state, &meta, &runtime);
-            Responses {
-                direct: vec![serialize(&snapshot)],
-                delta: None,
-            }
+            policy_commit::judge(state, meta, judged.mode).await
         }
         ClientCommand::Evaluate { meta, facts } => {
-            let mut runtime = state.runtime.lock().await;
-            if let Some(response) = idempotency_response(state, &runtime, &meta, &command_hash) {
-                return response;
-            }
-            let requested_mode = runtime.projection.requested_mode;
-            let mut sessions = runtime.sessions.clone();
-            let session = sessions
-                .entry(meta.sender_session.clone())
-                .or_insert_with(|| RecallPolicySession::fresh(&runtime.projection));
-            let decision = session.evaluate(requested_mode, facts);
-            let next = session.projection(timestamp());
-            commit_change(
-                state,
-                &mut runtime,
-                &meta,
-                command_hash,
-                next,
-                sessions,
-                Some(decision),
-            )
+            policy_commit::change_session(state, meta, command_hash, None, move |session, mode| {
+                Some(session.evaluate(mode, facts))
+            }).await
         }
         ClientCommand::CompleteRefresh { meta, refresh } => {
-            let mut runtime = state.runtime.lock().await;
-            if let Some(response) = idempotency_response(state, &runtime, &meta, &command_hash) {
-                return response;
-            }
-            let mut sessions = runtime.sessions.clone();
-            let session = sessions
-                .entry(meta.sender_session.clone())
-                .or_insert_with(|| RecallPolicySession::fresh(&runtime.projection));
-            session.complete_refresh(refresh, timestamp());
-            let next = session.projection(timestamp());
-            commit_change(
-                state,
-                &mut runtime,
-                &meta,
-                command_hash,
-                next,
-                sessions,
-                None,
-            )
+            policy_commit::change_session(state, meta, command_hash, None, move |session, _| {
+                session.complete_refresh(refresh, timestamp());
+                None
+            }).await
         }
         ClientCommand::FailRefresh { meta, reason } => {
-            let mut runtime = state.runtime.lock().await;
-            if let Some(response) = idempotency_response(state, &runtime, &meta, &command_hash) {
-                return response;
-            }
-            let mut sessions = runtime.sessions.clone();
-            let session = sessions
-                .entry(meta.sender_session.clone())
-                .or_insert_with(|| RecallPolicySession::fresh(&runtime.projection));
-            session.fail_refresh(&reason, timestamp());
-            let next = session.projection(timestamp());
-            commit_change(
-                state,
-                &mut runtime,
-                &meta,
-                command_hash,
-                next,
-                sessions,
-                None,
-            )
+            policy_commit::change_session(state, meta, command_hash, None, move |session, _| {
+                session.fail_refresh(&reason, timestamp());
+                None
+            }).await
         }
         ClientCommand::InvalidateAfterCompaction { meta, summary } => {
-            let mut context = context_session::session(state, &meta.sender_session).await;
-            let mut runtime = state.runtime.lock().await;
-            if let Some(response) = idempotency_response(state, &runtime, &meta, &command_hash) {
-                return response;
-            }
-            if let Err(message) =
-                context_session::invalidate(state, &meta.sender_session, &mut context)
-            {
-                let event = outcome_with_runtime(
-                    state,
-                    &meta,
-                    RECALL_POLICY_COMMAND_FAILED,
-                    Some(Failure::new(
-                        FailureClass::Configuration,
-                        "context_cache_failed",
-                        message,
-                    )),
-                    &runtime,
-                    None,
-                );
-                return Responses {
-                    direct: vec![serialize(&event)],
-                    delta: None,
-                };
-            }
-            let mut sessions = runtime.sessions.clone();
-            let session = sessions
-                .entry(meta.sender_session.clone())
-                .or_insert_with(|| RecallPolicySession::fresh(&runtime.projection));
-            session.invalidate_after_compaction(&summary);
-            let next = session.projection(timestamp());
-            let response = commit_change(
-                state,
-                &mut runtime,
-                &meta,
-                command_hash,
-                next,
-                sessions,
-                None,
-            );
-
-            if response.delta.is_some() {
-                runtime.viewport_sessions.remove(&meta.sender_session);
-            }
-
-            response
+            // Context preparation already holds this guard when it calls policy commands.
+            let context = context_session::session(state, &meta.sender_session).await;
+            policy_commit::change_session(state, meta, command_hash, Some(context), move |session, _| {
+                session.invalidate_after_compaction(&summary);
+                None
+            }).await
         }
         ClientCommand::AnalyzeContext { meta, request } => {
             let mut runtime = state.runtime.lock().await;
@@ -916,7 +761,7 @@ async fn execute_service_command(
             let analysis = match analyze_context(&meta.sender_room, request, last_nudge_band) {
                 Ok(analysis) => analysis,
                 Err(error) => {
-                    let failed = outcome_with_runtime(
+                    let failed = policy_outcome(
                         state,
                         &meta,
                         RECALL_POLICY_COMMAND_FAILED,
@@ -925,12 +770,10 @@ async fn execute_service_command(
                             "invalid_context_request",
                             error.to_string(),
                         )),
-                        &runtime,
-                        None,
+                        &runtime.policy,
                     );
                     return Responses {
                         direct: vec![serialize(&failed)],
-                        delta: None,
                     };
                 }
             };
@@ -949,7 +792,7 @@ async fn execute_service_command(
                     &meta.idempotency_key,
                     CONTEXT_ANALYZED,
                     CONTEXT_PROJECTION_ID,
-                    runtime.cursor.sequence,
+                    runtime.policy.cursor.sequence,
                     body_hash(
                         &serde_json::to_value(&analysis).expect("context analysis serializes"),
                     )
@@ -960,7 +803,6 @@ async fn execute_service_command(
             };
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         ClientCommand::ApplyRecallViewport { meta, result, mode } => {
@@ -981,7 +823,7 @@ async fn execute_service_command(
                     &meta.idempotency_key,
                     CONTEXT_VIEWPORTED,
                     CONTEXT_PROJECTION_ID,
-                    runtime.cursor.sequence,
+                    runtime.policy.cursor.sequence,
                     body_hash(
                         &serde_json::to_value(&viewport).expect("viewport result serializes"),
                     )
@@ -992,7 +834,6 @@ async fn execute_service_command(
             };
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         ClientCommand::ProjectHallwayInbox { meta } => project_hallway_inbox(state, meta).await,
@@ -1077,7 +918,7 @@ async fn execute_service_command(
             shell_response(state, meta, json!({ "reminder": reminder })).await
         }
         ClientCommand::ChatSubscribe { meta } => {
-            let sequence = state.runtime.lock().await.cursor.sequence;
+            let sequence = state.runtime.lock().await.policy.cursor.sequence;
             let chat = state.chat.lock().await;
             let event = chat_event(
                 state,
@@ -1089,7 +930,6 @@ async fn execute_service_command(
             );
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         ClientCommand::ChatSay { meta, payload } => {
@@ -1204,7 +1044,7 @@ async fn write_chat<T: Send + 'static>(
         return Err("the room is closing; chat changes are no longer accepted".into());
     }
 
-    let sequence = state.runtime.lock().await.cursor.sequence;
+    let sequence = state.runtime.lock().await.policy.cursor.sequence;
     let mut chat = state.chat.clone().lock_owned().await;
     #[cfg(test)]
     let hook = state.chat_write_hook.lock().await.take();
@@ -1278,7 +1118,6 @@ fn chat_appended(
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -1293,7 +1132,7 @@ async fn chat_refusal(state: &AppState, meta: &CommandMeta, failure: Failure) ->
             &meta.idempotency_key,
             CHAT_COMMAND_REFUSED,
             CHAT_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             failure_hash,
             new_id(),
         ),
@@ -1304,7 +1143,6 @@ async fn chat_refusal(state: &AppState, meta: &CommandMeta, failure: Failure) ->
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -1437,7 +1275,7 @@ async fn open_presence_frame(
                 OutcomeClass::Refused,
                 Some("not_authenticated"),
             );
-            return presence_refusal_sync(state, &meta, failure, runtime.cursor.sequence);
+            return presence_refusal_sync(state, &meta, failure, runtime.policy.cursor.sequence);
         }
     };
     let carried = match adopt_presence_from_store(state, &mut runtime, &meta.sender_session).await {
@@ -1454,7 +1292,7 @@ async fn open_presence_frame(
                 "presence_session_load",
                 format!("Presence store read failed: {error}"),
             );
-            return presence_refusal_sync(state, &meta, failure, runtime.cursor.sequence);
+            return presence_refusal_sync(state, &meta, failure, runtime.policy.cursor.sequence);
         }
     };
     let binding = authentication.binding.clone();
@@ -1477,7 +1315,7 @@ async fn open_presence_frame(
         &meta,
         PRESENCE_OPENED,
         result.map(PresenceResult::Open),
-        runtime.cursor.sequence,
+        runtime.policy.cursor.sequence,
     )
 }
 
@@ -1573,12 +1411,12 @@ async fn compile_presence_turn(
             "presence_session_load",
             format!("Presence store read failed: {error}"),
         );
-        return presence_refusal_sync(state, &meta, failure, runtime.cursor.sequence);
+        return presence_refusal_sync(state, &meta, failure, runtime.policy.cursor.sequence);
     }
     let binding = match presence_binding_for_live_frame(state, &meta, &runtime) {
         Ok(binding) => binding,
         Err(failure) => {
-            return presence_refusal_sync(state, &meta, failure, runtime.cursor.sequence);
+            return presence_refusal_sync(state, &meta, failure, runtime.policy.cursor.sequence);
         }
     };
     let result = runtime
@@ -1599,7 +1437,7 @@ async fn compile_presence_turn(
         &meta,
         PRESENCE_COMPILED,
         result.map(PresenceResult::Compile),
-        runtime.cursor.sequence,
+        runtime.policy.cursor.sequence,
     )
 }
 
@@ -1612,7 +1450,7 @@ async fn settle_presence_turn(
     let binding = match presence_binding_for_live_frame(state, &meta, &runtime) {
         Ok(binding) => binding,
         Err(failure) => {
-            return presence_refusal_sync(state, &meta, failure, runtime.cursor.sequence);
+            return presence_refusal_sync(state, &meta, failure, runtime.policy.cursor.sequence);
         }
     };
     let result = runtime
@@ -1633,7 +1471,7 @@ async fn settle_presence_turn(
         &meta,
         PRESENCE_SETTLED,
         result.map(PresenceResult::Settle),
-        runtime.cursor.sequence,
+        runtime.policy.cursor.sequence,
     )
 }
 
@@ -1655,7 +1493,7 @@ async fn close_presence_frame(
             "presence_session_load",
             format!("Presence store read failed: {error}"),
         );
-        return presence_refusal_sync(state, &meta, failure, runtime.cursor.sequence);
+        return presence_refusal_sync(state, &meta, failure, runtime.policy.cursor.sequence);
     }
     // The ledger leaves memory with the session; read it before the close.
     let ledger = runtime
@@ -1689,7 +1527,7 @@ async fn close_presence_frame(
         &meta,
         PRESENCE_CLOSED,
         result.map(PresenceResult::Close),
-        runtime.cursor.sequence,
+        runtime.policy.cursor.sequence,
     )
 }
 
@@ -1719,7 +1557,6 @@ fn presence_response(
             };
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         Err(error) => {
@@ -1775,7 +1612,6 @@ fn presence_refusal_sync(
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -1823,7 +1659,6 @@ async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses
         .await;
         return Responses {
             direct: vec![serialize(&failed)],
-            delta: None,
         };
     };
     let inbox = match hallway_inbox(
@@ -1860,7 +1695,6 @@ async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses
             .await;
             return Responses {
                 direct: vec![serialize(&failed)],
-                delta: None,
             };
         }
     };
@@ -1885,7 +1719,7 @@ async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses
             &meta.idempotency_key,
             HALLWAY_INBOX_PROJECTED,
             HALLWAY_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             fingerprint,
             new_id(),
         ),
@@ -1903,7 +1737,6 @@ async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses
     );
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -1964,7 +1797,6 @@ async fn akasha_failed(state: &AppState, meta: &CommandMeta, failure: Failure) -
     let failed = outcome(state, meta, AKASHA_COMMAND_FAILED, Some(failure)).await;
     Responses {
         direct: vec![serialize(&failed)],
-        delta: None,
     }
 }
 
@@ -2037,7 +1869,7 @@ async fn query_akasha_recall(
             &meta.idempotency_key,
             AKASHA_RECALL_RESULT,
             AKASHA_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             body_hash(&result).expect("Akasha recall result hashes"),
             new_id(),
         ),
@@ -2045,7 +1877,6 @@ async fn query_akasha_recall(
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -2114,7 +1945,7 @@ async fn query_akasha_lessons(
             &meta.idempotency_key,
             AKASHA_LESSON_RESULT,
             AKASHA_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             body_hash(&result).expect("Akasha lesson result hashes"),
             new_id(),
         ),
@@ -2122,7 +1953,6 @@ async fn query_akasha_lessons(
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -2152,7 +1982,6 @@ async fn claim_hallway_knock(state: &AppState, meta: CommandMeta) -> Responses {
         .await;
         return Responses {
             direct: vec![serialize(&failed)],
-            delta: None,
         };
     };
     match hallway_knock_claim(
@@ -2194,7 +2023,7 @@ async fn claim_hallway_knock(state: &AppState, meta: CommandMeta) -> Responses {
                     &meta.idempotency_key,
                     HALLWAY_KNOCK_CLAIMED,
                     HALLWAY_PROJECTION_ID,
-                    runtime.cursor.sequence,
+                    runtime.policy.cursor.sequence,
                     body_hash(&result_value).expect("Hallway Knock claim hashes"),
                     new_id(),
                 ),
@@ -2202,7 +2031,6 @@ async fn claim_hallway_knock(state: &AppState, meta: CommandMeta) -> Responses {
             };
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         Err(error) => {
@@ -2243,7 +2071,6 @@ async fn settle_hallway_knock(
         .await;
         return Responses {
             direct: vec![serialize(&failed)],
-            delta: None,
         };
     };
     match hallway_knock_settle(
@@ -2271,7 +2098,7 @@ async fn settle_hallway_knock(
                     &meta.idempotency_key,
                     HALLWAY_KNOCK_SETTLED,
                     HALLWAY_PROJECTION_ID,
-                    runtime.cursor.sequence,
+                    runtime.policy.cursor.sequence,
                     body_hash(&result_value).expect("Hallway Knock settlement hashes"),
                     new_id(),
                 ),
@@ -2280,7 +2107,6 @@ async fn settle_hallway_knock(
             end_span(span, OutcomeClass::Ok, None);
             Responses {
                 direct: vec![serialize(&event)],
-                delta: None,
             }
         }
         Err(error) => {
@@ -2338,7 +2164,6 @@ async fn hallway_knock_error(
     let event = outcome(state, meta, kind, Some(failure)).await;
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -2353,7 +2178,7 @@ async fn routing_response(state: &AppState, meta: CommandMeta, result: Value) ->
             &meta.idempotency_key,
             ROUTING_RESULT,
             ROUTING_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             body_hash(&result).expect("routing result hashes"),
             event_id,
         ),
@@ -2361,7 +2186,6 @@ async fn routing_response(state: &AppState, meta: CommandMeta, result: Value) ->
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -2381,7 +2205,7 @@ async fn lineage_response(
             &meta.idempotency_key,
             LINEAGE_NORMALIZED,
             LINEAGE_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             body_hash(&result).expect("lineage memories hash"),
             new_id(),
         ),
@@ -2390,7 +2214,6 @@ async fn lineage_response(
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -2404,7 +2227,7 @@ async fn shell_response(state: &AppState, meta: CommandMeta, result: Value) -> R
             &meta.idempotency_key,
             SHELL_RESULT,
             SHELL_PROJECTION_ID,
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             body_hash(&result).expect("shell result hashes"),
             new_id(),
         ),
@@ -2412,7 +2235,6 @@ async fn shell_response(state: &AppState, meta: CommandMeta, result: Value) -> R
     };
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }
 
@@ -2737,286 +2559,6 @@ fn invalid_routing_request(kind: &str, error: serde_json::Error) -> Value {
     })
 }
 
-async fn set_requested_mode(
-    state: &AppState,
-    meta: CommandMeta,
-    base_version: u64,
-    requested_mode: protocol::RecallRequestedMode,
-    command_hash: String,
-) -> Responses {
-    let mut runtime = state.runtime.lock().await;
-    if let Some(response) = idempotency_response(state, &runtime, &meta, &command_hash) {
-        return response;
-    }
-    if let Err(failure) = refresh_from_room_state(state, &mut runtime) {
-        let failed = outcome_with_runtime(
-            state,
-            &meta,
-            RECALL_POLICY_COMMAND_FAILED,
-            Some(failure),
-            &runtime,
-            None,
-        );
-        return Responses {
-            direct: vec![serialize(&failed)],
-            delta: None,
-        };
-    }
-    if base_version != runtime.cursor.version {
-        let refusal = outcome_with_runtime(
-            state,
-            &meta,
-            RECALL_POLICY_COMMAND_REFUSED,
-            Some(Failure::new(
-                FailureClass::Conflict,
-                "stale_base_version",
-                format!(
-                    "stale base_version {base_version}; current version is {}",
-                    runtime.cursor.version
-                ),
-            )),
-            &runtime,
-            None,
-        );
-        if let Err(error) = runtime.durable.save_receipt(DurableReceipt {
-            idempotency_key: meta.idempotency_key.clone(),
-            body_hash: command_hash,
-            outcome: refusal.clone(),
-            stored_at: timestamp(),
-        }) {
-            tracing::warn!(%error, "Recall policy refusal receipt was not persisted");
-        }
-        return Responses {
-            direct: vec![serialize(&refusal)],
-            delta: None,
-        };
-    }
-    let next = apply_requested_mode(&runtime.projection, requested_mode, timestamp());
-    let sessions = runtime.sessions.clone();
-    commit_change(
-        state,
-        &mut runtime,
-        &meta,
-        command_hash,
-        next,
-        sessions,
-        None,
-    )
-}
-
-fn refresh_from_room_state(state: &AppState, runtime: &mut RuntimeState) -> Result<(), Failure> {
-    runtime
-        .durable
-        .finish_pending(&state.room_store)
-        .map_err(|message| {
-            Failure::new(FailureClass::Configuration, "policy_store_failed", message)
-        })?;
-    let projection = state.room_store.load().map_err(|message| {
-        Failure::new(
-            FailureClass::Configuration,
-            "room_state_unavailable",
-            message,
-        )
-    })?;
-    let hash = state_hash(&projection).map_err(|message| {
-        Failure::new(FailureClass::Internal, "projection_cursor_failed", message)
-    })?;
-
-    if hash == runtime.cursor.state_hash {
-        return Ok(());
-    }
-
-    let cursor = runtime.cursor.advance(hash).map_err(|message| {
-        Failure::new(FailureClass::Internal, "projection_cursor_failed", message)
-    })?;
-    let sessions = HashMap::from([(
-        state.config.session.clone(),
-        RecallPolicySession::fresh(&projection),
-    )]);
-    let checkpoint = runtime
-        .durable
-        .commit_policy(
-            &state.room_store,
-            PolicyCheckpoint {
-                projection,
-                cursor,
-                sessions,
-            },
-            None,
-        )
-        .map_err(|message| {
-            Failure::new(FailureClass::Configuration, "policy_store_failed", message)
-        })?;
-    runtime.projection = checkpoint.projection;
-    runtime.cursor = checkpoint.cursor;
-    runtime.sessions = checkpoint.sessions;
-
-    Ok(())
-}
-
-fn idempotency_response(
-    state: &AppState,
-    runtime: &RuntimeState,
-    meta: &CommandMeta,
-    command_hash: &str,
-) -> Option<Responses> {
-    let receipt = runtime.durable.receipt(&meta.idempotency_key)?;
-    if receipt.body_hash == command_hash {
-        return Some(Responses {
-            direct: vec![serialize(&receipt.outcome)],
-            delta: None,
-        });
-    }
-    let refusal = outcome_with_runtime(
-        state,
-        meta,
-        RECALL_POLICY_COMMAND_REFUSED,
-        Some(Failure::new(
-            FailureClass::Conflict,
-            "idempotency_key_reused",
-            "idempotency_key was already used for a different command body",
-        )),
-        runtime,
-        None,
-    );
-    Some(Responses {
-        direct: vec![serialize(&refusal)],
-        delta: None,
-    })
-}
-
-fn commit_change(
-    state: &AppState,
-    runtime: &mut RuntimeState,
-    meta: &CommandMeta,
-    command_hash: String,
-    next: RecallPolicyState,
-    sessions: HashMap<String, RecallPolicySession>,
-    decision: Option<RecallPolicyDecision>,
-) -> Responses {
-    let has_decision = decision.is_some();
-    let mutations = RecallPolicyMutation::between(&runtime.projection, &next);
-    let base_version = runtime.cursor.version;
-    let cursor = match state_hash(&next).and_then(|hash| runtime.cursor.advance(hash)) {
-        Ok(cursor) => cursor,
-        Err(message) => {
-            let failed = outcome_with_runtime(
-                state,
-                meta,
-                RECALL_POLICY_COMMAND_FAILED,
-                Some(Failure::new(
-                    FailureClass::Internal,
-                    "projection_cursor_failed",
-                    message,
-                )),
-                runtime,
-                None,
-            );
-
-            return Responses {
-                direct: vec![serialize(&failed)],
-                delta: None,
-            };
-        }
-    };
-    let next_version = cursor.version;
-    let next_sequence = cursor.sequence;
-    let next_hash = cursor.state_hash.clone();
-    let accepted = CommandOutcomeEvent {
-        meta: event_meta(
-            state,
-            Some(meta),
-            &meta.message_id,
-            &meta.idempotency_key,
-            RECALL_POLICY_COMMAND_ACCEPTED,
-            next_sequence,
-            next_hash.clone(),
-            new_id(),
-        ),
-        failure: None,
-        version: next_version,
-        state: Some(next.clone()),
-        decision,
-    };
-    let committed = runtime.durable.commit_policy(
-        &state.room_store,
-        PolicyCheckpoint {
-            projection: next,
-            cursor,
-            sessions,
-        },
-        Some(DurableReceipt {
-            idempotency_key: meta.idempotency_key.clone(),
-            body_hash: command_hash,
-            outcome: accepted.clone(),
-            stored_at: timestamp(),
-        }),
-    );
-    let checkpoint = match committed {
-        Ok(checkpoint) => checkpoint,
-        Err(message) => {
-            let failed = outcome_with_runtime(
-                state,
-                meta,
-                RECALL_POLICY_COMMAND_FAILED,
-                Some(Failure::new(
-                    FailureClass::Configuration,
-                    "policy_store_failed",
-                    message,
-                )),
-                runtime,
-                None,
-            );
-
-            return Responses {
-                direct: vec![serialize(&failed)],
-                delta: None,
-            };
-        }
-    };
-    runtime.projection = checkpoint.projection;
-    runtime.cursor = checkpoint.cursor;
-    runtime.sessions = checkpoint.sessions;
-
-    if has_decision {
-        record_point(
-            state.insula_binding.as_ref(),
-            "host",
-            "host",
-            "recall_policy_decide",
-            OutcomeClass::Ok,
-            None,
-            Some((
-                RECALL_POLICY_COMMAND_ACCEPTED,
-                accepted.meta.event_id.as_str(),
-            )),
-        );
-    }
-    let delta_event_id = new_id();
-    let delta = DeltaEvent {
-        meta: event_meta(
-            state,
-            Some(meta),
-            &meta.message_id,
-            &meta.idempotency_key,
-            RECALL_POLICY_DELTA,
-            next_sequence,
-            next_hash,
-            delta_event_id.clone(),
-        ),
-        delta_id: delta_event_id,
-        base_version,
-        next_version,
-        source_event_ids: vec![accepted.meta.event_id.clone()],
-        mutations,
-        coalesce_key: "recall_policy".into(),
-    };
-    Responses {
-        direct: vec![serialize(&accepted)],
-        delta: Some(serialize(&delta)),
-    }
-}
-
 fn validate_command(state: &AppState, command: &ClientCommand) -> Result<(), Failure> {
     let meta = command.meta();
     if meta.max_hops != 1 {
@@ -3094,7 +2636,7 @@ fn validate_command(state: &AppState, command: &ClientCommand) -> Result<(), Fai
     Ok(())
 }
 
-fn snapshot(state: &AppState, meta: &CommandMeta, runtime: &RuntimeState) -> SnapshotEvent {
+fn snapshot(state: &AppState, meta: &CommandMeta, policy: &PolicyCheckpoint) -> SnapshotEvent {
     let snapshot_id = new_id();
     SnapshotEvent {
         meta: event_meta(
@@ -3103,13 +2645,13 @@ fn snapshot(state: &AppState, meta: &CommandMeta, runtime: &RuntimeState) -> Sna
             &meta.message_id,
             &meta.idempotency_key,
             RECALL_POLICY_SNAPSHOT,
-            runtime.cursor.sequence,
-            runtime.cursor.state_hash.clone(),
+            policy.cursor.sequence,
+            policy.cursor.state_hash.clone(),
             new_id(),
         ),
         snapshot_id,
-        version: runtime.cursor.version,
-        state: runtime.projection.clone(),
+        version: policy.cursor.version,
+        state: policy.projection.clone(),
     }
 }
 
@@ -3120,7 +2662,7 @@ async fn outcome(
     failure: Option<Failure>,
 ) -> CommandOutcomeEvent {
     let runtime = state.runtime.lock().await;
-    outcome_with_runtime(state, meta, kind, failure, &runtime, None)
+    policy_outcome(state, meta, kind, failure, &runtime.policy)
 }
 
 /// The refusal of a command, under the projection that owns its type. A
@@ -3156,13 +2698,13 @@ async fn command_refusal(
                 message_id,
                 idempotency_key,
                 RECALL_POLICY_COMMAND_REFUSED,
-                runtime.cursor.sequence,
-                runtime.cursor.state_hash.clone(),
+                runtime.policy.cursor.sequence,
+                runtime.policy.cursor.state_hash.clone(),
                 new_id(),
             ),
             failure: Some(failure),
-            version: runtime.cursor.version,
-            state: Some(runtime.projection.clone()),
+            version: runtime.policy.cursor.version,
+            state: Some(runtime.policy.projection.clone()),
             decision: None,
         };
     }
@@ -3180,7 +2722,7 @@ async fn command_refusal(
             idempotency_key,
             &kind,
             projection.unwrap_or_default(),
-            runtime.cursor.sequence,
+            runtime.policy.cursor.sequence,
             failure_hash,
             new_id(),
         ),
@@ -3191,13 +2733,12 @@ async fn command_refusal(
     }
 }
 
-fn outcome_with_runtime(
+fn policy_outcome(
     state: &AppState,
     meta: &CommandMeta,
     kind: &str,
     failure: Option<Failure>,
-    runtime: &RuntimeState,
-    decision: Option<RecallPolicyDecision>,
+    policy: &PolicyCheckpoint,
 ) -> CommandOutcomeEvent {
     CommandOutcomeEvent {
         meta: event_meta(
@@ -3206,14 +2747,14 @@ fn outcome_with_runtime(
             &meta.message_id,
             &meta.idempotency_key,
             kind,
-            runtime.cursor.sequence,
-            runtime.cursor.state_hash.clone(),
+            policy.cursor.sequence,
+            policy.cursor.state_hash.clone(),
             new_id(),
         ),
         failure,
-        version: runtime.cursor.version,
-        state: Some(runtime.projection.clone()),
-        decision,
+        version: policy.cursor.version,
+        state: Some(policy.projection.clone()),
+        decision: None,
     }
 }
 

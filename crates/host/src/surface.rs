@@ -117,7 +117,8 @@ async fn room_state(
     if let Err(response) = payload(body) {
         return response;
     }
-    let root = match state.room_store.read_root() {
+    let started_at = state.runtime.lock().await.mirrored_policy_version();
+    let mut root = match state.room_store.read_root() {
         Ok(root)
             if root.get("room").and_then(Value::as_str) == Some(state.config.room.as_str()) =>
         {
@@ -132,6 +133,7 @@ async fn room_state(
         Err(reason) => return error(StatusCode::SERVICE_UNAVAILABLE, reason),
     };
     let runtime = state.runtime.lock().await;
+    runtime.overlay_room_policy(&mut root, started_at);
     let presences: Vec<_> = runtime.presence.frames()
         .filter(|frame| frame.binding.room == state.config.room)
         .map(|frame| json!({ "session": frame.binding.session, "spirit": frame.binding.spirit, "operator": frame.binding.operator }))

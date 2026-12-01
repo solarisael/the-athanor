@@ -59,11 +59,9 @@ The complete contracts and proof limits appear in [Architecture](../../docs/ARCH
 
 **Socket.**
 
-- The socket selects among the cancellation token, the Hallway deltas, the recall deltas, the receipts, the chat deltas, and the next client frame (`server.rs:369-432`).
+- The socket selects among the cancellation token, the recall deltas, the receipts, the chat deltas, and the next client frame (`server.rs:369-432`).
 - Cancellation sends a close frame and ends the socket (`server.rs:371-374`).
 - Recall deltas flow only after `Subscribe` returns a snapshot. Receipts and chat follow the same rule with their own subscribe commands (`server.rs:440-453`).
-- Hallway deltas reach only the socket whose session equals the target session (`server.rs:375-390,455-459`).
-- When the socket forwards a Hallway inbox projection, it stores the event's state hash as the inbox fingerprint of that session (`server.rs:378-385`).
 - A lagged recall stream sends `projection delta stream lagged; resync required` as a recall_policy refusal, then ends the socket (`server.rs:398-402`).
 - A lagged chat stream sends `chat delta stream lagged; resubscribe required` as a chat refusal, then ends the socket. A lagged receipt stream ends the socket without a message (`server.rs:413,424-428`).
 - A binary frame gets `binary WebSocket messages are not accepted`. A ping gets a pong. A close or an error ends the socket (`server.rs:469-479`).

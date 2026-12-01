@@ -205,7 +205,7 @@ mod tests {
         "ompLaunch": ["C:/Program Files/omp/omp.exe"],
         "workspace": "C:/Solarisael/Obsidian/obsidian/kodo",
         "programRoot": "C:/Program Files/The Athanor",
-        "stateRoot": "C:/Solarisael/Obsidian/obsidian/house/state",
+        "stateRoot": "//house/state",
         "capabilityPath": "D:/ProgramData/keeper.capability"
     }"#;
 
@@ -223,22 +223,18 @@ mod tests {
             config.program_root,
             PathBuf::from("C:/Program Files/The Athanor")
         );
-        assert_eq!(
-            config.state_root,
-            PathBuf::from("C:/Solarisael/Obsidian/obsidian/house/state")
-        );
+        assert_eq!(config.state_root, PathBuf::from("//house/state"));
         assert_eq!(config.claimant, DEFAULT_CLAIMANT);
         assert_eq!(config.watch_interval_secs, DEFAULT_WATCH_INTERVAL_SECS);
     }
 
     #[test]
     fn refuses_a_missing_or_relative_state_root() {
-        let state_line = "\"stateRoot\": \"C:/Solarisael/Obsidian/obsidian/house/state\",";
+        let state_line = "\"stateRoot\": \"//house/state\",";
         let missing = MINIMAL.replace(state_line, "");
         let error = parse(&missing).expect_err("missing state root refuses");
         assert!(format!("{error:#}").contains("not valid keeper JSON"));
-        let relative =
-            MINIMAL.replace("C:/Solarisael/Obsidian/obsidian/house/state", "house/state");
+        let relative = MINIMAL.replace("//house/state", "house/state");
         let error = parse(&relative).expect_err("relative state root refuses");
         assert!(format!("{error:#}").contains("stateRoot must be an absolute"));
     }

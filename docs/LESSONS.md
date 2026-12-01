@@ -24,7 +24,7 @@ Each line is one query. PostgreSQL owns the returned bodies.
 4. Check every requested ID within its stated family.
 5. Read every returned body before you start that stage.
 6. Give workers the complete bodies of their stages, inline or through a shared packet.
-7. Stop before editing or spawning if a query fails or a requested record is missing.
+7. Stop if any response fails to parse as one successful page, a requested family/ID is missing, or a body cannot be read in full.
 
 Apply each lesson when its trigger matches the task.
 Retrieval does not reopen parked work or expand the assignment.
@@ -35,10 +35,8 @@ Historical source gates do not override those documents.
 Each line uses the same format as Multistock.
 No Markdown extraction, route selection, or argument construction is required.
 The agent executes these queries; the filenames alone do not start a background service.
-Keep the response of each line below 26,000 bytes.
-The shell tool of the harness removes the middle of a long response and adds no error.
-On 2026-11-25, a response of 44,137 bytes was complete and a response of 54,751 bytes was not.
-When a lesson body changes, measure the lines that contain the lesson again.
+When authoring stage files, keep each line's response below 26,000 bytes and remeasure affected lines whenever a lesson body changes.
+This is a packing rule, not a registry limit or proof that a page arrived whole.
 Keep each family-and-ID pair once in a file. One lesson can be in more than one file.
 The stage is in the file name, not in the line, because `stage` is a filter of the `lessons` organ.
 
@@ -59,6 +57,32 @@ They remain unresolved and do not appear in executable queries.
 If work requires their missing guidance, stop and resolve that prerequisite.
 The [historical map](./history/2026-10-14-lesson-map.md) preserves the previous routes and source gates.
 
+### Reading and checking shell pages
+
+A shell display is a preview, not a JSON document. If only the display cut a line, read the indicated artifact in `:raw:N-M` ranges.
+When there are two notices, the outer display artifact can contain stdout that was **already cut** by the command.
+If the pipe, redirected file, or recovered artifact does not parse as one successful page with the requested family and IDs, stop.
+In OMP eval, fetch the **same** argument: `const {text} = await tool.lessons(JSON.parse(line))`.
+Parse `text` there, check the family and IDs again, and save `text` directly to a `local://` file to read the bodies in raw ranges.
+Do not lower the limit or split the query. If you cannot recover all the bodies, report the file and line; do not start the stage.
+
+To audit the stage files, run this from the repository root **in OMP's Bash tool**, not in a child `/bin/bash` or an eval cell:
+
+```bash
+. scripts/check-lesson-pages.sh > local://lesson-shell.sha256
+```
+
+The check submits each line unchanged, parses the redirected bytes, and refuses a failed page, mismatched family or IDs, an empty body, or a repeated family/ID pair within a file.
+A shortened but nonempty body can pass those checks. Each success records `file:line` and the SHA-256 of the **entire stdout**. To check the body bytes too, compare with the programmatic path from the same root and unchanged registry, in OMP's JS eval:
+
+```js
+await sh("set -o pipefail; . scripts/check-lesson-pages.sh | cmp local://lesson-shell.sha256 -")
+```
+
+Require both commands to succeed. The eval path alone does not test the Bash tool, and the receipts do not replace reading the bodies.
+
+**Upstream ([#81](https://github.com/solarisael/the-athanor/issues/81)):** OMP 19.4.0's [`BashTool.#shellCommands`](https://github.com/can1357/oh-my-pi/blob/b28a3d938dfc2dc51a94c4e068e7f5041f77379a/packages/coding-agent/src/tools/bash.ts#L1175-L1181) omits `programmatic: true` on the inner call. `wrappedExecute` spills and decorates the result, then `renderToolResult` writes the preview to stdout with status 0. Set the flag on the inner call; leave the outer display limit alone.
+**Reproduce:** `git show 9f53390:lessons/plan.jsonl` restores the original queries. On line 1, the pipe and redirect each received 40,787 bytes and `jq` failed on line 319; direct eval returned 75,324 valid JSON bytes. Pass the saved JSONL path to the checker without repacking it.
 
 ## Choose the store
 

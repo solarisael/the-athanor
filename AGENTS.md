@@ -37,7 +37,8 @@ Check that every requested ID returns within its stated family.
 Read every returned body before you start that stage.
 Give workers the complete returned bodies of their stages, inline or through a shared packet.
 Do not skip a batch or replace bodies with bare IDs.
-Stop if a query fails or a requested record is missing.
+Stop on failure, invalid JSON, a missing or wrong-family ID, or an incomplete body.
+Recover a cut page without changing the query: [Reading and checking shell pages](docs/LESSONS.md#reading-and-checking-shell-pages).
 
 PostgreSQL owns the lesson bodies.
 Apply each lesson when its trigger matches the task.

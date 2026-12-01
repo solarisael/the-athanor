@@ -1610,7 +1610,12 @@ export function registerSolarisaelTools(pi, release) {
         });
         const crossRoom = result.candidates.find((candidate) => candidate.room !== room);
         if (crossRoom) {
-          return gigaCandidateRefusal("candidate list contained a cross-room record", room, crossRoom.candidate_id);
+          return gigaToolFailure({
+            code: "giga_review_refused",
+            message: "candidate list contained a cross-room record",
+            retryable: false,
+            details: { room, candidate_id: crossRoom.candidate_id },
+          });
         }
         const output = { ok: true, room, candidates: result.candidates };
         return {

@@ -13,7 +13,7 @@ import { __sessionTest } from "../house-proof/session.ts";
 // A nested `{error: {code, message}}` session refusal keeps its code (#58).
 // recall_policy and the chat doorman tell a refusal apart from an absent Host (#60).
 
-const KEYS = ["ATHANOR_HOST_URL", "ATHANOR_HOST_TOKEN", "ATHANOR_HOST_HOUSE_ID", "ATHANOR_CLIENT_ROOM_DIR"] as const;
+const KEYS = ["ATHANOR_HOST_URL", "ATHANOR_HOST_TOKEN", "ATHANOR_HOST_HOUSE_ID", "ATHANOR_CLIENT_ROOM_DIR", "ATHANOR_GIGA_ENABLED"] as const;
 const HOP = { layer: "host", file: "crates/host/src/server/native_commands.rs", line: 8, op: "routing_status" };
 const HOST_FAILURE = { class: "input_refused", code: "invalid_request", message: "the lane table is unreadable", hops: [HOP] };
 const ORGAN_FAILURE = { class: "conflict", code: "knock_state_conflict", message: "the knock was already claimed", hops: [HOP] };
@@ -61,6 +61,17 @@ beforeEach(() => {
             correlation_id: request.message_id,
             command_or_event_type: "athanor.lifecycle.result",
             result: { next: offeredSay },
+          }));
+          return;
+        }
+        if (request.organ_request?.operation === "giga_candidate_list") {
+          socket.send(JSON.stringify({
+            correlation_id: request.message_id,
+            command_or_event_type: "athanor.organ.result",
+            result: { candidates: [
+              { room: "probe", candidate_id: "local-id" },
+              { room: "other-room", candidate_id: "foreign-id", body: "foreign candidate body" },
+            ] },
           }));
           return;
         }
@@ -134,6 +145,23 @@ function chatDoorman() {
 async function until(condition: () => boolean): Promise<void> {
   for (let waited = 0; !condition() && waited < 2_000; waited += 10) await Bun.sleep(10);
 }
+
+test("giga_candidate_list refuses the whole list when the Host returns a cross-room record", async () => {
+  process.env.ATHANOR_GIGA_ENABLED = "1";
+  const result = await runTool("giga_candidate_list", {});
+
+  expect(result.isError).toBe(true);
+  expect(result.details).toMatchObject({
+    ok: false,
+    code: "giga_review_refused",
+    message: "candidate list contained a cross-room record",
+    retryable: false,
+    details: { room: "probe", candidate_id: "foreign-id" },
+  });
+  expect(JSON.parse(result.content[0].text)).toEqual(result.details);
+  expect(result.content[0].text).not.toContain("local-id");
+  expect(result.content[0].text).not.toContain("foreign candidate body");
+});
 
 test("an organ failure reaches the tool with its class, code and hops", async () => {
   const result = await runTool("canon_read", { name: "Perseus" });

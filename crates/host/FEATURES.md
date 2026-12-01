@@ -236,7 +236,7 @@ Not re-verified at a6ab453; `crates/host` (`insula.rs`) would decide:
 - Advisor is listed with `dispatchable: false`. It is a review channel, not a lane (`routing.rs:189-199`).
 - Dispatch only validates and packages. Every receipt carries `executed: false`, so a refused request still gets a receipt (`dispatch.rs:176-177`).
 - An accepted packet is `spawnPacket { tool: "task", args }`. The Host never spawns a worker (`dispatch.rs:440-456`).
-- The gates: a known lane, a task, one or more complete lesson bodies, acceptance where required, an exact target for editing lanes, and allowed context modes (`dispatch.rs:151-160,183-233`).
+- Dispatch checks the lane, task, scope declaration, required acceptance, exact targets for editing lanes, and allowed context modes. A project or room-only declaration travels on its individual task. Additional caller-supplied lessons are not proof: [worker enrollment](../../docs/LESSONS.md#worker-stage-admission) independently obtains required project stages before a worker can start.
 - Table `spellbook_pages` holds one page for each scope (migration 0049). Scope `house` is the shared page. Every other scope is a room key.
 - A page is one JSON document with the old `spellbook.json` shape. A page that does not parse refuses with its scope.
 - The requester's room `R` is this Host's configured room. Callers do not name it.

@@ -6,9 +6,13 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Agent } from "@oh-my-pi/pi-agent-core";
+import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import { z } from "zod";
 
 import {
@@ -42,10 +46,12 @@ function lifecycleHost() {
   const instances = new Map<string, Instance>();
   const replies = new Map<string, unknown>();
   const calls: Array<{ session: string; params: any }> = [];
+  const queries: Array<{ session: string; room: string; params: any }> = [];
   // onOpen stands in for the Host's familiar lesson door: it may refuse the
   // open before anything binds, or replace the default null delivery.
   const hooks: {
     onPrepare?: (params: any) => void;
+    onLessons?: (query: any) => Record<string, unknown>;
     onOpen?: (params: any, kind: string) => Record<string, unknown> | undefined;
   } = {};
   let counter = 0;
@@ -202,6 +208,10 @@ function lifecycleHost() {
         const reply = (body: Record<string, unknown>) => socket.send(JSON.stringify({
           command_or_event_type: "athanor.organ.result", correlation_id: envelope.message_id, ...body,
         }));
+        if (operation === "lesson_query" && hooks.onLessons) {
+          queries.push({ session, room: envelope.sender_room, params });
+          return reply({ result: hooks.onLessons(params) });
+        }
         if (operation !== "worker_lifecycle") return reply({ failure: { class: "input_refused", code: "unexpected_operation", message: operation, hops: [] } });
         calls.push({ session, params });
         const key = `${session}\0${params.requestId}`;
@@ -215,7 +225,7 @@ function lifecycleHost() {
       },
     },
   });
-  return { server, books, instances, calls, hooks, actions: (action: string) => calls.filter((call) => call.params.action === action) };
+  return { server, books, instances, calls, queries, hooks, actions: (action: string) => calls.filter((call) => call.params.action === action) };
 }
 
 // ---------------------------------------------------------------------------
@@ -234,13 +244,14 @@ const events = {
   },
 };
 
-const ROOM_DIR = path.join(tmpdir(), "athanor-worker-lifecycle-test", "lifecycle-room");
+const TEST_ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "athanor-worker-lifecycle-")));
+const ROOM_DIR = path.join(TEST_ROOT, "lifecycle-room");
 
-function ompSession(id: string, agent: Record<string, unknown> | null, entries: any[] = []) {
+function ompSession(id: string, agent: Record<string, unknown> | null, entries: any[] = [], cwd = ROOM_DIR) {
   const handlers = new Map<string, Array<(event: any, ctx: any) => unknown>>();
   const tools = new Map<string, any>();
   const sent: any[] = [];
-  const state = { usage: { tokens: 10, contextWindow: 1_000 } as any, aborted: 0 };
+  const state = { usage: { tokens: 10, contextWindow: 128_000 } as any, aborted: 0 };
   const pi = {
     zod: z,
     events,
@@ -259,9 +270,13 @@ function ompSession(id: string, agent: Record<string, unknown> | null, entries: 
   };
   installWorkerLifecycle(pi);
   const ctx = {
-    cwd: ROOM_DIR,
+    cwd,
     ...(agent ? { agent } : {}),
-    sessionManager: { getSessionId: () => id, getEntries: () => entries, getSessionFile: () => path.join(ROOM_DIR, `${id}.jsonl`) },
+    sessionManager: {
+      getSessionId: () => id, getEntries: () => entries, getSessionFile: () => path.join(ROOM_DIR, `${id}.jsonl`),
+      getArtifactsDir: () => path.join(TEST_ROOT, "artifacts", id),
+    },
+    model: { api: "openai-responses", contextWindow: 128_000, maxTokens: 1_024 },
     getContextUsage: () => state.usage,
     abort: () => { state.aborted += 1; },
   };
@@ -284,14 +299,26 @@ function assignment(task: string): string {
   return `Complete assignment thoroughly:\n\n${task}`;
 }
 
-async function spawn(parent: ReturnType<typeof ompSession>, toolCallId: string, input: Record<string, unknown>) {
+function scopedTask(scope: Record<string, unknown>, task: string): string {
+  return `Athanor-Worker-Scope: ${JSON.stringify(scope)}\n${task}`;
+}
+
+function callTask(parent: ReturnType<typeof ompSession>, toolCallId: string, input: Record<string, unknown>) {
   return parent.emit("tool_call", { toolName: "task", toolCallId, input });
 }
 
-async function openChild(sessionId: string, task: string, agentName = "task") {
-  const child = ompSession(sessionId, childAgent(`agent-${sessionId}`, agentName));
-  const started = await child.emit("before_agent_start", { prompt: assignment(task), systemPrompt: [] });
-  return { child, started };
+// The pre-existing lifecycle cases do room work. Leave issued (and forged) marker packets untouched.
+// Admission cases below call the registered hook directly, with no fixture-added scope.
+async function spawn(parent: ReturnType<typeof ompSession>, toolCallId: string, input: Record<string, unknown>) {
+  const roomSlot = (slot: Record<string, any>) => typeof slot.task === "string" && !slot.task.includes("athanor-worker-enrollment")
+    ? { ...slot, task: scopedTask({ roomOnly: true }, slot.task) } : slot;
+  return callTask(parent, toolCallId, Array.isArray(input.tasks) ? { ...input, tasks: input.tasks.map(roomSlot) } : roomSlot(input));
+}
+
+async function openChild(sessionId: string, task: string, agentName = "task", cwd = ROOM_DIR) {
+  const child = ompSession(sessionId, childAgent(`agent-${sessionId}`, agentName), [], cwd);
+  const started = await child.emit("before_agent_start", { prompt: assignment(task), systemPrompt: ["Native worker instructions."] });
+  return { child, started, task };
 }
 
 /** One real model request: OMP converts the transcript (context), then dispatches (before_provider_request). */
@@ -317,22 +344,24 @@ async function yieldCall(child: ReturnType<typeof ompSession>, toolCallId: strin
 }
 
 let host: ReturnType<typeof lifecycleHost>;
-const ENV = ["ATHANOR_HOST_URL", "ATHANOR_HOST_TOKEN", "ATHANOR_HOST_HOUSE_ID"] as const;
+const ENV = ["ATHANOR_HOST_URL", "ATHANOR_HOST_TOKEN", "ATHANOR_HOST_HOUSE_ID", "ATHANOR_CLIENT_ROOM_DIR"] as const;
 const savedEnv = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
 
 beforeAll(() => {
   mkdirSync(ROOM_DIR, { recursive: true });
   writeFileSync(path.join(ROOM_DIR, "active_spirit.md"), "# Active Spirit: Lifecycle\n", "utf8");
+  writeFileSync(path.join(ROOM_DIR, ".athanor-room.json"), JSON.stringify({ room: "lifecycle-room" }));
 });
 
 afterAll(() => {
-  rmSync(path.dirname(ROOM_DIR), { recursive: true, force: true });
+  rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 beforeEach(() => {
   __workerLifecycleTest.restartProcess();
   bus.clear();
   host = lifecycleHost();
+  delete process.env.ATHANOR_CLIENT_ROOM_DIR;
   process.env.ATHANOR_HOST_URL = `ws://127.0.0.1:${host.server.port}`;
   process.env.ATHANOR_HOST_TOKEN = "isolated-worker-lifecycle";
   process.env.ATHANOR_HOST_HOUSE_ID = "isolated-house";
@@ -398,6 +427,353 @@ describe("parent enrollment", () => {
     expect(released).toHaveLength(1);
     expect(released[0].params.outcome).toBe("aborted");
     expect([...host.instances.values()][0].state).toBe("retired");
+  });
+});
+
+describe("project stage admission at the registered task and worker hooks", () => {
+  const longBody = `${"Measure the seam … then measure it again.\n".repeat(430)}FIN — 鍵`;
+  const rows = [
+    { type: "coding", id: 17, title: "Boundary", lesson: "Name the source before touching the latch.", proofPattern: "Locate the source." },
+    { type: "project", id: 17, title: "Boundary", lesson: "This checkout uses the brass latch.", proofPattern: "Measure the brass one." },
+    { type: "coding", id: 21, title: "Finishing", lesson: longBody, proofPattern: "Witness the last seam." },
+    { type: "coding", id: 22, title: "Fitting", lesson: "Leave the hinge free to swing.", proofPattern: null },
+    { type: "design", id: 23, title: "Second build page", lesson: "Keep the handle within reach.", proofPattern: "Measure the seated reach." },
+    { type: "project", id: 24, title: "Proving", lesson: "Close this door from both sides.", proofPattern: "Witness both closures." },
+    { type: "coding", id: 25, title: "Shipping", lesson: "Seal the verified crate.", proofPattern: "Match the crate to the receipt." },
+  ];
+  function page(query: { type: string; ids: number[] }) {
+    return { ok: true, type: query.type, lessons: rows.filter(row => row.type === query.type && query.ids.includes(row.id)).reverse() };
+  }
+  beforeEach(() => { host.hooks.onLessons = page; });
+
+  function project(withPolicy = true) {
+    const root = mkdtempSync(path.join(TEST_ROOT, "checkout-"));
+    mkdirSync(path.join(root, ".git"));
+    if (withPolicy) {
+      const dir = path.join(root, "lessons");
+      mkdirSync(dir);
+      const pages = {
+        start: '{"type":"coding","ids":[17],"limit":50}',
+        plan: '{"type":"project","ids":[17],"limit":50}',
+        build: '{"type":"coding","ids":[21,22],"limit":50}\n{"type":"design","ids":[23],"limit":50}',
+        prove: '{"type":"project","ids":[24],"limit":50}',
+        ship: '{"type":"coding","ids":[25],"limit":50}',
+      };
+      for (const [stage, source] of Object.entries(pages)) writeFileSync(path.join(dir, `${stage}.jsonl`), source);
+    }
+    return root;
+  }
+
+  const slot = (task: string) => ({ task, solutionSpace: "A single hinge." });
+  type Parent = ReturnType<typeof ompSession>;
+  type Worker = Awaited<ReturnType<typeof openChild>>;
+
+  // OMP's real wrapper decides whether execute runs and which args it receives. The executor
+  // starts each child through the registered spawn and wake hooks; it never sees the veto flag.
+  async function launch(parent: Parent, id: string, input: Record<string, any>) {
+    let admission: any;
+    let native = input;
+    const workers: Worker[] = [];
+    const wrapped = new ExtensionToolWrapper({
+      name: "task", label: "Task", description: "Launch the fixture workers.", parameters: z.object({}),
+      async execute(_id: string, args: typeof input) {
+        native = args;
+        for (const [index, entry] of (args.tasks ?? [args]).entries()) {
+          const gate = await parent.emit("before_subagent_spawn", {
+            agent: entry.agent ?? "task", invocationKind: "task", patterns: [], spawnKey: `agent-${id}-child-${index}`,
+          });
+          if (gate?.block) throw new Error(gate.reason);
+          workers.push(await openChild(`${id}-child-${index}`, entry.task, entry.agent, parent.ctx.cwd));
+        }
+        return { content: [], details: {} };
+      },
+    } as any, {
+      sessionId: parent.id, hasHandlers: (name: string) => name === "tool_call",
+      consumeToolCallEmitted: () => false, runScoped: (run: () => unknown) => run(),
+      async emitToolCall(event: any) { return admission = await parent.emit("tool_call", event); },
+    } as any);
+    try {
+      await wrapped.execute(id, input, undefined, undefined, { autoApprove: true } as any);
+    } catch (error) {
+      if (!admission?.block || !(error instanceof Error) || error.message !== admission.reason) throw error;
+    }
+    return { admission, native, workers };
+  }
+  async function preflightRefusal(parent: Parent, input: Record<string, any>, id = `call-${parent.id}`) {
+    const { admission, workers } = await launch(parent, id, input);
+    expect(admission).toMatchObject({ block: true });
+    expect(workers).toHaveLength(0);
+    expect(host.actions("prepare")).toHaveLength(0);
+    expect(parent.entries.some(entry => entry.data?.stage === "pending")).toBe(false);
+    return admission.reason as string;
+  }
+  function fullPrompt(worker: Worker): string {
+    expect(worker.started?.message?.customType).toBe(WORKER_WAKE_MESSAGE);
+    return (worker.started.systemPrompt ?? []).join("\n\n");
+  }
+  async function outgoing(worker: Worker, payload: Record<string, unknown>, tokens = 9_000) {
+    worker.child.state.usage = { tokens, contextWindow: worker.child.ctx.model.contextWindow };
+    await worker.child.emit("context", { messages: [{ role: "user", content: assignment(worker.task) }] });
+    await worker.child.emit("before_provider_request", { payload });
+  }
+  const edit = (worker: Worker) => worker.child.emit("tool_call", {
+    toolName: "edit", toolCallId: "first-edit", input: { path: "hinge.ts" },
+  });
+
+  test("each slot receives its own complete typed pages before its first edit, not shared references or caller-selected IDs", async () => {
+    const root = project();
+    const parent = ompSession("project-parents-room", parentAgent);
+    const context = `Read local://claimed-full.json. Only coding#17 is required. ${longBody.slice(0, 100)}`;
+    const { workers, native } = await launch(parent, "two-packets", { context, tasks: [
+      slot(scopedTask({ projectRoot: root, stages: ["ship"] }, "Seal the crate.")),
+      slot(scopedTask({ projectRoot: root }, "Fit the hinge.")),
+    ] });
+    expect(native.context).toBe(context);
+    expect(workers).toHaveLength(2);
+    for (const [index, worker] of workers.entries()) {
+      const instructions = fullPrompt(worker);
+      expect(instructions).toContain(realpathSync.native(root));
+      for (const row of index === 0 ? rows : rows.slice(0, -1)) {
+        expect(instructions).toContain(row.lesson);
+        if (row.proofPattern) expect(instructions).toContain(row.proofPattern);
+      }
+      if (index === 1) expect(instructions).not.toContain(rows.at(-1)!.lesson);
+      await outgoing(worker, { instructions, max_output_tokens: 512 });
+      expect(worker.child.state.aborted).toBe(0);
+      expect(await edit(worker)).toBeUndefined();
+    }
+    expect(host.actions("append").filter(call => call.params.kind === "tool-start").map(call => call.session))
+      .toEqual(workers.map(worker => worker.child.id));
+    expect(host.queries.length).toBeGreaterThan(0);
+    expect(host.queries.every(q => q.room === "lifecycle-room" && q.session === parent.id)).toBe(true);
+  });
+
+  test.each(["prose and reference only", "shared declaration", "late declaration", "duplicate declaration", "external isolation"])(
+    "%s cannot authorize a batch from the room, even after a valid sibling", async kind => {
+      const root = project();
+      const declaration = { projectRoot: root };
+      const first = slot(scopedTask(declaration, "Fit the hinge."));
+      let context = "", task = `Work at ${root}; read local://stage-bodies.json.`, isolated = false;
+      if (kind === "shared declaration") context = scopedTask(declaration, "Full stages are in the shared packet.");
+      if (kind === "late declaration") task += `\n${scopedTask(declaration, "Fit it.")}`;
+      if (kind === "duplicate declaration") task = scopedTask(declaration, scopedTask({ roomOnly: true }, task));
+      if (kind === "external isolation") { task = scopedTask(declaration, task); isolated = true; }
+      await preflightRefusal(ompSession("unbound-room", parentAgent), { context, tasks: [first, { ...slot(task), isolated }] });
+    },
+  );
+
+  test("a bare staged subdirectory inherits its project; neither room-only nor another no-policy root erases it", async () => {
+    const root = project();
+    const subdir = path.join(root, "src");
+    mkdirSync(subdir);
+    process.env.ATHANOR_CLIENT_ROOM_DIR = ROOM_DIR;
+    const parent = ompSession("inherited-project", parentAgent, [], subdir);
+    for (const scope of [{ roomOnly: true }, { projectRoot: project(false) }]) {
+      await preflightRefusal(parent, slot(scopedTask(scope, "Work without the project packet.")), `downgrade-${Object.keys(scope)[0]}`);
+    }
+    const { workers: [worker] } = await launch(parent, "bare-in-project", slot("Fit the hinge."));
+    const instructions = fullPrompt(worker);
+    for (const row of rows.slice(0, -1)) expect(instructions).toContain(row.lesson);
+    await outgoing(worker, { instructions, max_output_tokens: 256 });
+    expect(await edit(worker)).toBeUndefined();
+  });
+
+  test.each(["missing ID", "extra ID", "duplicate ID", "wrong family", "wrong envelope family", "blank body", "clipped row", "partial page"])(
+    "a positive registry envelope with a %s refuses before either sibling reserves", async kind => {
+      const root = project();
+      let servedBadPage = false;
+      host.hooks.onLessons = query => {
+        const result = page(query);
+        if (query.type !== "coding" || !query.ids.includes(21)) return result;
+        servedBadPage = true;
+        const [first, second] = result.lessons;
+        switch (kind) {
+          case "missing ID": return { ...result, lessons: [first] };
+          case "duplicate ID": return { ...result, lessons: [first, first] };
+          case "extra ID": return { ...result, lessons: [...result.lessons, rows[0]] };
+          case "wrong envelope family": return { ...result, type: "design" };
+          case "wrong family": return { ...result, lessons: [first, { ...second, type: "project" }] };
+          case "blank body": return { ...result, lessons: [first, { ...second, lesson: " \n " }] };
+          case "clipped row": return { ...result, lessons: [first, { ...second, lesson: longBody.slice(0, 100), clipped: true }] };
+          default: return { ...result, partial: true };
+        }
+      };
+      const reason = await preflightRefusal(ompSession("incomplete-page", parentAgent), {
+        context: `Parent attests the full text: ${longBody}`,
+        tasks: [slot(scopedTask({ roomOnly: true }, "Sweep.")), slot(scopedTask({ projectRoot: root }, "Fit it."))],
+      });
+      expect(servedBadPage).toBe(true);
+      expect(reason).toContain("build.jsonl");
+    },
+  );
+
+  test.each(["missing root", "not a directory", "dangling lessons link", "empty lessons", "missing prove", "empty page", "repeated policy ID", "escaping page"])(
+    "%s is not an unstaged project", async kind => {
+      const root = project();
+      const lessons = path.join(root, "lessons");
+      const prove = path.join(lessons, "prove.jsonl");
+      if (kind === "missing root") rmSync(root, { recursive: true });
+      if (kind === "not a directory") { rmSync(lessons, { recursive: true }); writeFileSync(lessons, "not a directory"); }
+      if (kind === "dangling lessons link") { rmSync(lessons, { recursive: true }); symlinkSync(path.join(root, "missing"), lessons, "junction"); }
+      if (kind === "empty lessons") { rmSync(lessons, { recursive: true }); mkdirSync(lessons); }
+      if (kind === "missing prove") rmSync(prove);
+      if (kind === "empty page") writeFileSync(prove, "");
+      if (kind === "repeated policy ID") writeFileSync(prove, '{"type":"project","ids":[24,24],"limit":50}');
+      if (kind === "escaping page") { rmSync(prove); symlinkSync(path.join(project(), "lessons", "prove.jsonl"), prove, "file"); }
+      await preflightRefusal(ompSession("unreadable-source", parentAgent), slot(scopedTask({ projectRoot: root }, "Fit it.")));
+    },
+  );
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an inaccessible stage directory is not an absent policy", async () => {
+    const root = project();
+    const dir = path.join(root, "lessons");
+    chmodSync(dir, 0);
+    try {
+      await preflightRefusal(ompSession("denied-source", parentAgent), slot(scopedTask({ projectRoot: root }, "Fit it.")));
+    } finally { chmodSync(dir, 0o700); }
+  });
+
+  test("an ordinary OMP session in a staged checkout leaves its task untouched and never calls the House", async () => {
+    const parent = ompSession("ordinary-project", parentAgent, [], project());
+    const task = "Ordinary work, no scope declaration.";
+    const result = await launch(parent, "ordinary", { context: "unmodified", tasks: [slot(task)] });
+    expect(result.admission).toBeUndefined();
+    expect(result.workers.map(worker => worker.task)).toEqual([task]);
+    expect(result.workers[0].started).toBeUndefined();
+    expect(await edit(result.workers[0])).toBeUndefined();
+    expect(host.queries).toHaveLength(0);
+    expect(host.calls).toHaveLength(0);
+  });
+
+  test.each(["missing", "tampered"])("a %s issued artifact refuses the child, not a fictitious preflight failure", async kind => {
+    const parent = ompSession("issued-project", parentAgent);
+    const issued = await callTask(parent, "issued", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+    expect(host.actions("prepare")).toHaveLength(1);
+    const dir = path.join(parent.ctx.sessionManager.getArtifactsDir(), "athanor-stage-packets");
+    const [name] = readdirSync(dir).filter(file => file.endsWith(".md"));
+    const artifact = path.join(dir, name);
+    if (kind === "missing") rmSync(artifact);
+    else writeFileSync(artifact, readFileSync(artifact, "utf8").replace(longBody, longBody.slice(0, -3)));
+    const worker = await openChild("bound-bad-packet", issued.input.task);
+    expect(worker.started.message.customType).toBe(WORKER_NOTICE_MESSAGE);
+    expect((await edit(worker))?.block).toBe(true);
+    expect(host.actions("append")).toHaveLength(0);
+  });
+
+  test.each(["openai-responses", "unhooked-provider"])("no payload hook, no edit (%s)", async api => {
+    const parent = ompSession("no-provider-hook", parentAgent);
+    const issued = await callTask(parent, "no-hook", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+    const task = issued.input.task;
+    const child = ompSession("without-ack", childAgent("NoAck"));
+    child.ctx.model.api = api;
+    const started = await child.emit("before_agent_start", { prompt: assignment(task), systemPrompt: [] });
+    await child.emit("context", { messages: [{ role: "user", content: assignment(task) }] });
+    if (api === "unhooked-provider") expect(child.state.aborted).toBeGreaterThan(0);
+    expect((await edit({ child, task, started }))?.block).toBe(true);
+    expect(host.actions("append")).toHaveLength(0);
+  });
+
+  // No-capacity measurement is below handoff-only: the lifecycle threshold alone cannot refuse this request.
+  test.each(["truncated", "wrong family", "no capacity"])("a %s provider request cannot authorize the first edit", async kind => {
+    const { workers: [worker] } = await launch(ompSession("provider-refusal", parentAgent), "provider", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+    const full = fullPrompt(worker);
+    const instructions = kind === "truncated" ? full.replace(longBody, longBody.slice(0, -1))
+      : kind === "wrong family" ? full.replace(rows[1].lesson, rows[0].lesson) : full;
+    if (kind === "no capacity") Object.assign(worker.child.ctx.model, { contextWindow: 16_000, maxTokens: 8_192 });
+    // Omit nothing from untrusted user input: a scan over the whole wire payload would pass.
+    await outgoing(worker, { instructions, input: [{ role: "user", content: full }],
+      max_output_tokens: kind === "no capacity" ? worker.child.ctx.model.maxTokens : 512 });
+    expect(worker.child.state.aborted).toBeGreaterThan(0);
+    expect((await edit(worker))?.block).toBe(true);
+    expect(host.actions("append")).toHaveLength(0);
+  });
+
+  test("only the approved instructions reach a loopback provider; a later user-message copy sends nothing", async () => {
+    const wire: any[] = [];
+    const endpoint = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      wire.push(await req.json());
+      const item = { type: "message", id: "msg_latch", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "Latch received.", annotations: [] }] };
+      const frames = [
+        { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { id: "resp_latch", status: "completed", output: [item] } },
+      ];
+      return new Response(frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    } });
+    try {
+      const { workers: [worker] } = await launch(ompSession("wire-project", parentAgent), "wire", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+      const instructions = fullPrompt(worker);
+      const model = buildModel({ id: "loopback", name: "Loopback", api: "openai-responses", provider: "openai",
+        baseUrl: `http://127.0.0.1:${endpoint.port}/v1`, reasoning: false, input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 512 });
+      worker.child.state.usage = { tokens: 9_000, contextWindow: model.contextWindow };
+      let requestsAtHook = 0;
+      for (const [systemPrompt, prompt] of [[instructions, "Fit it."], ["After compaction.", instructions]]) {
+        const agent = new Agent({ initialState: { model, systemPrompt: [systemPrompt], tools: [] },
+          streamFn: (_model, context, options) => streamOpenAIResponses(model, context, {
+            apiKey: "fixture-only", maxTokens: 512, signal: options?.signal,
+            onPayload(payload) { requestsAtHook++; return worker.child.emit("before_provider_request", { payload }); },
+          }),
+        });
+        worker.child.ctx.abort = () => { worker.child.state.aborted++; agent.abort(); };
+        await worker.child.emit("context", { messages: [{ role: "user", content: prompt }] });
+        await agent.prompt(prompt);
+        if (systemPrompt === instructions) {
+          expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Latch received." }] });
+        }
+      }
+      expect(requestsAtHook).toBe(2);
+      expect(wire).toHaveLength(1);
+      for (const row of rows.slice(0, -1)) expect(wire[0].instructions).toContain(row.lesson);
+      expect(worker.child.state.aborted).toBeGreaterThan(0);
+      expect((await edit(worker))?.block).toBe(true);
+    } finally { await endpoint.stop(true); }
+  });
+
+  test.each([false, true])("a successor preserves its project binding (stage policy: %p), not a pasted marker or its room", async staged => {
+    const root = project(staged);
+    const parent = ompSession("bound-lineage", parentAgent);
+    const { workers: [worker] } = await launch(parent, "predecessor", slot(scopedTask({ projectRoot: root }, "Fit it.")));
+    const instructions = fullPrompt(worker);
+    expect(`${instructions}\n${worker.task}`).toContain(root);
+    await outgoing(worker, { instructions, max_output_tokens: 512 }, 80_000);
+    await yieldCall(worker.child, "handoff", { status: "success", data: { done: "measured hinge" } });
+    const [prior] = host.instances.values();
+    expect(prior.state).toBe("retired");
+    const successor = { action: "successor", bookId: prior.bookId, instanceId: prior.instanceId };
+    const packet = await parent.notebook("lineage", successor);
+    expect(packet.isError).toBeFalsy();
+    const args = packet.details.spawnPacket.args;
+    const changed = await launch(parent, "rebound", { ...args, task: scopedTask({ roomOnly: true }, args.task) });
+    expect(changed.admission?.block).toBe(true);
+    expect(changed.workers).toHaveLength(0);
+    if (staged) {
+      const policy = path.join(root, "lessons");
+      const moved = path.join(root, "parked-lessons");
+      renameSync(policy, moved);
+      try {
+        const lost = await launch(parent, "stale-issued-marker", args);
+        expect(lost.admission?.block).toBe(true);
+        expect(lost.workers).toHaveLength(0);
+      } finally { renameSync(moved, policy); }
+    }
+    const heir = (await launch(parent, "successor", args)).workers[0];
+    expect(heir.started.message.content).toContain("measured hinge");
+    const inherited = fullPrompt(heir);
+    expect(`${inherited}\n${heir.task}`).toContain(root);
+    if (staged) for (const row of rows.slice(0, -1)) expect(inherited).toContain(row.lesson);
+    else expect(host.queries).toHaveLength(0);
+    await outgoing(heir, { instructions: inherited, max_output_tokens: 512 }, 80_000);
+    await yieldCall(heir.child, "next-handoff", { status: "success", data: { done: "hinge fitted" } });
+    expect(host.instances.get(packet.details.instanceId)).toMatchObject({ state: "retired", handoff: "complete" });
+    if (staged) {
+      rmSync(path.join(root, "lessons"), { recursive: true });
+      const vanished = await parent.notebook("vanished", { ...successor, instanceId: packet.details.instanceId });
+      expect(vanished.isError).toBe(true);
+      expect(host.actions("prepare")).toHaveLength(2);
+    }
   });
 });
 

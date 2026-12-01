@@ -242,6 +242,8 @@ They do not receive the room's identity, paper boat, Anamnesis, Hallway Bell, or
 Each notebook belongs to one task lineage within a swarm.
 Sibling workers cannot read each other's books.
 
+When dispatching from a House room into a project, set `scope.projectRoot` to the absolute project directory on `house_dispatch` or `familiar_dispatch`. Use `scope.roomOnly: true` only for nonproject work; a staged workspace already supplies its project. The [worker stage admission guide](./docs/LESSONS.md#worker-stage-admission) gives the raw `task` syntax and explains batch refusals, model capacity, and what the child actually receives.
+
 Named kittens and dragonlings also receive their role lessons with every wake, resume included.
 Tag those coding lessons as [House Lessons](./docs/LESSONS.md#familiar-role-lessons) describes.
 A missing role lesson stops the familiar, also in the middle of a task.

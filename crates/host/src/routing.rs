@@ -6,7 +6,9 @@ mod spellbook;
 mod tests;
 
 use dispatch::dispatch_with_familiar;
-pub use dispatch::{DispatchReceipt, DispatchRequest, DispatchStatus, DispatcherReceipt, dispatch};
+pub use dispatch::{
+    DispatchReceipt, DispatchRequest, DispatchScope, DispatchStatus, DispatcherReceipt, dispatch,
+};
 pub use spellbook::{
     Familiar, FamiliarStatus, HOUSE_SCOPE, LoadedSpellbook, SpellbookIdentity, SpellbookSource,
     StoredPage, effective_spellbook, spellbook_write_errors, unloaded,

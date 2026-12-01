@@ -49,6 +49,23 @@ use summoning::{
 };
 use vault::{VaultRecallRequest, recall as vault_recall};
 
+// enough: two concurrent index builds per process; revisit when manual Recall
+// regularly queues behind automatic Recall. A timed-out build still owns its slot.
+static VAULT_RECALL_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn run_vault_recall(request: VaultRecallRequest) -> Result<Result<vault::VaultRecallResult, vault::VaultError>, AppError> {
+    let slot = VAULT_RECALL_SLOTS
+        .acquire()
+        .await
+        .map_err(|error| AppError::Io(std::io::Error::other(error)))?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        vault_recall(request)
+    })
+    .await
+    .map_err(|error| AppError::Io(std::io::Error::other(error)))
+}
+
 #[derive(Debug)]
 pub enum ProtocolRequest {
     CanonWrite(CanonWriteRequest),
@@ -633,12 +650,18 @@ pub async fn execute_service(
     } else {
         match request {
             ProtocolRequest::VaultRecall(request) => {
-                match vault_recall(VaultRecallRequest {
+                let recalled = run_vault_recall(VaultRecallRequest {
                     room_dir: PathBuf::from(request.room_dir),
                     room: request.room,
                     query: request.query,
                     limit: request.limit,
-                }) {
+                })
+                .await;
+                let result = match recalled {
+                    Ok(result) => result,
+                    Err(error) => return Ok(app_error(id, operation, error)),
+                };
+                match result {
                     Ok(result) => success_json(id, result)?,
                     Err(error) => protocol_error(
                         id,

@@ -36,13 +36,15 @@ pub(super) async fn assemble(
     saved.woken = context.woken;
     schedule_judges(state, meta, request, saved);
     let analysis = prepare_static_blocks(state, meta, request, saved, context, &mut output).await;
-    let room = crate::room_state::execute(
+    let started_at = state.runtime.lock().await.mirrored_policy_version();
+    let mut room = crate::room_state::execute(
         &state.room_store,
         &state.config.room_dir,
         &state.config.spirit,
         crate::room_state::RoomStateRequest::Read,
     )
     .map_err(|failure| failure.message)?;
+    state.runtime.lock().await.overlay_room_policy(&mut room, started_at);
     let mut lesson_mode = text(&room["recallPolicy"]["resolvedMode"]).to_owned();
     let mut evaluation = None;
     if request.capabilities.automatic_recall {

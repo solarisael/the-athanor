@@ -9,6 +9,7 @@ use protocol::{
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -91,9 +92,10 @@ impl Room {
     }
 
     async fn refusal(&self, frame: &str) -> CommandOutcomeEvent {
+        let mut deltas = self.host.state.deltas.subscribe();
         let response = process_text(&self.host.state, frame).await;
         assert_eq!(response.direct.len(), 1, "one frame gets one answer");
-        assert!(response.delta.is_none(), "a refusal publishes no delta");
+        assert_eq!(deltas.try_recv(), Err(broadcast::error::TryRecvError::Empty));
 
         serde_json::from_str(&response.direct[0]).expect("a Host command outcome")
     }

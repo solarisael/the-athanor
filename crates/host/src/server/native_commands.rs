@@ -5,26 +5,35 @@ use protocol::{
 };
 
 pub(super) async fn room(state: &AppState, meta: CommandMeta, request: Value) -> Responses {
-    let result = {
-        let _runtime = state.runtime.lock().await;
-        serde_json::from_value(request)
-            .map_err(|error| {
-                Failure::new(
-                    FailureClass::InputRefused,
-                    "invalid_room_request",
-                    format!("invalid room request: {error}"),
-                )
-            })
-            .and_then(|request| {
-                crate::room_state::execute(
-                    &state.room_store,
-                    &state.config.room_dir,
-                    &state.config.spirit,
-                    request,
-                )
-            })
-    };
-    result_response(state, meta, ROOM_STATE_RESULT, result).await
+    let result = async {
+        let request = serde_json::from_value(request).map_err(|error| {
+            Failure::new(
+                FailureClass::InputRefused,
+                "invalid_room_request",
+                format!("invalid room request: {error}"),
+            )
+        })?;
+
+        // A room patch and a policy mirror both replace the room file. Take their
+        // shared writer before the identity fence; a reader needs only the fence.
+        let _writer = match request {
+            crate::room_state::RoomStateRequest::Read => None,
+            _ => Some(policy_commit::room_writer(state).await?),
+        };
+        let runtime = state.runtime.lock().await;
+        let mut room = crate::room_state::execute(
+            &state.room_store,
+            &state.config.room_dir,
+            &state.config.spirit,
+            request,
+        )?;
+        runtime.overlay_room_policy(&mut room, runtime.mirrored_policy_version());
+        Ok((room, runtime.policy.cursor.sequence))
+    }.await;
+    match result {
+        Ok((room, sequence)) => response_at(state, &meta, ROOM_STATE_RESULT, json!({ "result": room }), sequence),
+        Err(failure) => result_response(state, meta, ROOM_STATE_RESULT, Err(failure)).await,
+    }
 }
 
 pub(super) async fn judgment(state: &AppState, meta: CommandMeta, request: Value) -> Responses {
@@ -155,7 +164,11 @@ async fn result_response(
 }
 
 async fn response(state: &AppState, meta: &CommandMeta, kind: &str, payload: Value) -> Responses {
-    let sequence = state.runtime.lock().await.cursor.sequence;
+    let sequence = state.runtime.lock().await.policy.cursor.sequence;
+    response_at(state, meta, kind, payload, sequence)
+}
+
+fn response_at(state: &AppState, meta: &CommandMeta, kind: &str, payload: Value, sequence: u64) -> Responses {
     let mut event = serde_json::to_value(event_meta_for_projection(
         state,
         Some(meta),
@@ -179,6 +192,5 @@ async fn response(state: &AppState, meta: &CommandMeta, kind: &str, payload: Val
         );
     Responses {
         direct: vec![serialize(&event)],
-        delta: None,
     }
 }

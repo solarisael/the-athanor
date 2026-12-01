@@ -1857,7 +1857,7 @@ async fn quiet_prepare_preserves_sent_turns_and_supersedes_retired_recall() {
     cache::commit(&fixture.state, &fixture.meta.sender_session, saved).unwrap();
     drop(context);
 
-    let base_version = fixture.state.runtime.lock().await.cursor.version;
+    let base_version = fixture.state.runtime.lock().await.policy.cursor.version;
     command(
         &fixture.state,
         ClientCommand::SetRequestedMode {

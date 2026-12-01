@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::KnockAutonomy;
-use crate::store::atomic_json_write;
+use crate::store::{ProjectionCursor, atomic_json_write};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -122,6 +122,7 @@ impl Fixture {
     }
 
     async fn seed(&self, host: &Host) {
+        let mut deltas = host.state.deltas.subscribe();
         for (key, session, entries) in [("seed-alpha", "alpha", 3), ("seed-beta", "beta", 5)] {
             let command = self.completion(key, session, entries);
             let response = process_text(&host.state, &command.to_string()).await;
@@ -133,7 +134,7 @@ impl Fixture {
             );
             assert_eq!(accepted.state.unwrap().working_set_entries, entries);
             assert!(
-                response.delta.is_some(),
+                deltas.try_recv().is_ok(),
                 "the healthy write must publish its delta"
             );
         }
@@ -217,10 +218,14 @@ async fn observe(host: &Host) -> ObservedPolicy {
     let runtime = host.state.runtime.lock().await;
 
     ObservedPolicy {
-        projection: runtime.projection.clone(),
-        cursor: runtime.cursor.clone(),
-        sessions: runtime.sessions.clone(),
+        projection: runtime.policy.projection.clone(),
+        cursor: runtime.policy.cursor.clone(),
+        sessions: runtime.policy.sessions.clone(),
     }
+}
+
+fn assert_no_delta(deltas: &mut broadcast::Receiver<String>) {
+    assert_eq!(deltas.try_recv(), Err(broadcast::error::TryRecvError::Empty));
 }
 
 fn outcome_event(response: &Responses) -> CommandOutcomeEvent {
@@ -289,6 +294,7 @@ async fn finish_replay(
     drop(host);
 
     let reopened = fixture.open();
+    let mut deltas = reopened.state.deltas.subscribe();
     assert_eq!(
         observe(&reopened).await,
         committed,
@@ -300,10 +306,7 @@ async fn finish_replay(
         replay.direct, response.direct,
         "the accepted receipt must replay byte-for-byte after reopen"
     );
-    assert!(
-        replay.delta.is_none(),
-        "a replay must not publish a second delta"
-    );
+    assert_no_delta(&mut deltas);
     assert_eq!(
         observe(&reopened).await,
         committed,
@@ -325,6 +328,7 @@ async fn hardening_recall_room_write_refusal_keeps_the_admitted_session() {
 
     // Admission precedes a room file becoming unavailable to write_policy.
     let blocked = BlockedFile::new(fixture.config.room_state_path());
+    let mut deltas = host.state.deltas.subscribe();
     let response = execute_command(&host.state, parsed, hash).await;
     let failed = outcome_event(&response);
     let after = observe(&host).await;
@@ -334,7 +338,7 @@ async fn hardening_recall_room_write_refusal_keeps_the_admitted_session() {
         failed.meta.command_or_event_type,
         RECALL_POLICY_COMMAND_FAILED
     );
-    assert!(response.delta.is_none());
+    assert_no_delta(&mut deltas);
     assert_eq!(
         after.sessions, before.sessions,
         "room write refusal must not consume the caller's session state"
@@ -350,13 +354,14 @@ async fn hardening_recall_session_checkpoint_failure_is_not_a_partial_commit() {
     let before = observe(&host).await;
     let command = fixture.completion("session-checkpoint", "alpha", 9);
     let blocked = BlockedFile::new(fixture.config.state_dir.join("recall-policy-sessions.json"));
+    let mut deltas = host.state.deltas.subscribe();
     let response = process_text(&host.state, &command.to_string()).await;
     let event = outcome_event(&response);
     let after = observe(&host).await;
     drop(blocked);
 
     if event.meta.command_or_event_type == RECALL_POLICY_COMMAND_FAILED {
-        assert!(response.delta.is_none());
+        assert_no_delta(&mut deltas);
         assert_eq!(
             after.sessions, before.sessions,
             "a failed checkpoint must not publish the new working set"
@@ -378,13 +383,14 @@ async fn hardening_recall_cursor_checkpoint_failure_keeps_the_published_version(
     assert_eq!(durable_cursor, before.cursor);
 
     let blocked = BlockedFile::new(cursor_path);
+    let mut deltas = host.state.deltas.subscribe();
     let response = process_text(&host.state, &command.to_string()).await;
     let event = outcome_event(&response);
     let after = observe(&host).await;
     drop(blocked);
 
     if event.meta.command_or_event_type == RECALL_POLICY_COMMAND_FAILED {
-        assert!(response.delta.is_none());
+        assert_no_delta(&mut deltas);
         assert_eq!(
             after.cursor, durable_cursor,
             "FAILED must not advertise an uncommitted version, sequence, or hash"
@@ -421,12 +427,13 @@ async fn hardening_recall_receipt_checkpoint_retry_survives_reopen() {
     drop(host);
 
     let reopened = fixture.open();
+    let mut deltas = reopened.state.deltas.subscribe();
     let replay = process_text(&reopened.state, &command.to_string()).await;
     assert_eq!(
         replay.direct, retry.direct,
         "an accepted retry must not exist only in the old process's receipt cache"
     );
-    assert!(replay.delta.is_none());
+    assert_no_delta(&mut deltas);
     assert_eq!(
         observe(&reopened).await,
         committed,
@@ -442,16 +449,15 @@ async fn hardening_recall_failed_receipt_save_does_not_change_the_cache() {
     let fixture = Fixture::new();
     let host = fixture.open();
     fixture.seed(&host).await;
-    let mut runtime = host.state.runtime.lock().await;
-    let incumbent = runtime.durable.receipt("seed-alpha").unwrap().clone();
+    let mut store = host.state.policy_store.lock().await;
+    let incumbent = store.receipt("seed-alpha").unwrap().clone();
     let mut candidate = incumbent.clone();
     candidate.idempotency_key = "unwritten-receipt".into();
     candidate.outcome.meta.idempotency_key = candidate.idempotency_key.clone();
     let blocked = BlockedFile::new(fixture.config.state_dir.join("recall-policy-receipts.json"));
-    let result = runtime.durable.save_receipt(candidate.clone());
-    let leaked = runtime.durable.receipt(&candidate.idempotency_key).cloned();
-    let retained = runtime
-        .durable
+    let result = store.save_receipt(candidate.clone());
+    let leaked = store.receipt(&candidate.idempotency_key).cloned();
+    let retained = store
         .receipt(&incumbent.idempotency_key)
         .unwrap()
         .clone();
@@ -470,22 +476,20 @@ async fn hardening_recall_failed_receipt_save_does_not_change_the_cache() {
         "save_receipt returned Err but exposed the unpersisted receipt"
     );
 
-    runtime.durable.save_receipt(candidate.clone()).unwrap();
-    drop(runtime);
+    store.save_receipt(candidate.clone()).unwrap();
+    drop(store);
     drop(host);
     let reopened = fixture.open();
-    let runtime = reopened.state.runtime.lock().await;
+    let store = reopened.state.policy_store.lock().await;
     assert_eq!(
-        runtime
-            .durable
+        store
             .receipt(&candidate.idempotency_key)
             .unwrap()
             .outcome,
         candidate.outcome
     );
     assert_eq!(
-        runtime
-            .durable
+        store
             .receipt(&incumbent.idempotency_key)
             .unwrap()
             .outcome,
@@ -564,6 +568,7 @@ async fn hardening_recall_unavailable_commit_record_preserves_live_and_durable_s
     let command = fixture.completion("commit-record-blocked", "alpha", 9);
     let commit_path = fixture.config.state_dir.join("recall-policy-commit.json");
     fs::create_dir(&commit_path).unwrap();
+    let mut deltas = host.state.deltas.subscribe();
 
     let response = process_text(&host.state, &command.to_string()).await;
     fs::remove_dir(&commit_path).unwrap();
@@ -572,7 +577,7 @@ async fn hardening_recall_unavailable_commit_record_preserves_live_and_durable_s
         outcome_event(&response).meta.command_or_event_type,
         RECALL_POLICY_COMMAND_FAILED
     );
-    assert!(response.delta.is_none());
+    assert_no_delta(&mut deltas);
     assert_eq!(
         observe(&host).await,
         before,
@@ -599,6 +604,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
         let before = observe(&host).await;
         let command = fixture.completion("recover-commit", "alpha", 9);
         let blocked = BlockedFile::new(fixture.config.state_dir.join(file));
+        let mut deltas = host.state.deltas.subscribe();
         let response = process_text(&host.state, &command.to_string()).await;
         let accepted = outcome_event(&response);
         let committed = observe(&host).await;
@@ -610,7 +616,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
             accepted.meta.command_or_event_type,
             RECALL_POLICY_COMMAND_ACCEPTED
         );
-        assert!(response.delta.is_some());
+        assert!(deltas.try_recv().is_ok());
         assert_eq!(committed.projection.working_set_entries, 9);
         assert_eq!(committed.sessions["beta"], before.sessions["beta"]);
         assert_eq!(committed.cursor.version, before.cursor.version + 1);
@@ -621,7 +627,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
             outcome_event(&refused).meta.command_or_event_type,
             RECALL_POLICY_COMMAND_FAILED
         );
-        assert!(refused.delta.is_none());
+        assert_no_delta(&mut deltas);
         assert_eq!(observe(&host).await, committed);
         assert_eq!(
             fs::read(&commit_path).unwrap(),
@@ -631,7 +637,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
 
         let replay = process_text(&host.state, &command.to_string()).await;
         assert_eq!(replay.direct, response.direct);
-        assert!(replay.delta.is_none());
+        assert_no_delta(&mut deltas);
 
         let mut root = host.state.room_store.read_root().unwrap();
         root["unrelated"]["later"] = json!("written after the policy commit");
@@ -648,6 +654,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
         drop(blocked);
 
         let reopened = fixture.open();
+        let mut deltas = reopened.state.deltas.subscribe();
         assert_eq!(
             observe(&reopened).await,
             committed,
@@ -667,7 +674,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
             replay.direct, response.direct,
             "recovery must keep the original accepted event identity"
         );
-        assert!(replay.delta.is_none());
+        assert_no_delta(&mut deltas);
         assert_eq!(observe(&reopened).await, committed);
 
         let mut changed_body = command.clone();
@@ -677,7 +684,7 @@ async fn hardening_recall_interrupted_materialization_recovers_before_replay() {
             outcome_event(&conflict).meta.command_or_event_type,
             RECALL_POLICY_COMMAND_REFUSED
         );
-        assert!(conflict.delta.is_none());
+        assert_no_delta(&mut deltas);
         assert_eq!(
             observe(&reopened).await,
             committed,
@@ -734,9 +741,162 @@ async fn hardening_recall_corrupt_recovery_record_refuses_without_checkpoint_wri
 
     fs::write(&commit_path, valid).unwrap();
     let reopened = fixture.open();
+    let mut deltas = reopened.state.deltas.subscribe();
     assert_eq!(observe(&reopened).await, committed);
     let replay = process_text(&reopened.state, &command.to_string()).await;
     assert_eq!(replay.direct, response.direct);
-    assert!(replay.delta.is_none());
+    assert_no_delta(&mut deltas);
     fixture.assert_room_fields(&reopened);
+}
+
+#[tokio::test]
+async fn hardening_recall_parked_commit_frees_readers_and_drains_after_cancellation() {
+    let fixture = Fixture::new();
+    let host = fixture.open();
+    let first = fixture.completion("parked-commit", "alpha", 3);
+    let before = observe(&host).await;
+    let mut deltas = host.state.deltas.subscribe();
+    let (parked, entered) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    host.state.policy_store.lock().await.before_commit = Some(Box::new(move || {
+        parked.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(5)).expect("release parked checkpoint");
+    }));
+
+    let state = host.state.clone();
+    let frame = first.to_string();
+    let writing = tokio::spawn(async move { process_text(&state, &frame).await });
+    tokio::time::timeout(Duration::from_secs(5), entered).await.unwrap().unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(1), health(State(host.state.clone()))).await;
+
+    writing.abort();
+    assert!(writing.await.is_err_and(|error| error.is_cancelled()));
+    host.state.cancellation.cancel();
+    host.state.tasks.close();
+    let drained_early = {
+        let drained = host.state.tasks.wait();
+        tokio::pin!(drained);
+        futures_util::poll!(drained.as_mut()).is_ready()
+    };
+    assert_no_delta(&mut deltas);
+    release.send(()).unwrap();
+    host.state.tasks.wait().await;
+
+    let head = read.expect("a parked checkpoint blocked the room reader").0;
+    assert_eq!(head["state_hash"], before.cursor.state_hash);
+    assert!(!drained_early, "room shutdown abandoned admitted writes");
+    let first_delta: DeltaEvent = serde_json::from_str(&deltas.try_recv().unwrap()).unwrap();
+    assert_eq!(first_delta.base_version, before.cursor.version);
+    assert_no_delta(&mut deltas);
+    let late = fixture.completion("closed-room", "beta", 8);
+    let refused = process_text(&host.state, &late.to_string()).await;
+    assert_eq!(outcome_event(&refused).failure.unwrap().code, "room_closing");
+    assert_no_delta(&mut deltas);
+    drop(host);
+
+    let reopened = fixture.open();
+    let replay = process_text(&reopened.state, &first.to_string()).await;
+    assert_eq!(first_delta.source_event_ids, [outcome_event(&replay).meta.event_id]);
+    let committed = observe(&reopened).await;
+    assert_eq!(committed.cursor.version, before.cursor.version + 1);
+    assert_eq!(committed.sessions["alpha"].projection(String::new()).working_set_entries, 3);
+}
+
+#[tokio::test]
+async fn hardening_recall_queued_writers_keep_both_sessions_in_publication_order() {
+    let fixture = Fixture::new();
+    let host = fixture.open();
+    let before = observe(&host).await;
+    let mut deltas = host.state.deltas.subscribe();
+    let gate = host.state.policy_store.lock().await;
+    let alpha = fixture.completion("queued-alpha", "alpha", 3).to_string();
+    let beta = fixture.completion("queued-beta", "beta", 5).to_string();
+    let first = process_text(&host.state, &alpha);
+    let second = process_text(&host.state, &beta);
+    tokio::pin!(first, second);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+
+    host.state.cancellation.cancel();
+    host.state.tasks.close();
+    let drained = host.state.tasks.wait();
+    tokio::pin!(drained);
+    assert!(futures_util::poll!(drained.as_mut()).is_pending(), "shutdown forgot the queued writes");
+    drop(gate);
+    let (first, second, ()) = tokio::join!(first, second, drained);
+    let mut version = before.cursor.version;
+    for reply in [first, second] {
+        let accepted = outcome_event(&reply);
+        let delta: DeltaEvent = serde_json::from_str(&deltas.try_recv().unwrap()).unwrap();
+        assert_eq!(delta.source_event_ids, [accepted.meta.event_id]);
+        assert_eq!(delta.base_version, version);
+        version += 1;
+        assert_eq!(delta.next_version, version);
+        assert_eq!(accepted.version, version);
+    }
+    assert_no_delta(&mut deltas);
+
+    let reopened = fixture.open();
+    let committed = observe(&reopened).await;
+    assert_eq!(committed.cursor.version, version);
+    assert_eq!(committed.sessions["alpha"].projection(String::new()).working_set_entries, 3);
+    assert_eq!(committed.sessions["beta"].projection(String::new()).working_set_entries, 5);
+}
+
+#[tokio::test]
+async fn hardening_recall_room_reads_crossing_journal_repair_keep_the_committed_version() {
+    let fixture = Fixture::new();
+    let host = fixture.open();
+    fixture.seed(&host).await;
+    let before = observe(&host).await;
+    let started_before_commit = host.state.runtime.lock().await.mirrored_policy_version();
+    let mut raw = host.state.room_store.read_root().unwrap();
+    let blocked = BlockedFile::new(fixture.config.state_dir.join("recall-policy-sessions.json"));
+    let change = fixture.completion("committed-pending", "alpha", 9);
+    let accepted = outcome_event(&process_text(&host.state, &change.to_string()).await);
+    let journal = fixture.config.state_dir.join("recall-policy-commit.json");
+    assert_eq!(accepted.meta.command_or_event_type, RECALL_POLICY_COMMAND_ACCEPTED);
+    assert!(journal.is_file());
+
+    // A valid old policy plus a new, independently owned field while recovery is pending.
+    raw["recallPolicy"]["extension"]["external"] = json!(true);
+    host.state.room_store.write_room_state(&raw).unwrap();
+    let started_during_repair = host.state.runtime.lock().await.mirrored_policy_version();
+    let mut read = fixture.command(protocol::ROOM_STATE, "pending-native", "alpha", json!({
+        "room_request": {"action": "read"}
+    }));
+    read["projection_id"] = json!(protocol::ROOM_PROJECTION_ID);
+    let native = process_text(&host.state, &read.to_string()).await;
+    let native: Value = serde_json::from_str(&native.direct[0]).unwrap();
+    assert_eq!(native["result"]["recallPolicy"]["workingSetEntries"], 9);
+    assert_eq!(native["result"]["recallPolicy"]["extension"], raw["recallPolicy"]["extension"]);
+    assert_eq!(native["sequence"], accepted.meta.sequence);
+    let ack = fixture.command(protocol::RECALL_POLICY_ACKNOWLEDGE, "old-ack", "alpha", json!({
+        "version": before.cursor.version, "sequence": before.cursor.sequence
+    }));
+    let stale = outcome_event(&process_text(&host.state, &ack.to_string()).await);
+    assert_eq!(stale.failure.unwrap().code, "stale_acknowledgement");
+    assert_eq!(stale.meta.state_hash, accepted.meta.state_hash);
+    assert_eq!(stale.state, accepted.state);
+
+    drop(blocked);
+    let resync = fixture.command(protocol::RECALL_POLICY_RESYNC, "repair-now", "alpha", json!({}));
+    let reply = process_text(&host.state, &resync.to_string()).await;
+    let snapshot: SnapshotEvent = serde_json::from_str(&reply.direct[0]).unwrap();
+    assert_eq!(snapshot.version, accepted.version);
+    assert!(!journal.exists());
+
+    // The raw read has returned old bytes, but the repair completed before its response.
+    let runtime = host.state.runtime.lock().await;
+    for started_at in [started_before_commit, started_during_repair] {
+        let mut in_flight = raw.clone();
+        runtime.overlay_room_policy(&mut in_flight, started_at);
+        assert_eq!(in_flight["recallPolicy"]["workingSetEntries"], 9);
+        assert_eq!(in_flight["recallPolicy"]["extension"], raw["recallPolicy"]["extension"]);
+    }
+    let settled = runtime.mirrored_policy_version();
+    assert_eq!(settled, Some(snapshot.version));
+    let mut fresh = raw.clone();
+    runtime.overlay_room_policy(&mut fresh, settled);
+    assert_eq!(fresh, raw, "a new inspection outside the transition still reports the file");
 }

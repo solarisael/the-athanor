@@ -82,6 +82,7 @@ the exact implementation record.
 ### Fixed
 - An Orihon registration warning names the conversation the Host checked and explains why it is not active.
   If the Host has no matching record, the warning says so. It does not claim that the conversation never attached.
+- Chat checkpoints now run on blocking threads under their own room lock. A checkpoint no longer holds Recall policy or Presence queries. Admitted writes still publish only after a successful save, and room shutdown waits for them even if the caller disconnects.
 - A Host refusal now keeps its class and code in the `recall_policy` tool. Before this change, the tool called each failure `degraded`. Only a Host that does not answer is `degraded` now.
 - The chat doorman now reports a Host refusal. A refusal of class `input_refused` or `not_permitted` stops the doorman until the next turn, with one warning. Each other refusal gets one warning for each new code, and the doorman continues to ask. A refused draft stops the drafts of that say only. Before this change, each refusal was silent.
 - Context telemetry now writes the category `operation` and keeps the real stage of the failure when automatic Recall has no budget share left. Before this change, it wrote `budget` in the two fields, and no category list or stage list has that value.

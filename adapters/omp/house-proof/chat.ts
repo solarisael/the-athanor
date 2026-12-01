@@ -32,6 +32,8 @@ import { lifecyclePlan } from "./lifecycle.ts";
 import { sessionInstanceId } from "./session.ts";
 
 const CHAT_PROJECTION_ID = "chat";
+const CHAT_SUBSCRIBE = "athanor.chat.subscribe";
+const CHAT_SNAPSHOT = new Set(["athanor.chat.snapshot"]);
 const CHAT_TURN = "athanor.chat.turn";
 const CHAT_DRAFT = "athanor.chat.draft";
 const SAY = "athanor-chat-say";
@@ -76,6 +78,7 @@ type ChatLine = {
 };
 
 type SettledChatReport = {
+  sayId: string;
   binding: HostBinding;
   idempotencyKey: string;
   payload: Record<string, unknown>;
@@ -98,6 +101,13 @@ type ChatDoormanState = {
 };
 
 const chatDoormen = new Map<string, ChatDoormanState>();
+// Says whose finished reply the Host refused for good, per room and session.
+// They outlive a stopped doorman so the next one in this session never injects
+// them again; the ring's own eviction compacts them (unretiredSay).
+// enough: process memory keyed by session; an OMP restart or another session
+// answers a retired say once more and retires it again. Move the skip into the
+// Host when a refused say must stay retired across restarts or sessions.
+const retiredSays = new Map<string, Set<string>>();
 
 function doormanKey(binding: HostBinding): string {
   return `${binding.room}\0${binding.session}`;
@@ -148,10 +158,12 @@ async function tickChatDoorman(state: ChatDoormanState): Promise<void> {
     // sessions, the Host hands a say only to the room's explicit chat owner,
     // so two attached conversations never answer the same say.
     const instanceId = sessionInstanceId(state.ctx);
-    const { next } = await lifecyclePlan<{ next: ChatLine | null }>(
+    const { next: native } = await lifecyclePlan<{ next: ChatLine | null }>(
       state.binding,
       { action: "chatNext", ...(instanceId ? { instanceId } : {}) },
     );
+    const retired = retiredSays.get(doormanKey(state.binding));
+    const next = native && retired?.has(native.turnId) ? await unretiredSay(state, retired) : native;
     // The Host answered, so a later refusal is a new one and warns again.
     state.lastRefusal = null;
     // The snapshot request yields: the session may have started another turn
@@ -196,15 +208,17 @@ async function tickChatDoorman(state: ChatDoormanState): Promise<void> {
   }
 }
 
-// The class decides the reaction (host.ts). Every poll sends the same call, so
-// a refused call (`input_refused`) or binding (`not_permitted`) stops the
-// doorman; the next turn or session start makes a new one with a fresh binding.
-// Any other refusal can clear while the call stays the same (the room state
-// file reads again, a command goes fresh), so the doorman keeps asking.
-const STOPPING_REFUSALS = new Set<FailureClass>(["input_refused", "not_permitted"]);
+// The class decides the reaction (host.ts). Every poll sends the same call, and
+// a finished reply is the same report on every retry, so a refused call
+// (`input_refused`) or binding (`not_permitted`) never clears: the tick stops
+// the doorman (the next turn or session start makes a new one with a fresh
+// binding) and the reply is retired. Any other refusal can clear while the call
+// stays the same (the room state file reads again, a command goes fresh), so
+// the doorman keeps asking.
+const FINAL_REFUSALS = new Set<FailureClass>(["input_refused", "not_permitted"]);
 
 function refuseTick(state: ChatDoormanState, refusal: HostRefused): void {
-  if (STOPPING_REFUSALS.has(refusal.failure.class)) {
+  if (FINAL_REFUSALS.has(refusal.failure.class)) {
     stopChatDoorman(state.binding);
     warnRefused(refusal, "stopped until the next turn");
     return;
@@ -285,6 +299,7 @@ async function settleSay(
   // Capture once. Later lifecycle snapshots cannot rewrite a reply awaiting
   // acknowledgment, and draft events cannot extend its finished tool history.
   state.settledReport = {
+    sayId,
     binding: { ...state.binding },
     idempotencyKey: `chat-turn:${sayId}`,
     payload: {
@@ -329,10 +344,51 @@ async function deliverChatReport(state: ChatDoormanState): Promise<void> {
     state.draft = null;
     state.settledReport = null;
   } catch (error) {
+    if (error instanceof HostRefused && FINAL_REFUSALS.has(error.failure.class)) {
+      retireReply(state, report, error);
+      return;
+    }
     warn(state, error instanceof Error ? error.message : String(error));
   } finally {
     state.reporting = false;
   }
+}
+
+// The Host will never take this reply. Tell it once, remember the say so this
+// session never answers it again, and free the doorman for the next say. Nothing
+// marks the say answered: the ring keeps it unanswered.
+function retireReply(state: ChatDoormanState, report: SettledChatReport, refusal: HostRefused): void {
+  const sayId = report.sayId;
+  const key = doormanKey(state.binding);
+  const retired = retiredSays.get(key) ?? new Set<string>();
+
+  retired.add(sayId);
+  retiredSays.set(key, retired);
+  state.pendingSayId = null;
+  state.draft = null;
+  state.settledReport = null;
+  warnRefused(refusal, `retired the reply to say ${sayId}`);
+}
+
+// Native selection stays the owner gate and the ordinary path. A retired say is
+// still unanswered in the ring, so native selection keeps handing it back; only
+// then does the doorman read the ring and take the oldest say that is neither
+// answered nor retired.
+// enough: one extra whole-ring read (at most 256 lines) on every poll while a
+// retired say is the oldest unanswered one. Move the skip into Host selection
+// when that read shows in Host load or a second caller needs the same skip.
+async function unretiredSay(state: ChatDoormanState, retired: Set<string>): Promise<ChatLine | null> {
+  const snapshot = await sendHostCommand(hostCommand(state.binding, CHAT_SUBSCRIBE, CHAT_PROJECTION_ID), CHAT_SNAPSHOT);
+  const lines = (Array.isArray(snapshot.messages) ? snapshot.messages : []) as ChatLine[];
+  const says = lines.filter((line) => line.author === "operator");
+  const answered = new Set(lines.filter((line) => line.author === "spirit").map((line) => line.turnId));
+
+  // A say the ring evicted can no longer come back from native selection.
+  const inRing = new Set(says.map((line) => line.turnId));
+  for (const sayId of retired) if (!inRing.has(sayId)) retired.delete(sayId);
+
+  const open = says.filter((line) => !answered.has(line.turnId) && !retired.has(line.turnId));
+  return open.reduce<ChatLine | null>((oldest, line) => (oldest && oldest.sequence <= line.sequence ? oldest : line), null);
 }
 
 // The doorman answering right now. One OMP process carries one top-level

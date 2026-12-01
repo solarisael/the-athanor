@@ -64,7 +64,7 @@ pub(super) async fn lifecycle(state: &AppState, meta: CommandMeta, request: Valu
                 &request,
                 crate::lifecycle::LifecycleRequest::ChatNext { .. }
             ) {
-                state.runtime.lock().await.chat.snapshot()
+                state.chat.lock().await.snapshot()
             } else {
                 Vec::new()
             };

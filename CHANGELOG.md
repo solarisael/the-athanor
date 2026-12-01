@@ -80,6 +80,7 @@ the exact implementation record.
 - Schema 50 adds table `spirit_texts`. It holds the identity contract, the presence text, and the spirit text of each spirit, with every revision. The Host does not read this table yet. `substrate/import-spirit-texts.sh` copies text files into the table and proves each copy by SHA-256.
 
 ### Fixed
+- Chat checkpoints now run on blocking threads under their own room lock. A checkpoint no longer holds Recall policy or Presence queries. Admitted writes still publish only after a successful save, and room shutdown waits for them even if the caller disconnects.
 - A Host refusal now keeps its class and code in the `recall_policy` tool. Before this change, the tool called each failure `degraded`. Only a Host that does not answer is `degraded` now.
 - The chat doorman now reports a Host refusal. A refusal of class `input_refused` or `not_permitted` stops the doorman until the next turn, with one warning. Each other refusal gets one warning for each new code, and the doorman continues to ask. A refused draft stops the drafts of that say only. Before this change, each refusal was silent.
 - Context telemetry now writes the category `operation` and keeps the real stage of the failure when automatic Recall has no budget share left. Before this change, it wrote `budget` in the two fields, and no category list or stage list has that value.

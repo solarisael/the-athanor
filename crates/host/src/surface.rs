@@ -3,7 +3,7 @@
 #[path = "surface/continuity.rs"]
 mod continuity;
 
-use super::{AppState, now_rfc3339, publish_chat};
+use super::{AppState, now_rfc3339, publish_chat, write_chat};
 use crate::chat::CHAT_MAX_TEXT_CHARS;
 use axum::extract::{State, rejection::JsonRejection};
 use axum::http::StatusCode;
@@ -60,8 +60,8 @@ async fn snapshot(
     if let Err(response) = payload(body) {
         return response;
     }
-    let runtime = state.runtime.lock().await;
-    Json(json!({ "room": state.config.room, "messages": runtime.chat.snapshot(), "drafts": runtime.chat.drafts() })).into_response()
+    let chat = state.chat.lock().await;
+    Json(json!({ "room": state.config.room, "messages": chat.snapshot(), "drafts": chat.drafts() })).into_response()
 }
 
 async fn say(
@@ -88,19 +88,25 @@ async fn say(
         Ok(identity) => identity,
         Err(reason) => return error(StatusCode::SERVICE_UNAVAILABLE, reason),
     };
-    let mut runtime = state.runtime.lock().await;
-    let message = match runtime.chat.say(
-        &identity.operator,
-        &request.text,
-        &request.say_id,
-        now_rfc3339(),
-    ) {
+    let message = write_chat(&state, move |state, chat, sequence| {
+        let message = chat.say(
+            &identity.operator,
+            &request.text,
+            &request.say_id,
+            now_rfc3339(),
+        )?;
+
+        if let Some(message) = &message {
+            publish_chat(state, None, message.clone(), sequence);
+        }
+
+        Ok(message)
+    })
+    .await;
+    let message = match message {
         Ok(message) => message,
         Err(reason) => return error(StatusCode::SERVICE_UNAVAILABLE, reason),
     };
-    if let Some(message) = &message {
-        publish_chat(&state, None, message.clone(), runtime.cursor.sequence);
-    }
     Json(json!({ "room": state.config.room, "accepted": true, "repeated": message.is_none(), "message": message })).into_response()
 }
 
@@ -130,7 +136,9 @@ async fn room_state(
         .filter(|frame| frame.binding.room == state.config.room)
         .map(|frame| json!({ "session": frame.binding.session, "spirit": frame.binding.spirit, "operator": frame.binding.operator }))
         .collect();
-    let (entries, last_at) = runtime.chat.summary();
+    drop(runtime);
+    let chat = state.chat.lock().await;
+    let (entries, last_at) = chat.summary();
     let mut result = project_room(&state.config.room, &root);
     result["presences"] = json!(presences);
     result["chat"] = json!({ "entries": entries, "lastAt": last_at });
@@ -168,9 +176,20 @@ mod tests {
     use crate::config::{HostConfig, KnockAutonomy};
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
+    use futures_util::{SinkExt, StreamExt};
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{broadcast::error::TryRecvError, oneshot};
+    use tokio_tungstenite::{
+        MaybeTlsStream, WebSocketStream, connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    use tokio_util::task::AbortOnDropHandle;
     use tokio_util::{sync::CancellationToken, task::TaskTracker};
     use tower::ServiceExt;
+
+    type ChatSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
     struct Fixture {
         host: Host,
@@ -231,6 +250,63 @@ mod tests {
             let status = response.status();
             let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
             (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        async fn socket(&self) -> (ChatSocket, AbortOnDropHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let router = self.host.router();
+            let server = AbortOnDropHandle::new(tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            }));
+            let mut request = format!("ws://{address}{}", protocol::DEFAULT_HOST_WS_PATH)
+                .into_client_request()
+                .unwrap();
+            request
+                .headers_mut()
+                .insert("authorization", "Bearer surface-test".parse().unwrap());
+            let (socket, _) = connect_async(request).await.unwrap();
+
+            (socket, server)
+        }
+
+        async fn chat_command(&self, socket: &mut ChatSocket, verb: &str, payload: Value) -> Value {
+            let config = &self.host.state.config;
+            let message_id = uuid::Uuid::new_v4().to_string();
+            let mut command = json!({
+                "schema_version": protocol::HOST_SCHEMA_VERSION,
+                "message_id": message_id, "correlation_id": message_id,
+                "idempotency_key": message_id, "causation_id": "",
+                "house_id": config.house_id, "sender_room": config.room,
+                "sender_spirit": config.spirit, "sender_session": config.session,
+                "recipient": super::super::HOST_RECIPIENT, "reply_target": config.session,
+                "scope": config.scope(), "visibility": "operator", "authority_class": "room_state",
+                "created_at": now_rfc3339(),
+                "expires_at": (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339(),
+                "max_hops": 1, "source_record_refs": [],
+                "projection_id": protocol::CHAT_PROJECTION_ID,
+                "command_or_event_type": format!("athanor.chat.{verb}"),
+            });
+            command[format!("chat_{verb}")] = payload;
+            socket.send(Message::Text(command.to_string().into())).await.unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+
+            serde_json::from_str(reply.to_text().unwrap()).unwrap()
+        }
+
+        async fn park_chat_write(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+            let (entered, parked) = oneshot::channel();
+            let (release, released) = oneshot::channel();
+            *self.host.state.chat_write_hook.lock().await = Some(Box::new(move || {
+                let _ = entered.send(());
+                let _ = released.blocking_recv();
+            }));
+
+            (parked, release)
         }
     }
 
@@ -345,14 +421,8 @@ mod tests {
         let say = json!({ "text": "retained across restart", "sayId": "restart-say" });
         let (status, first) = fixture.post(CHAT_SAY_PATH, say.clone(), true).await;
         assert_eq!(status, StatusCode::OK);
-        fixture
-            .host
-            .state
-            .runtime
-            .lock()
-            .await
-            .chat
-            .draft(
+        write_chat(&fixture.host.state, |_, chat, _| {
+            chat.draft(
                 "Kodo",
                 "still composing",
                 "restart-say",
@@ -360,7 +430,9 @@ mod tests {
                 vec![],
                 now_rfc3339(),
             )
-            .unwrap();
+        })
+        .await
+        .unwrap();
         let before = fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1;
         let config = fixture.host.state.config.as_ref().clone();
         fixture.host =
@@ -383,14 +455,8 @@ mod tests {
             next["message"]["sequence"].as_u64().unwrap(),
             first["message"]["sequence"].as_u64().unwrap() + 1
         );
-        fixture
-            .host
-            .state
-            .runtime
-            .lock()
-            .await
-            .chat
-            .turn(
+        write_chat(&fixture.host.state, |_, chat, _| {
+            chat.turn(
                 "Kodo",
                 "settled reply",
                 "restart-say",
@@ -399,14 +465,313 @@ mod tests {
                 protocol::ChatOutcome::Complete,
                 now_rfc3339(),
             )
-            .unwrap()
-            .unwrap();
+        })
+        .await
+        .unwrap()
+        .unwrap();
         let config = fixture.host.state.config.as_ref().clone();
         fixture.host =
             Host::new(config, None, CancellationToken::new(), TaskTracker::new()).unwrap();
         let settled = fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1;
         assert_eq!(settled["drafts"], json!([]));
         assert_eq!(settled["messages"][2]["text"], "settled reply");
+    }
+
+    #[tokio::test]
+    async fn parked_chat_writes_leave_runtime_queries_free_at_every_door() {
+        for door in ["http", "say", "turn", "draft"] {
+            let fixture = Arc::new(Fixture::new());
+            let (parked, release) = fixture.park_chat_write().await;
+            let mut deltas = fixture.host.state.chat_deltas.subscribe();
+            let (mut socket, server) = fixture.socket().await;
+            let writing = fixture.clone();
+            let writer = tokio::spawn(async move {
+                let _server = server;
+
+                if door == "http" {
+                    return writing
+                        .post(CHAT_SAY_PATH, json!({ "text": "parked", "sayId": door }), true)
+                        .await
+                        .1;
+                }
+
+                let payload = if door == "say" {
+                    json!({ "room": "kodo", "text": "parked", "sayId": door })
+                } else {
+                    json!({ "room": "kodo", "text": "parked", "turnId": door, "authorName": "Kodo" })
+                };
+
+                writing.chat_command(&mut socket, door, payload).await
+            });
+            tokio::time::timeout(Duration::from_secs(5), parked)
+                .await
+                .unwrap()
+                .unwrap();
+            let unpublished = matches!(deltas.try_recv(), Err(TryRecvError::Empty));
+            let read = tokio::time::timeout(
+                Duration::from_secs(1),
+                fixture.host.router().oneshot(
+                    Request::builder().uri("/health").body(Body::empty()).unwrap(),
+                ),
+            )
+            .await;
+            release.send(()).unwrap();
+            let accepted = writer.await.unwrap();
+            fixture.host.state.cancellation.cancel();
+            fixture.host.state.tasks.close();
+            fixture.host.state.tasks.wait().await;
+
+            assert!(unpublished, "{door} published before durability");
+            let response = read
+                .expect("a parked checkpoint held the room runtime")
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["status"], "ok");
+            if door == "http" {
+                assert_eq!(accepted["accepted"], true);
+            } else {
+                assert_eq!(
+                    accepted["command_or_event_type"],
+                    protocol::CHAT_COMMAND_ACCEPTED
+                );
+            }
+            let delta: Value = serde_json::from_str(&deltas.try_recv().unwrap()).unwrap();
+            assert_eq!(delta["command_or_event_type"], protocol::CHAT_DELTA);
+            let entry = if door == "draft" {
+                &delta["drafts"][0]
+            } else {
+                &delta["messages"][0]
+            };
+            assert_eq!(entry["text"], "parked");
+            assert_eq!(entry["turnId"], door);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_chat_request_keeps_durability_publication_and_shutdown_together() {
+        let fixture = Arc::new(Fixture::new());
+        let (parked, release) = fixture.park_chat_write().await;
+        let mut deltas = fixture.host.state.chat_deltas.subscribe();
+        let writing = fixture.clone();
+        let writer = tokio::spawn(async move {
+            writing
+                .post(
+                    CHAT_SAY_PATH,
+                    json!({ "text": "survives disconnect", "sayId": "cancelled" }),
+                    true,
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), parked)
+            .await
+            .unwrap()
+            .unwrap();
+        writer.abort();
+        assert!(writer.await.unwrap_err().is_cancelled());
+        fixture.host.state.cancellation.cancel();
+        fixture.host.state.tasks.close();
+        let joined_early = {
+            let waiting = fixture.host.state.tasks.wait();
+            tokio::pin!(waiting);
+            futures_util::poll!(waiting.as_mut()).is_ready()
+        };
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), fixture.host.state.tasks.wait())
+            .await
+            .unwrap();
+
+        assert!(!joined_early, "room shutdown abandoned an admitted checkpoint");
+        let delta: Value = serde_json::from_str(&deltas.try_recv().unwrap()).unwrap();
+        assert_eq!(delta["messages"][0]["turnId"], "cancelled");
+        assert_eq!(delta["messages"][0]["sequence"], 0);
+        let mut fixture = Arc::try_unwrap(fixture).ok().unwrap();
+        let config = fixture.host.state.config.as_ref().clone();
+        fixture.host = Host::new(config, None, CancellationToken::new(), TaskTracker::new()).unwrap();
+        let snapshot = fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1;
+        assert_eq!(snapshot["messages"], delta["messages"]);
+        let mut replay_deltas = fixture.host.state.chat_deltas.subscribe();
+        let repeated = fixture
+            .post(
+                CHAT_SAY_PATH,
+                json!({ "text": "survives disconnect", "sayId": "cancelled" }),
+                true,
+            )
+            .await
+            .1;
+        assert_eq!(repeated["repeated"], true);
+        assert_eq!(replay_deltas.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[tokio::test]
+    async fn queued_chat_request_belongs_to_room_shutdown_before_pool_admission() {
+        let fixture = Arc::new(Fixture::new());
+        let (parked, release) = fixture.park_chat_write().await;
+        let writing = fixture.clone();
+        let first = tokio::spawn(async move {
+            writing
+                .post(CHAT_SAY_PATH, json!({ "text": "first", "sayId": "first" }), true)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), parked)
+            .await
+            .unwrap()
+            .unwrap();
+        let queued = fixture.post(
+            CHAT_SAY_PATH,
+            json!({ "text": "queued", "sayId": "queued" }),
+            true,
+        );
+        tokio::pin!(queued);
+        assert!(futures_util::poll!(queued.as_mut()).is_pending());
+        fixture.host.state.cancellation.cancel();
+        fixture.host.state.tasks.close();
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().0, StatusCode::OK);
+        let waiting = fixture.host.state.tasks.wait();
+        tokio::pin!(waiting);
+        let joined_early = futures_util::poll!(waiting.as_mut()).is_ready();
+        let (accepted, ()) = tokio::join!(queued, waiting);
+
+        assert!(!joined_early, "shutdown forgot the queued request");
+        assert_eq!(accepted.0, StatusCode::OK);
+        assert_eq!(accepted.1["message"]["sequence"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_stale_room_router_cannot_write_chat_after_shutdown() {
+        let fixture = Fixture::new();
+        let router = fixture.host.router();
+        let state = &fixture.host.state;
+        let mut deltas = state.chat_deltas.subscribe();
+        state.cancellation.cancel();
+        state.tasks.close();
+        state.tasks.wait().await;
+
+        let request = Request::post(CHAT_SAY_PATH)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer surface-test")
+            .body(Body::from(r#"{"text":"late write","sayId":"late"}"#))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(deltas.try_recv(), Err(TryRecvError::Empty));
+        assert!(!state.config.state_dir.join("chat.json").exists());
+    }
+
+    #[tokio::test]
+    async fn websocket_chat_failure_preserves_draft_sequence_and_cross_transport_retry() {
+        let mut fixture = Fixture::new();
+        let say = json!({ "text": "question", "sayId": "shared-id" });
+        let first = fixture.post(CHAT_SAY_PATH, say.clone(), true).await.1;
+        assert_eq!(first["message"]["sequence"], 0);
+        let (mut socket, _server) = fixture.socket().await;
+        let mut deltas = fixture.host.state.chat_deltas.subscribe();
+        let ws_say = json!({ "room": "kodo", "text": "question", "sayId": "shared-id" });
+        let accepted = fixture.chat_command(&mut socket, "say", ws_say).await;
+        assert_eq!(
+            accepted["command_or_event_type"],
+            protocol::CHAT_COMMAND_ACCEPTED
+        );
+        assert_eq!(deltas.try_recv(), Err(TryRecvError::Empty));
+        let draft = json!({ "room": "kodo", "text": "composing", "turnId": "shared-id", "authorName": "Kodo" });
+        let accepted = fixture.chat_command(&mut socket, "draft", draft.clone()).await;
+        assert_eq!(
+            accepted["command_or_event_type"],
+            protocol::CHAT_COMMAND_ACCEPTED
+        );
+        let delta: Value = serde_json::from_str(&deltas.try_recv().unwrap()).unwrap();
+        assert_eq!(delta["drafts"][0]["text"], "composing");
+        let before = fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1;
+
+        for (file, verb, payload) in [
+            (
+                "chat-drafts.json",
+                "draft",
+                json!({ "room": "kodo", "text": "failed update", "turnId": "shared-id", "authorName": "Kodo" }),
+            ),
+            (
+                "chat.json",
+                "turn",
+                json!({ "room": "kodo", "text": "answer", "turnId": "shared-id", "authorName": "Kodo" }),
+            ),
+            (
+                "chat.json",
+                "say",
+                json!({ "room": "kodo", "text": "new question", "sayId": "retry-after-failure" }),
+            ),
+        ] {
+            let path = fixture.host.state.config.state_dir.join(file);
+            let saved = path.with_extension("saved");
+            std::fs::rename(&path, &saved).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let refused = fixture.chat_command(&mut socket, verb, payload).await;
+            assert_eq!(
+                refused["command_or_event_type"],
+                protocol::CHAT_COMMAND_REFUSED
+            );
+            assert_eq!(refused["failure"]["code"], "chat_write_failed");
+            assert_eq!(deltas.try_recv(), Err(TryRecvError::Empty), "{verb} published a refused write");
+            assert_eq!(
+                fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1,
+                before
+            );
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(&saved, &path).unwrap();
+        }
+
+        let turn = json!({ "room": "kodo", "text": "answer", "turnId": "shared-id", "authorName": "Kodo" });
+        let accepted = fixture.chat_command(&mut socket, "turn", turn.clone()).await;
+        assert_eq!(
+            accepted["command_or_event_type"],
+            protocol::CHAT_COMMAND_ACCEPTED
+        );
+        let delta: Value = serde_json::from_str(&deltas.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            delta["messages"][0]["sequence"], 1,
+            "refused writes consumed sequence"
+        );
+        assert_eq!(delta["messages"][0]["authorName"], "Kodo");
+        for (verb, payload) in [("draft", draft), ("turn", turn)] {
+            let repeated = fixture.chat_command(&mut socket, verb, payload).await;
+            assert_eq!(
+                repeated["command_or_event_type"],
+                protocol::CHAT_COMMAND_ACCEPTED
+            );
+            assert_eq!(deltas.try_recv(), Err(TryRecvError::Empty), "a repeated {verb} published again");
+        }
+        assert_eq!(fixture.post(CHAT_SAY_PATH, say, true).await.1["repeated"], true);
+        let next = fixture
+            .post(
+                CHAT_SAY_PATH,
+                json!({ "text": "new question", "sayId": "retry-after-failure" }),
+                true,
+            )
+            .await
+            .1;
+        assert_eq!(next["message"]["sequence"], 2);
+        let settled = fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1;
+        assert_eq!(settled["drafts"], json!([]));
+        socket.close(None).await.unwrap();
+        fixture.host.state.cancellation.cancel();
+        fixture.host.state.tasks.close();
+        fixture.host.state.tasks.wait().await;
+        let config = fixture.host.state.config.as_ref().clone();
+        fixture.host = Host::new(config, None, CancellationToken::new(), TaskTracker::new()).unwrap();
+        assert_eq!(
+            fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1,
+            settled
+        );
+        let repeated = fixture
+            .post(
+                CHAT_SAY_PATH,
+                json!({ "text": "new question", "sayId": "retry-after-failure" }),
+                true,
+            )
+            .await
+            .1;
+        assert_eq!(repeated["repeated"], true);
     }
 
     #[tokio::test]
@@ -435,14 +800,8 @@ mod tests {
     #[tokio::test]
     async fn failed_draft_save_preserves_the_accepted_draft_across_restart() {
         let mut fixture = Fixture::new();
-        fixture
-            .host
-            .state
-            .runtime
-            .lock()
-            .await
-            .chat
-            .draft(
+        write_chat(&fixture.host.state, |_, chat, _| {
+            chat.draft(
                 "Kodo",
                 "accepted draft",
                 "draft-1",
@@ -450,21 +809,26 @@ mod tests {
                 vec![],
                 now_rfc3339(),
             )
-            .unwrap()
-            .unwrap();
+        })
+        .await
+        .unwrap()
+        .unwrap();
         let before = fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1;
         let path = fixture.host.state.config.state_dir.join("chat-drafts.json");
         let saved = path.with_file_name("chat-drafts.saved");
         std::fs::rename(&path, &saved).unwrap();
         std::fs::create_dir(&path).unwrap();
-        let result = fixture.host.state.runtime.lock().await.chat.draft(
-            "Kodo",
-            "refused update",
-            "draft-1",
-            vec![],
-            vec![],
-            now_rfc3339(),
-        );
+        let result = write_chat(&fixture.host.state, |_, chat, _| {
+            chat.draft(
+                "Kodo",
+                "refused update",
+                "draft-1",
+                vec![],
+                vec![],
+                now_rfc3339(),
+            )
+        })
+        .await;
         assert!(result.is_err());
         assert_eq!(
             fixture.post(CHAT_SNAPSHOT_PATH, json!({}), true).await.1,

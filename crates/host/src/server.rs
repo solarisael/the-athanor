@@ -141,7 +141,6 @@ struct RuntimeState {
     viewport_sessions: HashMap<String, ViewportSession>,
     hallway_inbox_fingerprints: HashMap<String, String>,
     knock_poll: KnockPollObservations,
-    chat: ChatLog,
     cursor: ProjectionCursor,
     durable: HostDurableStore,
 }
@@ -152,6 +151,9 @@ struct AppState {
     room_store: RoomStateStore,
     runtime: Arc<Mutex<RuntimeState>>,
     context_sessions: Arc<Mutex<context_session::ContextSessions>>,
+    chat: Arc<Mutex<ChatLog>>,
+    #[cfg(test)]
+    chat_write_hook: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
     giga: Arc<Mutex<crate::organ::GigaRoomWorker>>,
     orihon: crate::organ::orihon::live::Room,
     hallway_pool: Option<PgPool>,
@@ -231,10 +233,12 @@ impl Host {
                     viewport_sessions: HashMap::new(),
                     hallway_inbox_fingerprints: HashMap::new(),
                     knock_poll: KnockPollObservations::default(),
-                    chat,
                     cursor,
                     durable,
                 })),
+                chat: Arc::new(Mutex::new(chat)),
+                #[cfg(test)]
+                chat_write_hook: Arc::new(Mutex::new(None)),
                 context_sessions: Arc::new(Mutex::new(context_session::ContextSessions::default())),
                 giga: Arc::new(Mutex::new(crate::organ::GigaRoomWorker::default())),
                 orihon: crate::organ::orihon::live::Room::default(),
@@ -1073,14 +1077,15 @@ async fn execute_service_command(
             shell_response(state, meta, json!({ "reminder": reminder })).await
         }
         ClientCommand::ChatSubscribe { meta } => {
-            let runtime = state.runtime.lock().await;
+            let sequence = state.runtime.lock().await.cursor.sequence;
+            let chat = state.chat.lock().await;
             let event = chat_event(
                 state,
                 Some(&meta),
                 CHAT_SNAPSHOT,
-                runtime.chat.snapshot(),
-                runtime.chat.drafts(),
-                runtime.cursor.sequence,
+                chat.snapshot(),
+                chat.drafts(),
+                sequence,
             );
             Responses {
                 direct: vec![serialize(&event)],
@@ -1092,92 +1097,129 @@ async fn execute_service_command(
                 Ok(identity) => identity,
                 Err(responses) => return *responses,
             };
-            let mut runtime = state.runtime.lock().await;
-            let appended = runtime.chat.say(
-                &identity.operator,
-                &payload.text,
-                &payload.say_id,
-                now_rfc3339(),
-            );
-            let sequence = runtime.cursor.sequence;
-            drop(runtime);
-            let appended = match appended {
-                Ok(message) => message,
+            let refused_meta = meta.clone();
+            let result = write_chat(state, move |state, chat, sequence| {
+                let appended = chat.say(
+                    &identity.operator,
+                    &payload.text,
+                    &payload.say_id,
+                    now_rfc3339(),
+                )?;
+                Ok(chat_appended(state, &meta, appended, sequence))
+            })
+            .await;
+
+            match result {
+                Ok(response) => response,
                 Err(error) => {
                     let failure =
                         Failure::new(FailureClass::Configuration, "chat_write_failed", error);
-                    return chat_refusal(state, &meta, failure).await;
+                    chat_refusal(state, &refused_meta, failure).await
                 }
-            };
-            chat_appended(state, &meta, appended, sequence).await
+            }
         }
         ClientCommand::ChatTurn { meta, payload } => {
             let identity = match chat_identity(state, &meta, &payload.room).await {
                 Ok(identity) => identity,
                 Err(responses) => return *responses,
             };
-            let mut runtime = state.runtime.lock().await;
-            let appended = runtime.chat.turn(
-                &identity.spirit,
-                &payload.text,
-                &payload.turn_id,
-                payload.steps,
-                payload.thinking,
-                payload.outcome,
-                now_rfc3339(),
-            );
-            let sequence = runtime.cursor.sequence;
-            drop(runtime);
-            let appended = match appended {
-                Ok(message) => message,
+            let refused_meta = meta.clone();
+            let result = write_chat(state, move |state, chat, sequence| {
+                let appended = chat.turn(
+                    &identity.spirit,
+                    &payload.text,
+                    &payload.turn_id,
+                    payload.steps,
+                    payload.thinking,
+                    payload.outcome,
+                    now_rfc3339(),
+                )?;
+                Ok(chat_appended(state, &meta, appended, sequence))
+            })
+            .await;
+
+            match result {
+                Ok(response) => response,
                 Err(error) => {
                     let failure =
                         Failure::new(FailureClass::Configuration, "chat_write_failed", error);
-                    return chat_refusal(state, &meta, failure).await;
+                    chat_refusal(state, &refused_meta, failure).await
                 }
-            };
-            chat_appended(state, &meta, appended, sequence).await
+            }
         }
         ClientCommand::ChatDraft { meta, payload } => {
             let identity = match chat_identity(state, &meta, &payload.room).await {
                 Ok(identity) => identity,
                 Err(responses) => return *responses,
             };
-            let mut runtime = state.runtime.lock().await;
-            let draft = runtime.chat.draft(
-                &identity.spirit,
-                &payload.text,
-                &payload.turn_id,
-                payload.steps,
-                payload.thinking,
-                now_rfc3339(),
-            );
-            let sequence = runtime.cursor.sequence;
-            drop(runtime);
-            let draft = match draft {
-                Ok(draft) => draft,
+            let refused_meta = meta.clone();
+            let result = write_chat(state, move |state, chat, sequence| {
+                let draft = chat.draft(
+                    &identity.spirit,
+                    &payload.text,
+                    &payload.turn_id,
+                    payload.steps,
+                    payload.thinking,
+                    now_rfc3339(),
+                )?;
+                // A late draft for a settled turn changes nothing and is still
+                // accepted: the adapter's report was honest when it left.
+                if let Some(draft) = draft {
+                    let delta = chat_event(
+                        state,
+                        Some(&meta),
+                        CHAT_DELTA,
+                        vec![],
+                        vec![draft],
+                        sequence,
+                    );
+                    let _ = state.chat_deltas.send(serialize(&delta));
+                }
+                Ok(chat_appended(state, &meta, None, sequence))
+            })
+            .await;
+
+            match result {
+                Ok(response) => response,
                 Err(error) => {
                     let failure =
                         Failure::new(FailureClass::Configuration, "chat_write_failed", error);
-                    return chat_refusal(state, &meta, failure).await;
+                    chat_refusal(state, &refused_meta, failure).await
                 }
-            };
-            // A late draft for a settled turn changes nothing and is still
-            // accepted: the adapter's report was honest when it left.
-            if let Some(draft) = draft {
-                let delta = chat_event(
-                    state,
-                    Some(&meta),
-                    CHAT_DELTA,
-                    vec![],
-                    vec![draft],
-                    sequence,
-                );
-                let _ = state.chat_deltas.send(serialize(&delta));
             }
-            chat_appended(state, &meta, None, sequence).await
         }
     }
+}
+
+// Chat owns checkpoint I/O and publication together. The room tracker keeps
+// admitted writes alive through transport cancellation and joins them at shutdown.
+async fn write_chat<T: Send + 'static>(
+    state: &AppState,
+    write: impl FnOnce(&AppState, &mut ChatLog, u64) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let token = state.tasks.token();
+
+    // Register before checking cancellation so shutdown can drain every admitted write.
+    if state.cancellation.is_cancelled() {
+        return Err("the room is closing; chat changes are no longer accepted".into());
+    }
+
+    let sequence = state.runtime.lock().await.cursor.sequence;
+    let mut chat = state.chat.clone().lock_owned().await;
+    #[cfg(test)]
+    let hook = state.chat_write_hook.lock().await.take();
+    let state = state.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let _token = token;
+        #[cfg(test)]
+        if let Some(hook) = hook {
+            hook();
+        }
+        write(&state, &mut chat, sequence)
+    })
+    .await
+    .map_err(|error| format!("chat persistence task failed: {error}"))?
 }
 
 /// The room's authenticated identity, with the claimed room checked against
@@ -1207,7 +1249,7 @@ async fn chat_identity(
 
 /// Answer an append: accepted either way (a duplicate id is a retry), and a
 /// fresh line additionally broadcasts one delta to chat subscribers.
-async fn chat_appended(
+fn chat_appended(
     state: &AppState,
     meta: &CommandMeta,
     appended: Option<ChatMessage>,

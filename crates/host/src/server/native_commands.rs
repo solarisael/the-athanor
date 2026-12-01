@@ -1,3 +1,4 @@
+use super::portable::InactiveConversation;
 use super::*;
 use protocol::{
     Failure, FailureClass, JUDGMENT_RESULT, LIFECYCLE_RESULT, ORGAN_RESULT, ROOM_STATE_RESULT,
@@ -94,21 +95,32 @@ pub(super) async fn organ(
         _ => false,
     };
 
-    if needs_session
-        && !state
+    if needs_session {
+        let session = &meta.sender_session;
+        let admission = state
             .portable
             .lock()
             .await
-            .live_conversations()
-            .contains(&meta.sender_session)
-    {
-        // The old code word stays; the session's registration, not the call, is what failed.
-        let failure = Failure::new(
-            FailureClass::Conflict,
-            "invalid_params",
-            "invalid parameters: Orihon mode, capture and live turns require an active registered conversation",
-        );
-        return response(state, &meta, ORGAN_RESULT, json!({ "failure": failure })).await;
+            .require_live_conversation(session, chrono::Utc::now());
+
+        if let Err(why) = admission {
+            let reason = match why {
+                InactiveConversation::LeaseExpired => "a matching lease expired",
+                InactiveConversation::ProcessExited => "a matching process exited",
+                InactiveConversation::Retired => "a matching attachment was retired",
+                InactiveConversation::Unknown => {
+                    "the Host has no matching attachment in its current registry or retained history"
+                }
+            };
+            let failure = Failure::new(
+                FailureClass::Conflict,
+                "invalid_params",
+                format!("Orihon requires an active registration for conversation {session:?}: {reason}"),
+            )
+            .details(json!({ "conversation_id": session, "registration": why }));
+
+            return response(state, &meta, ORGAN_RESULT, json!({ "failure": failure })).await;
+        }
     }
 
     let payload = match crate::organ::call(

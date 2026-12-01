@@ -215,9 +215,7 @@ impl Registry {
             );
         }
         for id in ledger.retired {
-            if registry.retired.insert(id) {
-                registry.retired_order.push_back(id);
-            }
+            registry.remember_retired(id, None);
         }
         Ok(registry)
     }
@@ -299,14 +297,22 @@ mod tests {
                 updated_at: Utc::now(),
             },
         );
-        registry.retire(retired, "detached");
+        registry.remember_retired(retired, Some("retired-session".into()));
+        assert!(matches!(
+            registry.require_live_conversation("retired-session", Utc::now()),
+            Err(InactiveConversation::Retired)
+        ));
         save(&dir, &registry).unwrap();
         let written = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(
             !written.contains("secret"),
             "claim token and proof never reach disk"
         );
-        let loaded = Registry::load(&dir).unwrap();
+        let wire: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(wire["retired"], json!([retired]));
+        assert!(wire.get("retiredConversations").is_none());
+        assert!(!written.contains("retired-session"));
+        let mut loaded = Registry::load(&dir).unwrap();
         let command = &loaded.commands[&command_id];
         assert_eq!(command.state, CommandState::OutcomeUnknown);
         assert_eq!(command.fingerprint, digest(&json!({"a": 1})));
@@ -332,7 +338,20 @@ mod tests {
             loaded.instances.is_empty(),
             "connected is never restored from disk"
         );
-        assert!(loaded.retired.contains(&retired));
+        assert!(matches!(
+            loaded.require_live_conversation("retired-session", Utc::now()),
+            Err(InactiveConversation::Unknown)
+        ));
+
+        // UUID-only tombstones still protect instance identity after restart.
+        assert_eq!(
+            loaded
+                .bound(retired, "retired-session", Utc::now())
+                .err()
+                .unwrap()
+                .code,
+            "instance_stale"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

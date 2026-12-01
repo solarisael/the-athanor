@@ -14,9 +14,9 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use interactive_process::ProcessWatch;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry};
 use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -281,10 +281,19 @@ pub(super) struct RestartRecord {
     updated_at: DateTime<Utc>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum InactiveConversation {
+    LeaseExpired,
+    ProcessExited,
+    Retired,
+    Unknown,
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     instances: HashMap<Uuid, Instance>,
-    retired: HashSet<Uuid>,
+    retired: HashMap<Uuid, Option<String>>,
     retired_order: VecDeque<Uuid>,
     commands: HashMap<Uuid, Command>,
     command_order: VecDeque<Uuid>,
@@ -305,6 +314,45 @@ impl Registry {
             .collect()
     }
 
+    /// Any live peer admits the conversation; only matching registrations explain a refusal.
+    pub(super) fn require_live_conversation(
+        &self,
+        conversation_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), InactiveConversation> {
+        let mut inactive = None;
+        for instance in self
+            .instances
+            .values()
+            .filter(|instance| instance.conversation_id == conversation_id)
+        {
+            if instance.connected(now) {
+                return Ok(());
+            }
+
+            if instance.lease_expires <= now {
+                inactive = Some(InactiveConversation::LeaseExpired);
+            } else {
+                inactive.get_or_insert(InactiveConversation::ProcessExited);
+            }
+        }
+
+        if let Some(reason) = inactive {
+            return Err(reason);
+        }
+        if self
+            .retired
+            .values()
+            .any(|id| id.as_deref() == Some(conversation_id))
+        {
+            return Err(InactiveConversation::Retired);
+        }
+
+        // Retirement attribution is Host-local. Restart, eviction and rebind
+        // can erase it; absence is not lifetime proof.
+        Err(InactiveConversation::Unknown)
+    }
+
     fn chat_owner_live(&self, now: DateTime<Utc>) -> Option<Uuid> {
         self.chat_owner.filter(|owner| {
             self.instances
@@ -320,7 +368,11 @@ impl Registry {
     }
 
     fn retire(&mut self, id: Uuid, why: &str) {
-        self.instances.remove(&id);
+        let conversation_id = self
+            .instances
+            .remove(&id)
+            .map(|instance| instance.conversation_id);
+
         if self.chat_owner == Some(id) {
             self.chat_owner = None;
         }
@@ -330,12 +382,17 @@ impl Registry {
                 command.detail = Some(format!("target {why}"));
             }
         }
-        if self.retired.insert(id) {
+        self.remember_retired(id, conversation_id);
+    }
+
+    fn remember_retired(&mut self, id: Uuid, conversation_id: Option<String>) {
+        if let Entry::Vacant(entry) = self.retired.entry(id) {
+            entry.insert(conversation_id);
             self.retired_order.push_back(id);
-            while self.retired_order.len() > RETIRED_BOUND {
-                if let Some(old) = self.retired_order.pop_front() {
-                    self.retired.remove(&old);
-                }
+            if self.retired_order.len() > RETIRED_BOUND
+                && let Some(old) = self.retired_order.pop_front()
+            {
+                self.retired.remove(&old);
             }
         }
     }
@@ -361,7 +418,7 @@ impl Registry {
         conversation_id: &str,
         now: DateTime<Utc>,
     ) -> Result<&mut Instance, Refusal> {
-        if self.retired.contains(&id) {
+        if self.retired.contains_key(&id) {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
                 "instance_stale",
@@ -749,6 +806,8 @@ mod tests {
         registry.instances.insert(b, instance("c1", -1));
         let now = Utc::now();
         assert!(registry.bound(a, "c1", now).is_ok());
+        let expiry = registry.instances[&b].lease_expires;
+        assert!(registry.require_live_conversation("c1", expiry).is_ok());
         assert_eq!(
             registry.bound(a, "c2", now).err().unwrap().code,
             "conversation_mismatch"
@@ -762,6 +821,10 @@ mod tests {
             registry.bound(a, "c1", now).err().unwrap().code,
             "instance_stale"
         );
+        assert!(matches!(
+            registry.require_live_conversation("c1", expiry),
+            Err(InactiveConversation::LeaseExpired)
+        ));
         assert_eq!(
             registry
                 .bound(Uuid::new_v4(), "c1", now)
@@ -770,6 +833,199 @@ mod tests {
                 .code,
             "instance_unknown"
         );
+    }
+
+    #[test]
+    fn retirement_history_forgets_only_the_oldest_of_4097_conversations() {
+        let mut registry = Registry::default();
+        let now = Utc::now();
+
+        for index in 0..4097 {
+            let id = Uuid::from_u128(index + 1);
+            registry
+                .instances
+                .insert(id, instance(&format!("conversation-{index}"), 30));
+            registry.retire(id, "detached");
+
+            if index == 4095 {
+                assert!(matches!(
+                    registry.require_live_conversation("conversation-0", now),
+                    Err(InactiveConversation::Retired)
+                ));
+            }
+        }
+
+        assert!(matches!(
+            registry.require_live_conversation("conversation-0", now),
+            Err(InactiveConversation::Unknown)
+        ));
+
+        for index in 1..4097 {
+            assert!(matches!(
+                registry.require_live_conversation(&format!("conversation-{index}"), now),
+                Err(InactiveConversation::Retired)
+            ), "conversation-{index} lost its retained attribution");
+        }
+    }
+
+    #[tokio::test]
+    async fn orihon_reports_only_the_requested_conversations_registration() {
+        let directory = std::env::temp_dir().join(format!("athanor-orihon-lease-{}", Uuid::new_v4()));
+        let config = crate::config::HostConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            bearer_token: "orihon-test".into(),
+            room_dir: directory.join("room"),
+            state_dir: directory.join("host"),
+            house_dir: None,
+            house_id: "test-house".into(),
+            room: "test-room".into(),
+            spirit: "Test".into(),
+            session: "host-session".into(),
+            database_url: None,
+            nats_url: None,
+            nats_auth: None,
+            knock_autonomy: crate::config::KnockAutonomy::Off,
+            operator: Some("Operator".into()),
+        };
+        crate::store::atomic_json_write(
+            &config.room_state_path(),
+            &json!({
+                "room": "test-room", "operator": "Operator", "agentName": "Test", "embodiedSpirit": "Test",
+                "recallPolicy": {
+                    "requestedMode": "auto", "resolvedMode": "conversation",
+                    "workingSetEntries": 0, "recoveryPending": false, "recoveryTerms": [],
+                    "activeProject": null, "resolutionReason": "test",
+                    "lastRefreshReason": null, "lastRefreshAt": null, "degraded": null, "updatedAt": null,
+                },
+            }),
+        )
+        .unwrap();
+        std::fs::write(config.room_dir.join("AGENTS.md"), "Isolated test home.\n").unwrap();
+        let state = super::super::Host::new(
+            config,
+            None,
+            tokio_util::sync::CancellationToken::new(),
+            tokio_util::task::TaskTracker::new(),
+        )
+        .unwrap()
+        .state;
+
+        let attach = async |conversation_id: &str, instance_id, process_id, at| {
+            attach::attach(
+                &state,
+                at,
+                attach::Attach {
+                    conversation_id: conversation_id.into(),
+                    instance_id,
+                    workspace: directory.display().to_string(),
+                    harness: "omp".into(),
+                    session_file: directory.join("session.jsonl").display().to_string(),
+                    process_id,
+                    controls: vec![],
+                    chat_delivery: false,
+                    terminal: None,
+                    launcher: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            instance_id
+        };
+        let ask = async |session: &str, operation: &str, params: Value| {
+            let request_id = Uuid::new_v4().to_string();
+            let now = Utc::now();
+            let command = json!({
+                "schema_version": protocol::HOST_SCHEMA_VERSION,
+                "command_or_event_type": protocol::ORGAN_CALL,
+                "projection_id": protocol::ORGAN_PROJECTION_ID,
+                "message_id": request_id, "correlation_id": request_id,
+                "idempotency_key": request_id, "causation_id": "",
+                "house_id": "test-house", "sender_room": "test-room", "sender_spirit": "Test",
+                "sender_session": session, "recipient": "house-host", "reply_target": session,
+                "scope": state.config.scope(), "visibility": "operator", "authority_class": "room_state",
+                "created_at": now, "expires_at": now + chrono::Duration::minutes(1),
+                "max_hops": 1, "source_record_refs": [],
+                "organ_request": {"operation": operation, "target_scope": "room", "params": params}
+            });
+            let response = super::super::process_text(&state, &command.to_string()).await;
+            let event: Value = serde_json::from_str(&response.direct[0]).unwrap();
+            assert_eq!(event["command_or_event_type"], protocol::ORGAN_RESULT);
+
+            event
+        };
+        let process_id = std::process::id();
+        attach("unrelated-live", Uuid::new_v4(), process_id, Utc::now()).await;
+        let retired = attach("retired-conversation", Uuid::new_v4(), process_id, Utc::now()).await;
+        attach::detach(&state, retired, "retired-conversation".into(), None)
+            .await
+            .unwrap();
+        let expired = Utc::now() - chrono::Duration::seconds(LEASE_SECS + 60);
+        attach("expired-conversation", Uuid::new_v4(), process_id, expired).await;
+
+        let rebound = Uuid::new_v4();
+        attach("before-rebind", rebound, process_id, Utc::now()).await;
+        attach("after-rebind", rebound, process_id, Utc::now()).await;
+
+        for (session, registration, reason) in [
+            ("unrecorded-conversation", "unknown", "no matching attachment"),
+            ("retired-conversation", "retired", "was retired"),
+            ("expired-conversation", "lease_expired", "lease expired"),
+            ("before-rebind", "unknown", "no matching attachment"),
+        ] {
+            let event = ask(session, "orihon_mode", json!({})).await;
+            let failure = &event["failure"];
+            assert_eq!(failure["class"], "conflict", "{event}");
+            assert_eq!(failure["code"], "invalid_params");
+            assert_eq!(failure["details"]["conversation_id"], session);
+            assert_eq!(failure["details"]["registration"], registration);
+            let message = failure["message"].as_str().unwrap();
+            assert!(message.contains(session) && message.contains(reason), "{message}");
+        }
+
+        // A fresh peer of the same conversation admits the request despite its old lease.
+        attach("expired-conversation", Uuid::new_v4(), process_id, Utc::now()).await;
+        let event = ask("expired-conversation", "orihon_mode", json!({})).await;
+        assert_eq!(event["result"]["ok"], true, "{event}");
+
+        let child = ask("unbound-task-child", "orihon_turn", json!({"purpose": "subagent"})).await;
+        assert_eq!(child["failure"]["code"], "orihon_lineage_pending", "{child}");
+
+        #[cfg(target_os = "linux")]
+        {
+            let mut child = tokio::process::Command::new("/bin/sh")
+                .args(["-c", "read -r line"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let child_id = attach(
+                "exited-conversation",
+                Uuid::new_v4(),
+                child.id().unwrap(),
+                Utc::now(),
+            )
+            .await;
+            let event = ask("exited-conversation", "orihon_mode", json!({})).await;
+            assert_eq!(event["result"]["ok"], true, "{event}");
+
+            drop(child.stdin.take());
+            tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                .await
+                .expect("owned child exits after stdin closes")
+                .unwrap();
+            assert!(state.portable.lock().await.instances[&child_id].lease_expires > Utc::now());
+            let event = ask("exited-conversation", "orihon_mode", json!({})).await;
+            assert_eq!(event["failure"]["class"], "conflict", "{event}");
+            assert_eq!(event["failure"]["code"], "invalid_params");
+            assert_eq!(event["failure"]["details"]["conversation_id"], "exited-conversation");
+            assert_eq!(event["failure"]["details"]["registration"], "process_exited");
+            assert!(event["failure"]["message"].as_str().unwrap().contains("a matching process exited"));
+        }
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -115,7 +115,7 @@ pub(super) async fn attach(
         })?;
     let mut registry = state.portable.lock().await;
     registry.expire(now);
-    if registry.retired.contains(&instance_id) {
+    if registry.retired.contains_key(&instance_id) {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "instance_stale",
@@ -339,7 +339,7 @@ pub(super) async fn detach(
     reason: Option<String>,
 ) -> Result<Value, Refusal> {
     let mut registry = state.portable.lock().await;
-    if registry.retired.contains(&instance_id) {
+    if registry.retired.contains_key(&instance_id) {
         return Ok(json!({"detached": true}));
     }
     match registry.instances.get(&instance_id) {

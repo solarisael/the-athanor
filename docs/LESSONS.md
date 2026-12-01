@@ -84,6 +84,16 @@ Require both commands to succeed. The eval path alone does not test the Bash too
 **Upstream ([#81](https://github.com/solarisael/the-athanor/issues/81)):** OMP 19.4.0's [`BashTool.#shellCommands`](https://github.com/can1357/oh-my-pi/blob/b28a3d938dfc2dc51a94c4e068e7f5041f77379a/packages/coding-agent/src/tools/bash.ts#L1175-L1181) omits `programmatic: true` on the inner call. `wrappedExecute` spills and decorates the result, then `renderToolResult` writes the preview to stdout with status 0. Set the flag on the inner call; leave the outer display limit alone.
 **Reproduce:** `git show 9f53390:lessons/plan.jsonl` restores the original queries. On line 1, the pipe and redirect each received 40,787 bytes and `jq` failed on line 319; direct eval returned 75,324 valid JSON bytes. Pass the saved JSONL path to the checker without repacking it.
 
+## First parent edit
+
+A House parent checks the destination of an `edit` or `write`, even when its session starts outside the checkout.
+The first proposal for a project with a `lessons/` directory changes no files.
+The adapter reads the `start`, `plan`, and `build` pages and adds the complete packet to the next model request.
+Retry the proposal after reading the packet.
+If the outgoing request lacks the complete text, the retry cannot change the file.
+Each checkout needs its own delivery. A new conversation or a restart needs a new delivery.
+This check does not monitor shell commands.
+
 ## Worker stage admission
 
 A House `task` resolves scope **per child**, before reserving any child in the call. A worker in a staged checkout inherits its project. To dispatch from a directing room into another checkout, pass `"scope":{"projectRoot":"/absolute/project"}` to `house_dispatch` or `familiar_dispatch`. Add `"stages":["ship"]` inside the scope when the worker will ship. For a genuinely nonproject quest from an unbound room, use `"scope":{"roomOnly":true}`. This declares the assignment; it is not a filesystem sandbox.

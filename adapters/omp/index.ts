@@ -24,6 +24,7 @@ import { logConversationWindow, type ConversationCapture } from "./house-proof/c
 import { isSubagentSessionContext, setGigaEnablement, settleGigaCapture } from "./giga.ts";
 import { automaticRecallAllowed, registerSubagentRecallProtocol } from "./house-proof/recall.ts";
 import { installWorkerLifecycle, isWorkerSession, workerTaskOrigins } from "./house-proof/worker-lifecycle.ts";
+import { installParentLessons } from "./house-proof/parent-lessons.ts";
 import {
   noteHallwayKnockTurnEnd,
   noteHallwayKnockTurnStart,
@@ -1147,9 +1148,10 @@ export default function solarisaelHouseProof(pi, release) {
   installWorkerLifecycle(pi);
   installGuDelivery(pi, (ctx) => workerTaskOrigins(hostSessionIdentity(ctx)));
   registerSolarisaelTools(pi, release);
-  // Last: its context handler sees this turn's anchored blocks and replaces only the history before them.
+  // Replace history before adding any pending first-edit lessons.
   installOrihonTurns(pi, orihon, (ctx) => {
     const resolved = roomBinding(ctx);
     return resolved ? activeTurnPrompts.get(activeTurnPromptKey(resolved.binding.room, resolved.binding.session)) ?? null : null;
   });
+  installParentLessons(pi);
 }

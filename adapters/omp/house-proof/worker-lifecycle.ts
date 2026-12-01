@@ -1321,14 +1321,23 @@ export function installWorkerLifecycle(pi: any): void {
     if (!isWorkerSession(ctx) || ordinarySession(ctx)) return undefined;
     const state = stateFor(ctx);
     state.packetDelivered = false;
+    let payload = event.payload;
     try {
       if (!state.worker?.admission) throw new Error("Worker has no verified project admission.");
       if (state.worker.admission.packet) {
         if (!state.projectPacket) throw new Error("Worker has not opened its reserved stage packet.");
-        requireProviderPacket(event.payload, state.projectPacket, ctx);
+        // Codex sends only the new input on a chained WebSocket request.
+        // Supply this request's instructions without appending another lesson message to history.
+        if (ctx.model?.api === "openai-codex-responses" && payload?.type === "response.create"
+          && typeof payload.previous_response_id === "string" && payload.previous_response_id && payload.instructions === undefined) {
+          payload = { ...payload, instructions: state.projectPacket };
+        }
+        requireProviderPacket(payload, state.projectPacket, ctx);
       }
-      if (await providerGate(ctx, state)) state.packetDelivered = true;
-      else ctx.abort();
+      if (await providerGate(ctx, state)) {
+        state.packetDelivered = true;
+        if (payload !== event.payload) return payload;
+      } else ctx.abort();
     } catch (error) {
       ctx.abort();
       state.workerFailure = `worker provider request refused: ${errorText(error)}`;

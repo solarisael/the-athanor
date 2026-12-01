@@ -687,6 +687,29 @@ describe("project stage admission at the registered task and worker hooks", () =
     expect(host.actions("append")).toHaveLength(0);
   });
 
+  test("a Codex continuation carries the reserved text without replacing its delta", async () => {
+    const { workers: [worker] } = await launch(ompSession("chain", parentAgent), "chain", slot(scopedTask({ projectRoot: project() }, "Continue.")));
+    worker.child.ctx.model.api = "openai-codex-responses";
+    await outgoing(worker, { input: [{ role: "developer", content: fullPrompt(worker) }] });
+    const input = [{ type: "function_call_output", call_id: "one", output: "done" }];
+    const frame = { type: "response.create", previous_response_id: "resp_one", input };
+    await worker.child.emit("context", { messages: [] });
+    const next = await worker.child.emit("before_provider_request", { payload: frame });
+    expect(next).toMatchObject(frame);
+    for (const row of rows.slice(0, -1)) expect(next.instructions).toContain(row.lesson);
+    expect(worker.child.state.aborted).toBe(0);
+    expect((await edit(worker))?.block).not.toBe(true);
+  });
+
+  test.each([true, false])("native Anthropic requires complete system text (present: %p)", async present => {
+    const { workers: [worker] } = await launch(ompSession("messages", parentAgent), "messages", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+    Object.assign(worker.child.ctx.model, { api: "anthropic-messages", provider: "anthropic" });
+    const full = fullPrompt(worker);
+    await outgoing(worker, { system: [{ type: "text", text: present ? full : "Fit it." }], messages: [{ role: "user", content: full }] });
+    expect(worker.child.state.aborted > 0).toBe(!present);
+    expect((await edit(worker))?.block === true).toBe(!present);
+  });
+
   test("only the approved instructions reach a loopback provider; a later user-message copy sends nothing", async () => {
     const wire: any[] = [];
     const endpoint = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {

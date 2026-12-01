@@ -162,20 +162,22 @@ export function scopedAssignment(task: string, admission: WorkerAdmission): stri
 /** These built-in transports intercept the actual request before sending it and honor the active abort signal. */
 export function requireStageTransport(ctx: any): void {
   const api = ctx.model?.api;
+  if (api === "anthropic-messages" && ctx.model.provider === "anthropic") return;
   if (api !== "openai-responses" && api !== "openai-codex-responses" && api !== "openai-completions") {
-    throw new Error(`Unsupported staged-worker provider transport ${api ?? "(unknown)"}. Use native OpenAI Responses, Codex Responses, or Chat Completions with text instructions.`);
+    throw new Error(`Unsupported staged-worker provider transport ${api ?? "(unknown)"}. Use native Anthropic Messages, OpenAI Responses, Codex Responses, or Chat Completions with text instructions.`);
   }
 }
 
 /** Check model instruction fields only. A digest, tool schema, image, or a mention in task text is not delivery. */
 export function requireProviderPacket(payload: any, packet: string, ctx: any): void {
   requireStageTransport(ctx);
-  const hasText = (value: any): boolean => typeof value === "string" ? value.includes(packet)
-    : Array.isArray(value) && value.some((part) => (part?.type === "text" || part?.type === "input_text")
+  const hasText = (value: any, allowInputText = true): boolean => typeof value === "string" ? value.includes(packet)
+    : Array.isArray(value) && value.some((part) => (part?.type === "text" || (allowInputText && part?.type === "input_text"))
       && typeof part.text === "string" && part.text.includes(packet));
   const instructionMessage = (value: any) => Array.isArray(value) && value.some((item) =>
     (item?.role === "system" || item?.role === "developer") && (!item.type || item.type === "message") && hasText(item.content));
-  const delivered = ctx.model.api === "openai-completions" ? instructionMessage(payload?.messages)
+  const delivered = ctx.model.api === "anthropic-messages" ? hasText(payload?.system, false)
+    : ctx.model.api === "openai-completions" ? instructionMessage(payload?.messages)
     : (typeof payload?.instructions === "string" && payload.instructions.includes(packet)) || instructionMessage(payload?.input);
   if (!delivered) throw new Error("The outgoing request lacks the complete reserved stage packet as text instructions. Turn off instruction-image compression or use a supported text-instruction path.");
   const usage = ctx.getContextUsage?.();

@@ -11,6 +11,7 @@
 // never lets a child run untracked.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import path from "node:path";
 import { hostSessionIdentity, type HostBinding } from "./host.ts";
 import { OrganError, organFailure, requestOrgan } from "./organ.ts";
 import { requireRoomBinding, roomContext } from "./room.ts";
@@ -18,6 +19,10 @@ import { contextBlockKind } from "./context.ts";
 import { conversationText } from "./text.ts";
 import { parentContextRequest } from "./recall.ts";
 import { registerHouseTool } from "./tools.ts";
+import {
+  admissionReader, hasScopeHeader, openStagePacket, requireProviderPacket, requireStageTransport, resolveWorkerScope,
+  scopedAssignment, splitWorkerScope, stagedWorkspace, type WorkerAdmission,
+} from "./worker-scope.ts";
 
 export const WORKER_LIFECYCLE_ENTRY = "athanor-worker-lifecycle";
 export const WORKER_WAKE_MESSAGE = "athanor-worker-wake";
@@ -81,6 +86,7 @@ type Reservation = {
   task: string;
   token: string;
   binding: HostBinding;
+  admission: WorkerAdmission;
   predecessor?: Predecessor;
   successor: boolean;
   consumed: boolean;
@@ -96,6 +102,7 @@ type WorkerState = {
   swarmId: string;
   bookId: string;
   instanceId: string;
+  admission?: WorkerAdmission;
   state: LifecycleState;
   retired: boolean;
   handoffComplete: boolean;
@@ -116,7 +123,17 @@ type SessionState = {
   workerFailure: string | null;
   /** Kept outside transcript compaction and injected once per provider context. */
   roleLessons?: string | undefined;
+  projectPacket?: string;
+  packetDelivered?: boolean;
 };
+
+function requiredStageRoots(state: SessionState): Set<string> {
+  const roots = new Set<string>();
+  for (const { admission } of state.reservations.values()) {
+    if (admission && "projectRoot" in admission.scope && admission.scope.stages.length) roots.add(admission.scope.projectRoot);
+  }
+  return roots;
+}
 
 type SlotRecord = {
   key: string;
@@ -335,9 +352,17 @@ function sessionKey(ctx: any): string {
 // task and worker behaviour: the House worker protocol never engages. A
 // selected home that is unreachable still counts as a House session, so its
 // gates fail closed instead of silently reverting to ordinary behaviour.
-function ordinarySession(ctx: any): boolean {
+function ordinarySession(ctx: any, prompt?: string): boolean {
   try {
-    return roomContext(ctx) === null;
+    if (roomContext(ctx) !== null) return false;
+    if (ctx?.agent?.kind !== "sub") return true;
+    const state = sessions.get(sessionKey(ctx));
+    if (state?.worker || state?.workerFailure) return false;
+    if (prompt === undefined) return true;
+    const marker = parseEnrollmentMarker(prompt);
+    if (marker.kind === "valid" && slotsByToken.has(sha256(marker.token))) return false;
+    return !ctx.sessionManager?.getEntries?.().some((entry: any) =>
+      entry?.type === "custom" && entry.customType === WORKER_LIFECYCLE_ENTRY && entry.data?.stage === "bound");
   } catch {
     return false;
   }
@@ -433,6 +458,7 @@ function restore(state: SessionState, ctx: any, owner: SlotOwner): void {
           const reservation = state.reservations.get(text(slot?.requestId));
           const index = Number(slot?.index);
           if (reservation?.instanceId && Number.isInteger(index)) {
+            if (slot.admission) reservation.admission = slot.admission;
             registerSlot({ key: `${toolCallId}:${index}`, toolCallId, index, reservation, started: false, settled: false, ...owner });
           }
         }
@@ -454,6 +480,7 @@ function restore(state: SessionState, ctx: any, owner: SlotOwner): void {
           swarmId: text(data.swarmId), bookId: text(data.bookId), instanceId: text(data.instanceId),
         });
         state.worker.state = LIFECYCLE_STATES.has(data.state) ? data.state : "working";
+        state.worker.admission = data.admission;
         break;
       }
       case "state": {
@@ -484,7 +511,7 @@ function restore(state: SessionState, ctx: any, owner: SlotOwner): void {
  */
 export function isWorkerSession(ctx: any): boolean {
   if (ctx?.agent?.kind !== "sub") return false;
-  if (text(ctx.agent.id) !== "advisor") return true;
+  if (text(ctx.agent.id) !== "advisor" || ctx.agent.depth > 0) return true;
   const state = sessions.get(sessionKey(ctx));
   if (state) return Boolean(state.worker || state.workerFailure);
   // Not yet restored in this process: a bound child left its binding entry.
@@ -758,17 +785,18 @@ export function installWorkerLifecycle(pi: any): void {
     return reservation;
   }
 
-  function reserve(state: SessionState, fields: Omit<Reservation, "token" | "consumed">): Reservation {
-    // A released reservation was retired by its own refused spawn; a later
-    // attempt for the same slot takes the next generation instead of reusing it.
-    let requestId = fields.requestId;
-    for (let generation = 1; ; generation++) {
-      const existing = state.reservations.get(requestId);
-      if (!existing) break;
-      if (!existing.released) return existing;
-      requestId = lifecycleRequestId(fields.requestId, `r${generation}`);
+  function reservationId(state: SessionState, initial: string): string {
+    let id = initial;
+    for (let generation = 1; state.reservations.get(id)?.released; generation++) {
+      id = lifecycleRequestId(initial, `r${generation}`);
     }
-    const reservation: Reservation = { ...fields, requestId, token: mintEnrollmentToken(), consumed: false };
+    return id;
+  }
+
+  function reserve(state: SessionState, fields: Omit<Reservation, "token" | "consumed">): Reservation {
+    const existing = state.reservations.get(fields.requestId);
+    if (existing) return existing;
+    const reservation: Reservation = { ...fields, token: mintEnrollmentToken(), consumed: false };
     // Persist before the Host sees the token: a retry of this request must
     // reuse this exact identity rather than mint another.
     persist({ stage: "pending", reservation });
@@ -782,47 +810,72 @@ export function installWorkerLifecycle(pi: any): void {
     const toolCallId = text(event?.toolCallId);
     if (!toolCallId) return { block: true, reason: "Worker enrollment refused: the task call carries no tool call id, so its workers could not be tracked." };
     const input = event?.input;
-    if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+    if (!input || typeof input !== "object" || Array.isArray(input)) return { block: true, reason: "Worker enrollment requires a task packet." };
     const batch = Array.isArray(input.tasks);
     const slots: any[] = batch ? input.tasks : [input];
-    const binding = state.worker ? { ...state.worker.binding } : sessionBinding(ctx);
-
-    const plans: Array<{ index: number; reservation: Reservation; marker: boolean }> = [];
-    for (let index = 0; index < slots.length; index++) {
-      const slot = slots[index] ?? {};
-      const parsed = parseEnrollmentMarker(slot.task);
-      if (parsed.kind === "malformed") {
-        return { block: true, reason: `Worker enrollment refused: task ${index} contains text resembling an enrollment marker. Markers are machine-issued by worker_notebook successor; remove the text or use the exact packet.` };
-      }
-      if (parsed.kind === "valid") {
-        const reservation = [...state.reservations.values()].find((candidate) => candidate.successor && candidate.token === parsed.token);
-        if (!reservation || !reservation.instanceId) {
-          return { block: true, reason: `Worker enrollment refused: task ${index} carries an enrollment marker this session never issued. Call worker_notebook successor for a fresh packet; no new book is substituted.` };
+    const binding = state.worker?.binding ?? sessionBinding(ctx);
+    const plans: Array<{ index: number; reservation: Reservation; admission: WorkerAdmission; marker: boolean; crossProject: boolean }> = [];
+    try {
+      if (typeof input.context === "string" && hasScopeHeader(input.context)) throw new Error("Declare worker scope in each task, not in shared context.");
+      if (!slots.length || (batch && input.task !== undefined)) throw new Error("Choose one task or a nonempty batch, not both.");
+      const required = requiredStageRoots(state);
+      const workspace = stagedWorkspace(ctx.cwd, required);
+      const parentScope = state.worker?.admission?.scope;
+      const inherited = parentScope && "projectRoot" in parentScope ? parentScope : undefined;
+      const seen = new Set<string>();
+      const candidates = slots.map((slot, index) => {
+        try {
+          if (typeof slot?.task !== "string") throw new Error("A task assignment is required.");
+          const parsed = parseEnrollmentMarker(slot.task);
+          if (parsed.kind === "malformed") throw new Error("Malformed enrollment marker. Use the exact successor packet or remove the marker.");
+          const agentName = text(slot.agent).toLowerCase() || "task";
+          const marked = parsed.kind === "valid";
+          const requestId = reservationId(state, lifecycleRequestId("prepare", toolCallId, String(index)));
+          const prior = marked
+            ? [...state.reservations.values()].find((r) => r.successor && r.token === parsed.token)
+            : state.reservations.get(requestId);
+          if (marked && (!prior?.instanceId || prior.released)) throw new Error("Enrollment marker was not issued for an available successor in this session.");
+          if (prior && !prior.admission) throw new Error("The prior reservation predates project admission. Start a fresh scoped task.");
+          if (prior && (prior.binding.room !== binding.room || prior.binding.spirit !== binding.spirit)) throw new Error("Reservation belongs to another House binding.");
+          if (marked && (prior!.consumed || seen.has(prior!.token))) throw new Error("This successor packet was already spawned or repeated in this batch.");
+          if (marked) seen.add(prior!.token);
+          const { task, declaration } = splitWorkerScope(marked ? parsed.text : slot.task);
+          if (marked && declaration) throw new Error("A successor inherits its project; do not add a scope header.");
+          if (!task.trim()) throw new Error("A scope declaration is not an assignment.");
+          if (prior && (prior.task !== task.trimEnd() || prior.agentName !== agentName)) throw new Error("The task or agent differs from its reservation.");
+          const scope = resolveWorkerScope(workspace, required, prior?.admission.scope ?? inherited, declaration);
+          if (prior && ("roomOnly" in prior.admission.scope) !== ("roomOnly" in scope)) throw new Error("A reserved task cannot change its scope.");
+          const relative = "projectRoot" in scope ? path.relative(scope.projectRoot, ctx.cwd) : "";
+          const crossProject = relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+          if (crossProject && (slot.isolated ?? input.isolated) === true) throw new Error("Cannot isolate an external project: OMP would fork the directing workspace. Start OMP in the target project or use isolated:false.");
+          return { index, task: task.trimEnd(), scope, prior, agentName, requestId, marked, crossProject };
+        } catch (error) {
+          throw new Error(`task ${index}: ${errorText(error)}`);
         }
-        if (reservation.consumed) {
-          return { block: true, reason: `Worker enrollment refused: the successor packet for book ${reservation.bookId} was already spawned. Inspect the book instead of spawning it twice.` };
-        }
-        plans.push({ index, reservation, marker: false });
-        continue;
-      }
-      const reservation = reserve(state, {
-        requestId: lifecycleRequestId("prepare", toolCallId, String(index)),
-        swarmKey: toolCallId,
-        slotKey: String(index),
-        // OMP reports a child's agent definition name lowercased; the Host
-        // binds open.agentName to this exact value.
-        agentName: text(slot.agent).toLowerCase() || "task",
-        task: String(slot.task ?? ""),
-        binding,
-        successor: false,
       });
-      plans.push({ index, reservation, marker: true });
+      // No local or Host reservation until every slot has complete canonical pages and a readable packet.
+      const read = admissionReader(binding, ctx);
+      const admissions = await Promise.all(candidates.map(({ scope, index }) => read(scope).catch((error) => {
+        throw new Error(`task ${index}: ${errorText(error)}`);
+      })));
+      for (const { index, task, prior, agentName, requestId, marked, crossProject } of candidates) {
+        const admission = admissions[index];
+        const reservation = prior ?? reserve(state, {
+          requestId, swarmKey: toolCallId, slotKey: String(index), task, agentName, binding, admission, successor: false,
+        });
+        plans.push({ index, reservation, admission, marker: !marked, crossProject });
+      }
+    } catch (error) {
+      return { block: true, reason: `Worker enrollment refused: ${errorText(error)}` };
     }
 
     const prepared = await Promise.allSettled(
       plans.map((plan) => (plan.marker && !plan.reservation.instanceId ? prepareSlot(plan.reservation) : Promise.resolve(plan.reservation))),
     );
     const failures = prepared.flatMap((outcome, position) => (outcome.status === "rejected" ? [`task ${plans[position].index}: ${errorText(outcome.reason)}`] : []));
+    for (const plan of plans) {
+      if (!plan.marker && plan.reservation.consumed) failures.push(`task ${plan.index}: successor packet already spawned`);
+    }
     if (failures.length) {
       // Release every sibling that did reserve, so no unclaimed instance stays
       // active; a release that fails is named for the parent to reconcile.
@@ -853,11 +906,10 @@ export function installWorkerLifecycle(pi: any): void {
       };
     }
 
-    const nextSlots = slots.map((slot, index) => {
-      const plan = plans.find((candidate) => candidate.index === index)!;
-      if (!plan.marker) return slot;
-      return { ...slot, task: `${String(slot?.task ?? "").trimEnd()}\n\n${enrollmentMarker(plan.reservation.token)}` };
-    });
+    const nextSlots = plans.map(({ index, reservation, admission, crossProject }) => ({
+      ...slots[index], ...(crossProject ? { isolated: false } : {}),
+      task: `${scopedAssignment(reservation.task, admission)}\n\n${enrollmentMarker(reservation.token)}`,
+    }));
     try {
       for (const plan of plans) {
         if (!plan.marker) {
@@ -865,7 +917,7 @@ export function installWorkerLifecycle(pi: any): void {
           persist({ stage: "consumed", requestId: plan.reservation.requestId });
         }
       }
-      persist({ stage: "enrolled-call", toolCallId, slots: plans.map((plan) => ({ index: plan.index, requestId: plan.reservation.requestId })) });
+      persist({ stage: "enrolled-call", toolCallId, slots: plans.map(({ index, reservation, admission }) => ({ index, requestId: reservation.requestId, admission })) });
     } catch (error) {
       return { block: true, reason: `Worker enrollment could not be persisted in this session (${error instanceof Error ? error.message : String(error)}); no worker was spawned. Retry the same call.` };
     }
@@ -874,12 +926,13 @@ export function installWorkerLifecycle(pi: any): void {
     awaitingResult.add(toolCallId);
     trimOldestSet(awaitingResult);
     for (const plan of plans) {
+      plan.reservation.admission = plan.admission;
       registerSlot({
         key: `${toolCallId}:${plan.index}`, toolCallId, index: plan.index, reservation: plan.reservation,
         started: false, settled: false, deliver, persist: persistSoft,
       });
     }
-    return { input: batch ? { ...input, tasks: nextSlots } : { ...input, task: nextSlots[0].task } };
+    return { input: batch ? { ...input, tasks: nextSlots } : nextSlots[0] };
   }
 
   // ---- parent: lifecycle settlement -------------------------------------
@@ -1024,9 +1077,17 @@ export function installWorkerLifecycle(pi: any): void {
   // ---- child: open / resume ---------------------------------------------
 
   async function openWorker(ctx: any, state: SessionState, token: string, resume: WorkerState | null): Promise<Record<string, any>> {
+    state.packetDelivered = false;
+    const slotKey = slotsByToken.get(sha256(token));
+    const record = slotKey ? slotRegistry.get(slotKey) : undefined;
+    const admission = resume?.admission ?? record?.reservation.admission;
+    state.projectPacket = openStagePacket(admission);
     const known = resume?.binding ?? tokenRooms.get(sha256(token));
-    const own = sessionBinding(ctx);
-    const binding: HostBinding = known ? { room: known.room, spirit: known.spirit, session: own.session } : own;
+    const currentHome = roomContext(ctx);
+    if (known && currentHome && (currentHome.room !== known.room || currentHome.spirit !== known.spirit)) {
+      throw new Error("The child's current House binding differs from the enrollment.");
+    }
+    const binding: HostBinding = known ? { room: known.room, spirit: known.spirit, session: sessionKey(ctx) } : sessionBinding(ctx);
     const transcriptPath = text(ctx?.sessionManager?.getSessionFile?.());
     const opened = await lifecycleRequest(binding, "open", {
       requestId: resume
@@ -1048,11 +1109,12 @@ export function installWorkerLifecycle(pi: any): void {
       throw new OrganError("worker_lifecycle open answered for a different instance", "outcome_unknown", false, { action: "open" });
     }
     worker.state = openedState;
+    worker.admission = admission;
     worker.handoffRequests = Number(opened.handoffRequests) || 0;
     worker.remainingRequests = Math.max(0, HANDOFF_REQUEST_LIMIT - worker.handoffRequests);
     if (!resume) {
       persist({
-        stage: "bound", token, binding, state: openedState,
+        stage: "bound", token, binding, admission, state: openedState,
         swarmId: opened.swarmId, bookId: opened.bookId, instanceId: opened.instanceId,
       });
     } else {
@@ -1063,8 +1125,6 @@ export function installWorkerLifecycle(pi: any): void {
     state.roleLessons = lessons ? familiarLessonsText(lessons) : undefined;
     // Children run in the parent's process: tell the parent's slot which child
     // took it, so a lifecycle event without a parentToolCallId still settles.
-    const slotKey = slotsByToken.get(sha256(token));
-    const record = slotKey ? slotRegistry.get(slotKey) : undefined;
     if (record && linkSlot(record, text(ctx?.agent?.id), transcriptPath)) {
       record.persist({ stage: "slot-started", toolCallId: record.toolCallId, index: record.index, agentId: record.agentId ?? "", sessionFile: record.sessionFile ?? "" });
     }
@@ -1072,19 +1132,22 @@ export function installWorkerLifecycle(pi: any): void {
     return opened;
   }
 
-  function wakeReply(opened: Record<string, any>): { message: Record<string, unknown> } {
-    return { message: { customType: WORKER_WAKE_MESSAGE, content: wakeMessage(opened), display: false } };
+  function wakeReply(opened: Record<string, any>, state: SessionState, event: any) {
+    return {
+      message: { customType: WORKER_WAKE_MESSAGE, content: wakeMessage(opened), display: false },
+      ...(state.projectPacket ? { systemPrompt: [...event.systemPrompt, state.projectPacket] } : {}),
+    };
   }
 
   pi.on("before_agent_start", async (event: any, ctx: any) => {
-    if (!isWorkerSession(ctx) || ordinarySession(ctx)) return undefined;
+    if (!isWorkerSession(ctx) || ordinarySession(ctx, event.prompt)) return undefined;
     const state = stateFor(ctx);
     try {
       if (state.worker) {
         if (state.worker.retired) return { message: { customType: WORKER_NOTICE_MESSAGE, content: retiredNotice(state.worker), display: false } };
         const opened = await openWorker(ctx, state, state.worker.token, state.worker);
         if (state.worker.retired) return { message: { customType: WORKER_NOTICE_MESSAGE, content: retiredNotice(state.worker), display: false } };
-        return wakeReply(opened);
+        return wakeReply(opened, state, event);
       }
       const parsed = parseEnrollmentMarker(event?.prompt);
       if (parsed.kind !== "valid") {
@@ -1094,7 +1157,7 @@ export function installWorkerLifecycle(pi: any): void {
         return { message: { customType: WORKER_NOTICE_MESSAGE, content: `Athanor worker lifecycle refused this worker: ${state.workerFailure}.`, display: false } };
       }
       const opened = await openWorker(ctx, state, parsed.token, null);
-      return wakeReply(opened);
+      return wakeReply(opened, state, event);
     } catch (error) {
       if (state.worker && error instanceof OrganError && error.code === "instance_retired") {
         markRetired(state.worker, state.worker.handoffComplete, "resume refused: instance retired", true);
@@ -1211,7 +1274,7 @@ export function installWorkerLifecycle(pi: any): void {
   }
 
   pi.on("session_start", (_event: any, ctx: any) => {
-    if (ordinarySession(ctx)) return;
+    if (ordinarySession(ctx, "")) return;
     // Restore persisted reservations and slot links before any lifecycle event
     // for them can arrive (a cold-revived child settles through these).
     stateFor(ctx);
@@ -1222,6 +1285,22 @@ export function installWorkerLifecycle(pi: any): void {
     const messages = Array.isArray(event?.messages) ? event.messages : [];
     try {
       const state = stateFor(ctx);
+      if (state.worker && !state.worker.admission) state.workerFailure = "worker has no verified project admission";
+      if (state.worker?.admission?.packet) {
+        // A transport without onPayload could otherwise transmit without ever reaching the guard.
+        state.packetDelivered = false;
+        try {
+          if (!state.projectPacket) throw new Error("Worker has not opened its reserved stage packet.");
+          requireStageTransport(ctx);
+        } catch (error) {
+          const reason = errorText(error);
+          state.workerFailure = reason;
+          ctx.abort();
+          console.warn(`[athanor] ${reason}`);
+          ctx.ui?.notify?.(reason, "error");
+          return { messages: [customMessage(WORKER_NOTICE_MESSAGE, reason)] };
+        }
+      }
       const scrubbed = scrubWorkerMessages(messages);
       if (state.roleLessons) scrubbed.unshift(customMessage(FAMILIAR_LESSONS_MESSAGE, state.roleLessons));
       const gate = await contextGate(ctx, state);
@@ -1238,15 +1317,24 @@ export function installWorkerLifecycle(pi: any): void {
     }
   });
 
-  pi.on("before_provider_request", async (_event: any, ctx: any) => {
+  pi.on("before_provider_request", async (event: any, ctx: any) => {
     if (!isWorkerSession(ctx) || ordinarySession(ctx)) return undefined;
-    let allowed = false;
+    const state = stateFor(ctx);
+    state.packetDelivered = false;
     try {
-      allowed = await providerGate(ctx, stateFor(ctx));
+      if (!state.worker?.admission) throw new Error("Worker has no verified project admission.");
+      if (state.worker.admission.packet) {
+        if (!state.projectPacket) throw new Error("Worker has not opened its reserved stage packet.");
+        requireProviderPacket(event.payload, state.projectPacket, ctx);
+      }
+      if (await providerGate(ctx, state)) state.packetDelivered = true;
+      else ctx.abort();
     } catch (error) {
-      console.warn(`[athanor] worker provider gate failed closed: ${error instanceof Error ? error.message : String(error)}`);
+      ctx.abort();
+      state.workerFailure = `worker provider request refused: ${errorText(error)}`;
+      console.warn(`[athanor] ${state.workerFailure}`);
+      ctx.ui?.notify?.(state.workerFailure, "error");
     }
-    if (!allowed) ctx.abort();
     return undefined;
   });
 
@@ -1266,6 +1354,9 @@ export function installWorkerLifecycle(pi: any): void {
       return { block: true, reason: `Athanor worker lifecycle refused this tool: ${state.workerFailure || "worker not enrolled"}. ${askParent(ctx)}` };
     }
     const worker = state.worker;
+    if (!worker.admission || (worker.admission.packet && !state.packetDelivered)) {
+      return { block: true, reason: "The worker has no confirmed model delivery of its reserved project instructions. Work is refused." };
+    }
     if (worker.retired) return { block: true, reason: retiredNotice(worker) };
     // Yield is authorized here and persisted from its validated result.
     if (toolName === "yield") return undefined;
@@ -1534,11 +1625,16 @@ export function installWorkerLifecycle(pi: any): void {
             const assignment = text(params.task)
               || `Continue task book ${requested} as the successor of worker instance ${instanceId}. Your wake carries the predecessor's handoff; read further entries with worker_notebook read before repeating any recorded side effect.`;
             if (assignment.includes(MARKER_HINT)) return refuse("successor task text must not contain enrollment marker text");
+            if (hasScopeHeader(assignment)) return refuse("a successor inherits the predecessor's scope; do not replace it");
             const successorRequest = lifecycleRequestId("successor", requested, instanceId);
             const prior = state.reservations.get(successorRequest);
             if (prior?.consumed) return refuse(`the successor packet for ${instanceId} was already spawned; inspect book ${requested}`);
-            const agentName = text(params.agent).toLowerCase() || prior?.agentName
-              || [...state.reservations.values()].find((candidate) => candidate.instanceId === instanceId)?.agentName;
+            const predecessor = [...state.reservations.values()].find((r) => r.instanceId === instanceId && r.bookId === requested);
+            if (!predecessor?.admission) return refuse("the predecessor's project binding is unavailable; start a fresh explicitly scoped task, not an unverified successor");
+            const required = requiredStageRoots(state);
+            const scope = resolveWorkerScope(stagedWorkspace(ctx.cwd, required), required, predecessor.admission.scope);
+            const admission = await admissionReader(binding, ctx)(scope);
+            const agentName = text(params.agent).toLowerCase() || prior?.agentName || predecessor.agentName;
             if (!agentName) return refuse("the predecessor's agent is unavailable; inspect the book and name the successor agent explicitly");
             const reservation = reserve(state, {
               requestId: successorRequest,
@@ -1546,6 +1642,7 @@ export function installWorkerLifecycle(pi: any): void {
               slotKey: instanceId,
               agentName,
               task: assignment,
+              admission,
               binding,
               predecessor: { bookId: requested, instanceId },
               successor: true,

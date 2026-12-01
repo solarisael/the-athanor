@@ -399,6 +399,27 @@ fn a_house_write_that_breaks_a_room_is_refused_and_names_it() {
 }
 
 #[test]
+fn dispatch_binds_project_scope_to_the_individual_native_task_without_caller_lesson_bodies() {
+    let scope = json!({ "projectRoot": std::env::temp_dir(), "stages": ["ship"] });
+    let request = serde_json::from_value(json!({
+        "lane": "smol-scout", "task": "Locate the release evidence.", "scope": scope,
+    }))
+    .unwrap();
+    let args = dispatch(request).spawn_packet.unwrap().args;
+    let task = &args.tasks[0];
+    let header = task
+        .task
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("Athanor-Worker-Scope: ")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(header).unwrap(), scope);
+    assert!(task.task.contains("Locate the release evidence."));
+    assert!(!task.solution_space.is_empty());
+}
+
+#[test]
 fn repeated_dispatches_compose_with_valid_distinct_names_and_preserved_routes() {
     let room = json!({"version":1,"collective":"familiars","familiars":[{"id":"long-familiar-identity-for-bounded-task-names","name":"Moss","lane":"smol-scout","ompAgent":"scout-kitten","modelRole":"@scout","description":"Finds things."}]});
     let request = DispatchRequest {

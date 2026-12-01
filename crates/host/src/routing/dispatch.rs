@@ -21,6 +21,19 @@ impl Default for ContextMode {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+pub enum DispatchScope {
+    Project {
+        project_root: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stages: Vec<String>,
+    },
+    Room {
+        room_only: bool,
+    },
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DispatchRequest {
@@ -32,6 +45,8 @@ pub struct DispatchRequest {
     pub task: String,
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default)]
+    pub scope: Option<DispatchScope>,
     #[serde(default)]
     pub context: Vec<ContextHint>,
     #[serde(default)]
@@ -63,6 +78,7 @@ pub struct SpawnTask {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub task: String,
+    pub solution_space: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -148,17 +164,6 @@ fn format_lesson_bodies(bodies: &[String]) -> String {
         .join("\n\n")
 }
 
-fn lesson_body_errors(bodies: &[String]) -> Vec<String> {
-    if cleaned_lines(bodies).is_empty() {
-        vec![
-            "Dispatch requires at least one complete lesson body; bare IDs and summaries are not delivery."
-                .into(),
-        ]
-    } else {
-        Vec::new()
-    }
-}
-
 fn rejected_receipt(
     lane: Option<WorkerLane>,
     errors: Vec<String>,
@@ -192,7 +197,17 @@ fn base_dispatch_errors(request: &DispatchRequest, lane: Option<WorkerLane>) -> 
     if request.task.trim().is_empty() {
         errors.push("Dispatch task is required.".into());
     }
-    errors.extend(lesson_body_errors(&request.lesson_bodies));
+    match &request.scope {
+        Some(DispatchScope::Project { project_root, .. })
+            if !std::path::Path::new(project_root).is_absolute() =>
+        {
+            errors.push("scope.projectRoot must be an absolute project directory.".into());
+        }
+        Some(DispatchScope::Room { room_only: false }) => {
+            errors.push("scope.roomOnly must be true for nonproject work.".into());
+        }
+        _ => {}
+    }
     errors
 }
 
@@ -369,7 +384,7 @@ fn shared_context(
     } else {
         "Treat this worker as a capable peer. Authority remains bounded by the written quest."
     };
-    [
+    let mut lines = vec![
         "# Goal".into(),
         format!(
             "Help {} complete one exact quest whose result matters to the House.",
@@ -390,13 +405,17 @@ fn shared_context(
         String::new(),
         "Context fragments:".into(),
         format_context(&request.context),
-        String::new(),
-        "[Codex — supplied lessons ride free and do not expand quest scope]".into(),
-        format_lesson_bodies(&request.lesson_bodies),
-        String::new(),
+    ];
+    lines.push(String::new());
+    lines.push(
         "Return evidence, uncertainties, and exact changed or checked artifacts. An honest empty result is valid.".into(),
-    ]
-    .join("\n")
+    );
+    if !request.lesson_bodies.is_empty() {
+        lines.push(String::new());
+        lines.push("[Codex — supplied lessons ride free and do not expand quest scope]".into());
+        lines.push(format_lesson_bodies(&request.lesson_bodies));
+    }
+    lines.join("\n")
 }
 
 pub(super) fn dispatch_with_familiar(
@@ -434,6 +453,13 @@ pub(super) fn dispatch_with_familiar(
         &acceptance,
         &mut warnings,
     );
+    let task = match &request.scope {
+        Some(scope) => format!(
+            "Athanor-Worker-Scope: {}\n{task}",
+            serde_json::to_string(scope).expect("worker scope serializes")
+        ),
+        None => task,
+    };
     let agent =
         (route.is_familiar || route.omp_agent != "task").then(|| route.omp_agent.to_owned());
 
@@ -462,6 +488,7 @@ pub(super) fn dispatch_with_familiar(
                     name: task_name,
                     agent,
                     task,
+                    solution_space: lane.description,
                 }],
             },
         }),

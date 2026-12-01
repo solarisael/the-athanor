@@ -410,6 +410,12 @@ export function registerHouseTool(pi, definition) {
 
 export function registerSolarisaelTools(pi, release) {
   const z = pi.zod;
+  const dispatchScope = z.object({
+    projectRoot: z.string().optional().describe("Absolute directory of the project this worker is assigned."),
+    stages: z.array(z.enum(["start", "plan", "build", "prove", "ship"])).optional().describe("Additional project stages (for example ship); cannot remove mandatory stages."),
+    roomOnly: z.boolean().optional().describe("True only for a genuinely nonproject quest. Mutually exclusive with projectRoot and stages."),
+  }).optional().describe("Project scope for this task slot. Omit only to inherit a staged workspace.");
+  const extraLessonBodies = z.array(z.string()).optional().describe("Optional complete task-specific lesson bodies. Project-stage lessons are fetched independently at worker enrollment.");
   const foldReference = z.object({
     level: z.number().int().min(0).max(62),
     index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
@@ -1279,7 +1285,8 @@ export function registerSolarisaelTools(pi, release) {
         reason: z.string().optional().describe("Why this fragment is included."),
       })).optional().describe("Context fragments tagged by exact/gist/image/retrieve-only policy."),
       acceptance: z.array(z.string()).optional().describe("Observable acceptance checks the familiar must satisfy."),
-      lessonBodies: z.array(z.string()).describe("Complete verbatim bodies returned by the project's lesson queries and required task-specific retrieval. Bare IDs and summaries are not delivery."),
+      scope: dispatchScope,
+      lessonBodies: extraLessonBodies,
       risk: z.enum(["low", "medium", "high"]).optional().describe("Dispatch risk label for receipt/context."),
     }),
     approval: "read",
@@ -1315,7 +1322,8 @@ export function registerSolarisaelTools(pi, release) {
         reason: z.string().optional().describe("Why this fragment is included."),
       })).optional().describe("Context fragments tagged by exact/gist/image/retrieve-only policy."),
       acceptance: z.array(z.string()).optional().describe("Observable acceptance checks the worker must satisfy."),
-      lessonBodies: z.array(z.string()).describe("Complete verbatim bodies returned by the project's lesson queries and required task-specific retrieval. Bare IDs and summaries are not delivery."),
+      scope: dispatchScope,
+      lessonBodies: extraLessonBodies,
       risk: z.enum(["low", "medium", "high"]).optional().describe("Dispatch risk label for receipt/context."),
     }),
     approval: "read",

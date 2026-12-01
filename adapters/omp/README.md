@@ -322,7 +322,7 @@ This policy is not a process sandbox.
 
 ## Worker notebooks and retirement
 
-The adapter enrolls each ordinary `task` child before the child starts.
+For an attached or launched House home, the adapter admits every task slot before reserving the batch. From an unbound room, declare an absolute target project or explicitly select room-only work. Project scopes, successor inheritance, and delivery of complete stage lessons are described in [worker stage admission](../../docs/LESSONS.md#worker-stage-admission). Ordinary OMP sessions without a home do not use this protocol.
 Each child receives its own opening wake and task notebook.
 A resumed child receives its checkpoint.
 An explicit successor receives the named predecessor's handoff.

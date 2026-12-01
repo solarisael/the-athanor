@@ -84,6 +84,24 @@ Require both commands to succeed. The eval path alone does not test the Bash too
 **Upstream ([#81](https://github.com/solarisael/the-athanor/issues/81)):** OMP 19.4.0's [`BashTool.#shellCommands`](https://github.com/can1357/oh-my-pi/blob/b28a3d938dfc2dc51a94c4e068e7f5041f77379a/packages/coding-agent/src/tools/bash.ts#L1175-L1181) omits `programmatic: true` on the inner call. `wrappedExecute` spills and decorates the result, then `renderToolResult` writes the preview to stdout with status 0. Set the flag on the inner call; leave the outer display limit alone.
 **Reproduce:** `git show 9f53390:lessons/plan.jsonl` restores the original queries. On line 1, the pipe and redirect each received 40,787 bytes and `jq` failed on line 319; direct eval returned 75,324 valid JSON bytes. Pass the saved JSONL path to the checker without repacking it.
 
+## Worker stage admission
+
+A House `task` resolves scope **per child**, before reserving any child in the call. A worker in a staged checkout inherits its project. To dispatch from a directing room into another checkout, pass `"scope":{"projectRoot":"/absolute/project"}` to `house_dispatch` or `familiar_dispatch`. Add `"stages":["ship"]` inside the scope when the worker will ship. For a genuinely nonproject quest from an unbound room, use `"scope":{"roomOnly":true}`. This declares the assignment; it is not a filesystem sandbox.
+
+For a raw `task`, put exactly one declaration on the **first line of each slot's `task`**, not in shared `context`:
+
+```text
+Athanor-Worker-Scope: {"projectRoot":"/absolute/project","stages":["ship"]}
+```
+
+Follow it with the assignment on the next line. The nonproject form is `Athanor-Worker-Scope: {"roomOnly":true}`. A bare call from an unbound room is refused. A declaration cannot replace an already-bound project. When the target lies outside OMP's working directory, an isolated launch cannot fork that target and is refused; use non-isolated execution or launch OMP in the project.
+
+- A project with `lessons/` requires `start`, `plan`, `build` and `prove`; declaring a shorter list cannot subtract stages. The files choose the queries, and the registry supplies the bodies. A caller's lesson list, hash or filename cannot satisfy this check. An explicitly selected readable project with no `lessons/` remains bound to its root without a stage packet. Broken or incomplete policy never counts as absent.
+- **Reservation is not delivery.** If a slot fails scope or stage validation, the task hook blocks the entire native call: no new slot in that batch is reserved or launched. A child whose binding or artifact fails **after** admission can already have a reservation, but it cannot send its work request or edit. The native pre-spawn event's display name is not an enrollment credential; the child's opening token must match a reservation issued by its parent.
+- The parent assembles one verified, content-addressed session artifact per distinct packet. Each native project assignment names its root and, when required, the stages and packet digest. At wake the adapter verifies the reservation's artifact and supplies its **entire text as model instructions**. The lifecycle `prepare` call carries only the assignment (512 KiB limit); the book keeps its usual excerpt. The separate 64 KiB notebook-entry and familiar-role limits do not clip the project packet.
+- Staged workers currently support OMP's native OpenAI Chat Completions, Responses and Codex Responses transports with text instructions. On each dispatch the adapter checks the outgoing instructions for the full packet and checks OMP's current input-token estimate plus the output allowance against the model window. This is not a promise that a provider will accept the request. Missing text, changed artifacts, unknown capacity or an unsupported transport refuse work rather than silently dropping lessons. Delivery is not proof of understanding.
+- A successor inherits the predecessor's binding and rechecks the project before reservation and launch. An old reservation with no verifiable scope cannot issue a successor: start a new scoped task instead. Ordinary OMP sessions without a House home keep native behavior.
+
 ## Choose the store
 
 | Kind | Use it for | Required boundary |

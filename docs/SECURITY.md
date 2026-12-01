@@ -86,7 +86,8 @@ A public door still needs TLS, operator authentication, and an approved origin p
 - The bearer proves reach, not identity. `validate_command` compares the claimed House, room, spirit, scope, and recipient with public configuration values (`server.rs:2537-2583`).
 - `sender_session` is caller-chosen, free-form, and at most 256 bytes (`server.rs:2567-2581`).
 - `Subscribe` and `PaperBoatReceiptSubscribe` pass with an all-blank binding (`server.rs:2551-2566`).
-- Deltas, receipts, and chat deltas go to every subscribed socket. Only Hallway deltas are filtered by session (`server.rs:370-430,375-377`).
+- The Host sends Recall deltas, paper boat receipts, and chat deltas to subscribed sockets (`server.rs:411-461`).
+- The Host sends a Hallway inbox projection only in reply to a request (`server.rs:483-504`).
 - `room/state` returns every presence `session` and `operator` to any bearer holder (`surface.rs:118-121,133`).
 - Knock claim and settle also compare the sender with the configured spirit (`server.rs:1649-1665`).
 

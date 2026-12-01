@@ -140,7 +140,6 @@ struct RuntimeState {
     presence: PresenceRuntime,
     viewport_sessions: HashMap<String, ViewportSession>,
     hallway_inbox_fingerprints: HashMap<String, String>,
-    hallway_subscriptions: HashMap<String, (CommandMeta, usize)>,
     knock_poll: KnockPollObservations,
     chat: ChatLog,
     cursor: ProjectionCursor,
@@ -164,7 +163,6 @@ struct AppState {
     deltas: broadcast::Sender<String>,
     receipts: broadcast::Sender<String>,
     chat_deltas: broadcast::Sender<String>,
-    hallway_deltas: broadcast::Sender<(String, String)>,
     hallway_operations: Arc<tokio::sync::Semaphore>,
     receipt_tracker: Arc<Mutex<ReceiptTracker>>,
     portable: Arc<Mutex<portable::Registry>>,
@@ -217,7 +215,6 @@ impl Host {
         let (deltas, _) = broadcast::channel(64);
         let (receipts, _) = broadcast::channel(64);
         let (chat_deltas, _) = broadcast::channel(64);
-        let (hallway_deltas, _) = broadcast::channel(64);
         let receipt_tracker = Arc::new(Mutex::new(ReceiptTracker::new(
             config.akasha_enabled(),
             config.nats_url.is_some(),
@@ -233,7 +230,6 @@ impl Host {
                     presence: PresenceRuntime::default(),
                     viewport_sessions: HashMap::new(),
                     hallway_inbox_fingerprints: HashMap::new(),
-                    hallway_subscriptions: HashMap::new(),
                     knock_poll: KnockPollObservations::default(),
                     chat,
                     cursor,
@@ -251,7 +247,6 @@ impl Host {
                 deltas,
                 receipts,
                 chat_deltas,
-                hallway_deltas,
                 hallway_operations: Arc::new(tokio::sync::Semaphore::new(4)),
                 receipt_tracker,
                 portable: Arc::new(Mutex::new(portable_registry)),
@@ -374,37 +369,6 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
-    let mut session = None;
-    handle_socket_inner(socket, state.clone(), &mut session).await;
-    set_hallway_subscription(&state, &mut session, None).await;
-}
-
-async fn set_hallway_subscription(
-    state: &AppState,
-    current: &mut Option<String>,
-    next: Option<String>,
-) {
-    if *current == next {
-        return;
-    }
-    let mut runtime = state.runtime.lock().await;
-    if let Some(previous) = current.take() {
-        if let Some((_, count)) = runtime.hallway_subscriptions.get_mut(&previous) {
-            *count -= 1;
-            if *count == 0 {
-                runtime.hallway_subscriptions.remove(&previous);
-            }
-        }
-    }
-    if let Some(session) = next {
-        if let Some((_, count)) = runtime.hallway_subscriptions.get_mut(&session) {
-            *count += 1;
-            *current = Some(session);
-        }
-    }
-}
-
 async fn cancellable_request(
     state: &AppState,
     text: &str,
@@ -430,11 +394,7 @@ async fn cancellable_request(
     }
 }
 
-async fn handle_socket_inner(
-    socket: WebSocket,
-    state: AppState,
-    hallway_session: &mut Option<String>,
-) {
+async fn handle_socket(socket: WebSocket, state: AppState) {
     let (mut sink, mut source) = socket.split();
     let mut deltas = state.deltas.subscribe();
     let mut receipts = state.receipts.subscribe();
@@ -442,28 +402,11 @@ async fn handle_socket_inner(
     let mut receipts_subscribed = false;
     let mut chat_deltas = state.chat_deltas.subscribe();
     let mut chat_subscribed = false;
-    let mut hallway_deltas = state.hallway_deltas.subscribe();
     loop {
         tokio::select! {
             _ = state.cancellation.cancelled() => {
                 let _ = sink.send(Message::Close(None)).await;
                 return;
-            }
-            broadcast = hallway_deltas.recv(), if hallway_session.is_some() => {
-                match broadcast {
-                    Ok((session, text)) if hallway_session.as_ref() == Some(&session) => {
-                        let fingerprint = serde_json::from_str::<Value>(&text).ok().and_then(|event| {
-                            (event["command_or_event_type"] == HALLWAY_INBOX_PROJECTED)
-                                .then(|| event["state_hash"].as_str().map(str::to_owned)).flatten()
-                        });
-                        if sink.send(Message::Text(text.into())).await.is_err() { return; }
-                        if let Some(fingerprint) = fingerprint {
-                            state.runtime.lock().await.hallway_inbox_fingerprints.insert(session, fingerprint);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(_) => return,
-                }
             }
             broadcast = deltas.recv(), if recall_subscribed => {
                 match broadcast {
@@ -553,11 +496,6 @@ async fn handle_socket_inner(
                             && contains_event(&responses.direct, CHAT_SNAPSHOT)
                         {
                             chat_subscribed = true;
-                        }
-                        if contains_event(&responses.direct, HALLWAY_INBOX_PROJECTED) {
-                            let session = serde_json::from_str::<Value>(text.as_str()).ok()
-                                .and_then(|value| value.get("sender_session").and_then(Value::as_str).map(str::to_owned));
-                            set_hallway_subscription(&state, hallway_session, session).await;
                         }
                         for response in responses.direct {
                             if sink.send(Message::Text(response.into())).await.is_err() {
@@ -1808,29 +1746,17 @@ fn observe_hallway_projection(
     session: &str,
     fingerprint: &str,
     ringing: bool,
-    advance: bool,
 ) -> bool {
     let changed = hallway_projection_changed(
         fingerprints.get(session).map(String::as_str),
         fingerprint,
         ringing,
     );
-    // A queued push is not delivery; offline clients must still see reconciliation.
-    if advance {
-        fingerprints.insert(session.to_owned(), fingerprint.to_owned());
-    }
+    fingerprints.insert(session.to_owned(), fingerprint.to_owned());
     changed
 }
 
 async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses {
-    project_hallway_inbox_inner(state, meta, true).await
-}
-
-async fn project_hallway_inbox_inner(
-    state: &AppState,
-    meta: CommandMeta,
-    advance: bool,
-) -> Responses {
     let _permit = state.hallway_operations.acquire().await;
     let Some(pool) = state.hallway_pool.as_ref() else {
         record_point(
@@ -1903,18 +1829,11 @@ async fn project_hallway_inbox_inner(
         .iter()
         .any(|entry| entry.unread > 0 || entry.mentions > 0);
     let mut runtime = state.runtime.lock().await;
-    if advance {
-        runtime
-            .hallway_subscriptions
-            .entry(meta.sender_session.clone())
-            .or_insert((meta.clone(), 0));
-    }
     let changed = observe_hallway_projection(
         &mut runtime.hallway_inbox_fingerprints,
         &meta.sender_session,
         &fingerprint,
         ringing,
-        advance,
     );
     let event = HallwayInboxProjectionEvent {
         meta: event_meta_for_projection(
@@ -3488,51 +3407,6 @@ async fn consume_hallway_message(
             .map_err(|_| "term_failed")?;
         return Ok(());
     }
-    let sessions: Vec<_> = {
-        let runtime = state.runtime.lock().await;
-        runtime
-            .hallway_inbox_fingerprints
-            .keys()
-            .filter_map(|session| runtime.hallway_subscriptions.get(session))
-            .filter(|(_, count)| *count > 0)
-            .map(|(meta, _)| meta.clone())
-            .collect()
-    };
-    let push = async {
-        let mut projections = futures_util::stream::iter(sessions)
-            .map(|meta| async move {
-                let session = meta.sender_session.clone();
-                let responses = match tokio::time::timeout(
-                    ACK_WAIT,
-                    project_hallway_inbox_inner(state, meta, false),
-                )
-                .await
-                {
-                    Ok(responses) => responses,
-                    Err(_) => {
-                        hallway_sea_failure(state, "hallway.push", "projection_timeout");
-                        return;
-                    }
-                };
-                for response in responses.direct {
-                    let _ = state.hallway_deltas.send((session.clone(), response));
-                }
-            })
-            .buffer_unordered(4);
-        while projections.next().await.is_some() {}
-    };
-    tokio::pin!(push);
-    // AckWait is a lease; renew while bounded database/push attempts are in flight.
-    let mut lease = tokio::time::interval(ACK_WAIT / 2);
-    loop {
-        tokio::select! {
-            _ = &mut push => break,
-            _ = lease.tick() => {
-                message.ack_with(async_nats::jetstream::message::AckKind::Progress).await
-                    .map_err(|_| "lease_failed")?;
-            }
-        }
-    }
     message.ack().await.map_err(|_| "ack_failed")
 }
 
@@ -4051,39 +3925,6 @@ mod tests {
             true
         ));
         assert!(hallway_projection_changed(Some("ringing"), "quiet", false));
-    }
-
-    #[test]
-    fn undelivered_push_does_not_silence_next_turn_reconciliation() {
-        let mut fingerprints = std::collections::HashMap::new();
-        assert!(super::observe_hallway_projection(
-            &mut fingerprints,
-            "session",
-            "first",
-            true,
-            true
-        ));
-        assert!(super::observe_hallway_projection(
-            &mut fingerprints,
-            "session",
-            "second",
-            true,
-            false
-        ));
-        assert!(super::observe_hallway_projection(
-            &mut fingerprints,
-            "session",
-            "second",
-            true,
-            true
-        ));
-        assert!(!super::observe_hallway_projection(
-            &mut fingerprints,
-            "session",
-            "second",
-            true,
-            true
-        ));
     }
 }
 

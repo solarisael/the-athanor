@@ -253,7 +253,7 @@ Each OMEGA item against the code at `a6ab453`:
 | House scope | Built | One House per Host and install (`crates/host/src/config.rs:55-68`; `house.rs:205-234`). Several Houses per Host are refused. |
 | Rooms and room scopes | Built | One `HostConfig` and one chat ring per room (`house.rs:184-189`). Scope string `room:{room}:recall_policy` (`config.rs:71-84`). |
 | Hallways | Built | `hallway_*` tools (`adapters/omp/house-proof/tools.ts:1596-1776`). Knock claim and settle behind `knock_authority` (`server.rs:1651-1665`). |
-| Private histories not merged | Built | Room level only: a chat ring per room (`house.rs:184-189`); Hallway deltas filtered by session (`server.rs:375-377`). |
+| Private histories not merged | Built | Room level only: a chat ring per room (`house.rs:184-189`). |
 | Projects | Partly built | A trusted project scope for project lessons (`tools.ts:1575`). The source of that scope is not re-verified at `a6ab453`. |
 | Access policy | Partly built | Shared bearer (`server.rs:282,301-323`), equality checks (`server.rs:2551-2581`), and Knock policy per Hallway (`tools.ts:1677`). A policy engine is Planned. |
 | Audit history | Partly built | Docket ledger and the Presence ledger (`presence.rs:12-14,62-69,373-419`). An organization audit is Planned. |

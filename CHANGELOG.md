@@ -20,6 +20,8 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-07
+
 ### Changed
 - House workers now receive the complete stage lessons from their target project's query files. From a directing room, name the project's absolute root or explicitly select room-only work. A missing stage or lesson refuses the batch before any worker is reserved; a successor keeps its predecessor's binding. Ordinary OMP sessions are unchanged.
 - The Host now refuses a command under the projection of its type, for example `athanor.chat.command_refused`. A frame without a known command type gets `athanor.command_refused` with an empty `projection_id`. Before this change, each parse refusal and each validation refusal used `athanor.recall_policy.command_refused`, so the chat CLI did not see a refused say. A reader that matches the suffix `command_refused` needs no change.

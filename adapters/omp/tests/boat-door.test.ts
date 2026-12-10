@@ -23,6 +23,8 @@ const SESSION = "01a0e832-94f9-759b-9402-74020e25ac53";
 
 type Handler = (event: any, ctx: any) => unknown;
 
+// The stand-in has the shape of OMP's AgentSession.compact(customInstructions?, options?).
+// Like OMP, it runs a handoff only when the mode asks for one.
 function fakeSession(overrides: Record<string, unknown> = {}) {
   const calls = { handoff: [] as Array<string | undefined>, aborts: [] as unknown[] };
   const session = {
@@ -30,7 +32,12 @@ function fakeSession(overrides: Record<string, unknown> = {}) {
     isCompacting: false,
     agent: { abort: (reason: unknown) => calls.aborts.push(reason) },
     waitForIdle: async () => {},
-    handoff: async (focus?: string) => { calls.handoff.push(focus); return { document: "doc" }; },
+    compact: async (focus?: string, options?: { mode?: string }) => {
+      if (options?.mode !== "handoff") throw new Error(`compact ran in mode ${options?.mode}, not handoff`);
+
+      calls.handoff.push(focus);
+      return { summary: "doc", firstKeptEntryId: "entry-1", tokensBefore: 1 };
+    },
     ...overrides,
   };
   return { session, calls };
@@ -145,7 +152,7 @@ test("a turn that ends without a boat runs no handoff and gives Sol's message ba
 });
 
 test("a failed handoff is reported and still answers the held message", async () => {
-  const { session, calls } = fakeSession({ handoff: async () => { throw new Error("provider down"); } });
+  const { session, calls } = fakeSession({ compact: async () => { throw new Error("provider down"); } });
   const { ctx, emit, userMessages, notices } = fakePi(session, { near: true });
 
   await emit("input", input("hello"));

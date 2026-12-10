@@ -85,7 +85,7 @@ const DOOR_SECTIONS: Record<string, keyof DoorLines> = {
 };
 
 export type BoatDoorDeps = {
-  /** The live OMP AgentSession behind this ctx: agent, waitForIdle, handoff, isStreaming, isCompacting. */
+  /** The live OMP AgentSession behind this ctx: agent, waitForIdle, compact, isStreaming, isCompacting. */
   session(ctx: any): any;
   isTopLevel(ctx: any): boolean;
   /** Context tokens above the boat line: negative below it, undefined when unknown or compaction is off. */
@@ -377,7 +377,8 @@ async function handOff(pi: any, deps: BoatDoorDeps, ctx: any, current: Door): Pr
     if (current.compacted) {
       handedOff = true;
     } else {
-      const result = await session.handoff(current.focus);
+      // The mode is explicit: without it, OMP's manual compaction skips the handoff method.
+      const result = await session.compact(current.focus, { mode: "handoff" });
       handedOff = Boolean(result);
       if (!handedOff) ctx?.ui?.notify?.("The boat is cast, but the handoff was cancelled.", "warning");
     }

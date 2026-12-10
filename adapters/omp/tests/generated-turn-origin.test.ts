@@ -27,20 +27,23 @@ import { startChatDoorman, stopChatDoorman } from "../house-proof/chat.ts";
 import { MODE_DOOR_LINES, MODE_DOOR_TYPE, resetModeDoors } from "../house-proof/mode-door.ts";
 import type { ResolvedRecallMode } from "../house-proof/recall-policy.ts";
 import { AUTOMATIC_CONTEXT_IO_TIMEOUT_MS } from "../house-proof/constants.ts";
-import { modelContextWindow } from "../house-proof/context.ts";
 
 const ROOM_KEY = "origin-room";
 const ROOM = path.join(tmpdir(), "athanor-generated-turn-origin", ROOM_KEY);
 const PRESENCE = "athanor-presence-context";
 
-// OMP 19.1 Settings: no string get(key); rawValue(handle) reads one key across layers.
-function ompSettings(values: Record<string, unknown>) {
-  return { rawValue: (setting: { segments: string[] }) => values[setting.segments.join(".")] };
+// OMP's ContextBreakdown (pi-coding-agent src/session/context-usage.ts:68-79), as
+// ctx.getContextBreakdown resolves it (src/extensibility/extensions/types.ts:988).
+function breakdown(contextWindow: number, thresholdTokens: number | undefined) {
+  return {
+    model: undefined, contextWindow, categories: [], usedTokens: 0,
+    autoCompactBufferTokens: 0, freeTokens: contextWindow, thresholdTokens,
+  };
 }
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown> | unknown;
 
-function registerAdapter(settings?: Record<string, unknown>): Map<string, Handler[]> {
+function registerAdapter(): Map<string, Handler[]> {
   const handlers = new Map<string, Handler[]>();
   const pi = {
     zod: z,
@@ -55,7 +58,6 @@ function registerAdapter(settings?: Record<string, unknown>): Map<string, Handle
     registerMessageRenderer() {},
     registerCommand() {},
     registerTool() {},
-    ...(settings ? { pi: { settings: ompSettings(settings) } } : {}),
   };
   solarisaelHouseProof(pi as any);
   return handlers;
@@ -667,26 +669,50 @@ test("native user turns keep their identity keys, with and without an OMP id", a
   expect(block.details.turnId).toBe(`ord:1:${Bun.hash("shalom dummy").toString(36)}`);
 });
 
-test("context preparation sends the active model's window and OMP's compaction point on it", async () => {
-  handlers = registerAdapter({ "compaction.enabled": true, "compaction.thresholdPercent": 80 });
-  const wide = { ...ctx(), model: { provider: "fixture", id: "wide", contextWindow: 1_000_000 } };
+test("context preparation sends the active model's window and the compaction point OMP reports on it", async () => {
+  handlers = registerAdapter();
+  // OMP 19.4.11 on a 1M window cuts at 690,000; our old hand copy said 850,000.
+  const wide = {
+    ...ctx(),
+    model: { provider: "fixture", id: "wide", contextWindow: 1_000_000 },
+    getContextBreakdown: async () => breakdown(1_000_000, 690_000),
+  };
   await beforeAgentStart("shalom dummy", wide);
   await runContext([user("u1", "shalom dummy")], wide);
 
-  expect(host.prepareRequests().at(-1)).toMatchObject({ contextWindowTokens: 1_000_000, compactionThresholdTokens: 800_000 });
+  expect(host.prepareRequests().at(-1)).toMatchObject({ contextWindowTokens: 1_000_000, compactionThresholdTokens: 690_000 });
 });
 
-test("an unknown model window sends nothing, and disabled or unreadable compaction sends only the window", () => {
-  const defaults = ompSettings({});
+test("a silent OMP sends only the window, and an unknown window sends nothing, without costing the turn", async () => {
+  handlers = registerAdapter();
+  const model = { provider: "fixture", id: "wide", contextWindow: 200_000 };
+  const silences = {
+    missing: {},
+    throws: { getContextBreakdown: async () => { throw new Error("breakdown unavailable"); } },
+    off: { getContextBreakdown: async () => breakdown(200_000, undefined) },
+    absent: { getContextBreakdown: async () => undefined },
+  };
 
-  expect(modelContextWindow(undefined, defaults)).toEqual({});
-  expect(modelContextWindow({ contextWindow: 0 }, defaults)).toEqual({});
-  expect(modelContextWindow({ contextWindow: 200_000 }, undefined)).toEqual({ contextWindowTokens: 200_000 });
-  expect(modelContextWindow({ contextWindow: 200_000 }, ompSettings({ "compaction.enabled": false }))).toEqual({ contextWindowTokens: 200_000 });
-  // Settings without rawValue (the pre-19.1 string-get shape) cost only the threshold, never the turn.
-  expect(modelContextWindow({ contextWindow: 200_000 }, { get: () => true } as any)).toEqual({ contextWindowTokens: 200_000 });
-  // Unset compaction stays enabled; OMP's default reserve is 15% of the window.
-  expect(modelContextWindow({ contextWindow: 200_000 }, defaults)).toEqual({ contextWindowTokens: 200_000, compactionThresholdTokens: 170_000 });
+  for (const silence of Object.values(silences)) {
+    const context = { ...ctx(), model, ...silence };
+    const before = host.prepareRequests().length;
+    await beforeAgentStart("shalom dummy", context);
+    await runContext([user("u1", "shalom dummy")], context);
+
+    expect(host.prepareRequests().length).toBe(before + 1);
+    const request = host.prepareRequests().at(-1);
+    expect(request.contextWindowTokens).toBe(200_000);
+    expect("compactionThresholdTokens" in request).toBe(false);
+  }
+
+  const unknown = { ...ctx(), model: { ...model, contextWindow: 0 }, getContextBreakdown: async () => breakdown(0, undefined) };
+  const before = host.prepareRequests().length;
+  await beforeAgentStart("shalom dummy", unknown);
+  await runContext([user("u1", "shalom dummy")], unknown);
+  expect(host.prepareRequests().length).toBe(before + 1);
+  const request = host.prepareRequests().at(-1);
+  expect("contextWindowTokens" in request).toBe(false);
+  expect("compactionThresholdTokens" in request).toBe(false);
 });
 
 test("generated turns never send native-user directive authority", async () => {

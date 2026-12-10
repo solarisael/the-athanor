@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly tick of the Athanor OMP compat watch
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

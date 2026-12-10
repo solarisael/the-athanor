@@ -133,7 +133,7 @@ async function main(): Promise<number> {
   let spawnError: Error | null = null;
   try {
     child = spawn(executable, [
-      "--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-lsp", "--no-skills", "--no-rules", "--no-title",
+      "--mode", "rpc", "--no-session", "--no-extensions", "--no-lsp", "--no-skills", "--no-rules", "--no-title",
       "--extension", PROBE,
     ], {
       cwd: work, env: isolatedEnv(root, receiptPath, nonce), stdio: ["pipe", "pipe", "pipe"],

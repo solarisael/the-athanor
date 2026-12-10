@@ -186,7 +186,7 @@ async function main(): Promise<number> {
 
   try {
     child = spawn(executable, [
-      "--mode", "rpc", "--no-extensions", "--no-tools", "--no-lsp", "--no-skills", "--no-rules", "--no-title",
+      "--mode", "rpc", "--no-extensions", "--no-lsp", "--no-skills", "--no-rules", "--no-title",
       "--extension", PROBE,
     ], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     child.on("exit", (code, signal) => { exit = `code ${code}, signal ${signal}`; });

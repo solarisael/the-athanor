@@ -3,6 +3,11 @@ import type { WorkerTaskOrigin } from "../worker-lifecycle.ts";
 type Origin = { batch: string; agent: string; index: number };
 type Projection = { batch: string; ids: string[]; running: number; jobs: any[] };
 
+// enough: OMP 19.4.11 names handed-off bash jobs only in the result text, so this is a text match.
+// A worker that quotes the tag in its own output also keeps its full native text; nothing is hidden.
+// Match a field on details.jobs[] when OMP adds one.
+const HANDED_OFF_TAG = "<handed-off-jobs>";
+
 export function compactGuMessages(messages: any[], enrolled: readonly WorkerTaskOrigin[] = []): any[] {
   const origins = collectOrigins(messages, enrolled);
   const projected: any[] = [];
@@ -96,6 +101,7 @@ function rememberOrigin(origins: Map<string, Origin | null>, id: unknown, batch:
 function successProjection(message: any, index: number, origins: Map<string, Origin | null>): Projection | undefined {
   if (message?.role !== "custom" || message.customType !== "async-result") return undefined;
   if (!textOnly(message.content) || message.isError || hasEntries(message.details?.images)) return undefined;
+  if (handsOffJobs(message.content)) return undefined;
 
   return projectJobs(message.details?.jobs, index, origins, false);
 }
@@ -119,6 +125,7 @@ function projectJobs(jobs: any, index: number, origins: Map<string, Origin | nul
     if (!record(job) || job.type !== "task" || "errorText" in job || hasEntries(job.images)) return undefined;
     if (job.status !== "completed" && !(waiting && job.status === "running")) return undefined;
     if (!validSchema(job.schema) || !validSchema(job.structured)) return undefined;
+    if (handsOffJobs(job.resultText)) return undefined;
 
     const id = waiting ? job.agentUrlId : job.agentId;
     const origin = nonempty(id) ? origins.get(id) : undefined;
@@ -152,6 +159,12 @@ function textOnly(content: any): boolean {
   return typeof content === "string" || (
     Array.isArray(content) && content.length > 0 && content.every(block => record(block) && block.type === "text" && typeof block.text === "string")
   );
+}
+
+function handsOffJobs(content: any): boolean {
+  return typeof content === "string"
+    ? content.includes(HANDED_OFF_TAG)
+    : Array.isArray(content) && content.some(block => typeof block?.text === "string" && block.text.includes(HANDED_OFF_TAG));
 }
 
 function validSchema(schema: any): boolean {

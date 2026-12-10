@@ -19,8 +19,8 @@
     "deploy": "pwsh -NoProfile -File deploy-local.ps1"
   },
   "devDependencies": {
-    "@oh-my-pi/pi-ai": "18.8.7",
-    "@oh-my-pi/pi-coding-agent": "18.8.7",
+    "@oh-my-pi/pi-ai": "19.4.11",
+    "@oh-my-pi/pi-coding-agent": "19.4.11",
     "zod": "4.5.4"
   }
 }

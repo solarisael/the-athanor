@@ -278,6 +278,36 @@ for (const status of ["running", "completed"]) {
   });
 }
 
+// The handed-off list reaches the parent only as text: OMP 19.4.11 renders it into the
+// <task-result> envelope (src/prompts/tools/task-summary.md:18-25, src/task/result-summary.ts:94).
+// wait carries that envelope as JobSnapshot.resultText (src/async/job-control.ts:248, src/tools/details/wait.ts:64);
+// async-result carries it only in the message text (src/session/async-job-delivery.ts:215, 237-248).
+const handedOff = "<handed-off-jobs>\nThese jobs are now yours. Need a result? Use `wait`. To cancel, write empty `content` to `proc://<id>/kill`.\n- `bg_7`: bun run dev; no deadline\n</handed-off-jobs>\n";
+
+function envelope(handoff: string): string {
+  return `<task-result id="known" agent="gu-walk" status="completed" duration="10s">\n<output>\ndone\n</output>\n${handoff}</task-result>`;
+}
+
+test("wait keeps the native snapshot when a completed worker handed off bash jobs", () => {
+  const plain = waitResult(["known"], ["completed"]);
+  plain.details.jobs[0].resultText = envelope("");
+  expect(compactGuMessages([task("batch", ["known"]), plain])[1]).not.toBe(plain);
+
+  const waiting = waitResult(["known"], ["completed"]);
+  waiting.details.jobs[0].resultText = envelope(handedOff);
+  unchanged([task("batch", ["known"]), waiting]);
+});
+
+test("async-result keeps the native text when a completed worker handed off bash jobs", () => {
+  const plain = result(["known"]);
+  plain.content = envelope("");
+  expect(compactGuMessages([task("batch", ["known"]), plain])[1]).not.toBe(plain);
+
+  const delivery = result(["known"]);
+  delivery.content = envelope(handedOff);
+  unchanged([task("batch", ["known"]), delivery]);
+});
+
 test("Eval-spawned workers compact through enrolled origins without a task result in model history", () => {
   const messages = [result(["eval-left"]), result(["eval-right"])];
   const origins = [

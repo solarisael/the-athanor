@@ -25,6 +25,7 @@ import { isSubagentSessionContext, setGigaEnablement, settleGigaCapture } from "
 import { automaticRecallAllowed, registerSubagentRecallProtocol } from "./house-proof/recall.ts";
 import { installWorkerLifecycle, isWorkerSession, workerTaskOrigins } from "./house-proof/worker-lifecycle.ts";
 import { installParentLessons } from "./house-proof/parent-lessons.ts";
+import { announceRedWatch } from "./house-proof/omp-watch.ts";
 import {
   noteHallwayKnockTurnEnd,
   noteHallwayKnockTurnStart,
@@ -484,6 +485,7 @@ export default function solarisaelHouseProof(pi, release) {
     showHouseContextFeedback(ctx, { room, spirit, activities: [] });
     startHallwayKnockDoorman(pi, ctx, binding);
     startChatDoorman(pi, ctx, binding);
+    if (topLevelSession(room) === binding.session && !isSubagentSessionContext(ctx)) announceRedWatch(pi, binding.session);
     if (topLevelSession(room) === binding.session && !isSubagentSessionContext(ctx) && process.env.ATHANOR_REPLAY_MODE !== "1") {
       try {
         const status = await setGigaEnablement(binding, {

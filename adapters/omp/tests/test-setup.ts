@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const ISOLATED_POSTGRES_GATE = "ATHANOR_I_UNDERSTAND_THIS_IS_AN_ISOLATED_POSTGRES_TEST";
@@ -169,3 +170,9 @@ if (process.env[ISOLATED_POSTGRES_GATE] !== "1") {
 delete process.env.TERN_PANE;
 delete process.env.TERN_PANE_SOCKET;
 delete process.env.ATHANOR_KEEPER_INSTANCE_ID;
+
+// The compat watch leaves its newest receipt under the state home, and the
+// adapter says a red one at session start. No test may read the receipt of the
+// machine it runs on. This folder is never created; tests that exercise the
+// watch pass their own.
+process.env.XDG_STATE_HOME = path.join(tmpdir(), "athanor-test-no-state-home");

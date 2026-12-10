@@ -20,6 +20,15 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Added
+- The OMP adapter has a compat watch: `adapters/omp/compat/watch.ts` and a systemd user timer. On one Linux machine, the watch runs both OMP compatibility checks against `origin/main` when the `omp` executable or `origin/main` changes. Each run writes a dated receipt to `<dataRoot>/omp-watch/`. A red run opens one GitHub issue with the OMP version in its title, and each room session gets one notice until a green run. `OMP_WATCH_HOUSE` copies the newest receipt to a House on another machine. The watch does not update OMP.
+
+### Fixed
+- `/handoff` hands off again on OMP 19. OMP 19.0 removed the method that the boat door called, so the command cast a paper boat and then compacted nothing.
+- The boat line now uses the compaction threshold that OMP reports for the active model. Before this change, the adapter calculated its own threshold, and on a window of 1,000,000 tokens the line was after the point where OMP compacts.
+- A Gu worker result that hands bash jobs to its parent is no longer replaced by its projection. Before this change, the parent did not see the `<handed-off-jobs>` list.
+- `bun run test:omp-compat` and `bun run test:omp-cutover` start again on OMP 19.2.0 and later, which refuse `--no-tools` together with `--extension`.
+
 ## [0.7.1] - 2026-12-07
 
 ### Changed

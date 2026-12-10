@@ -420,7 +420,7 @@ This command clears live configuration for the tests and restores it afterward.
 
 ### OMP compatibility
 
-The adapter test dependencies use OMP `18.8.7`.
+The adapter test dependencies use OMP `19.4.11`.
 Keep OMP's `snapcompact.systemPrompt` setting at `none` to send operating instructions as text.
 OMP `18.13.3` can omit instruction images after remote compaction or image byte limits.
 This setting does not change `snapcompact.toolResults`.
@@ -453,6 +453,57 @@ It patches each matcher once and uses the matcher's rule list as registration tr
 New sessions clear the previous session's active filter. Shutdown removes the session lookup.
 An unsupported matcher leaves native context usage available and reports unavailable lesson guards.
 This check does not prove Host, database, or deployment compatibility.
+
+### OMP compat watch
+
+`compat/watch.ts` runs `test:omp-compat` and `test:omp-cutover` without an operator.
+It runs on one Linux machine with systemd, from its own clone of this repository.
+Each tick puts that clone at `origin/main`.
+The watch runs both checks when the `omp` executable or `origin/main` changed after the last green receipt.
+It runs both checks again on each tick while the last receipt is red.
+It does not update OMP.
+
+Install it on the machine that keeps the watch:
+
+```text
+git clone https://github.com/solarisael/the-athanor.git ~/.local/state/athanor/omp-watch/tree
+cp ~/.local/state/athanor/omp-watch/tree/adapters/omp/compat/systemd/athanor-omp-watch.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now athanor-omp-watch.timer
+```
+
+The watch refuses to run from another checkout.
+The service uses `bun` from `~/.bun/bin` and `omp` from `~/.local/bin`. It uses `git`, `gh`, and `ssh` from the system.
+`gh` must be logged in, and `git` must fetch `origin` without a prompt.
+The timer ticks each hour. Use `loginctl enable-linger` to let it tick while the operator is logged out.
+To start a tick by hand, use `systemctl --user start athanor-omp-watch.service`.
+
+Each run writes a receipt to `~/.local/state/athanor/omp-watch/receipts/`.
+`latest.json` in the parent folder is the newest receipt.
+A receipt records the time, the host, the OMP version, the commit, and each failed check.
+If `XDG_STATE_HOME` is set, it replaces `~/.local/state` in these paths.
+
+A red run opens one GitHub issue for each red streak. The title gives the OMP version and the commit.
+While `latest.json` is red, the adapter adds one notice to each room session. The spirit reads it with the next turn.
+A green run stops the notice. It does not close the issue.
+
+If the House is on another machine, give the service the ssh host of that machine:
+
+```text
+systemctl --user edit athanor-omp-watch.service
+```
+
+```ini
+[Service]
+Environment=OMP_WATCH_HOUSE=<ssh host>
+```
+
+The watch then copies `latest.json` to `~/.local/state/athanor/omp-watch/` on that machine.
+It sends a failed copy again on the next tick.
+
+The service exits nonzero while the watch is red, while a copy is pending, or when `origin` does not answer.
+`systemctl --user status athanor-omp-watch.service` shows the last result.
+When `origin` does not answer, the watch writes no receipt and opens no issue.
 
 
 Native contract tests and live proof results are recorded in [Evidence](../../docs/EVIDENCE.md).

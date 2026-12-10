@@ -1,0 +1,10 @@
+[Unit]
+Description=Athanor OMP compat watch: both smokes against origin/main
+
+[Service]
+Type=oneshot
+# bun and omp from the home of the operator, gh and git from NixOS or an FHS system.
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%S/athanor/omp-watch/tree/adapters/omp
+ExecStart=/usr/bin/env bun compat/watch.ts --omp %h/.local/bin/omp
+TimeoutStartSec=15min

@@ -96,7 +96,7 @@ afterEach(() => {
 });
 
 // One fake OMP: the door and the doorman share its sendMessage, as in the adapter.
-function omp(options: { over?: number; handoff?: () => Promise<unknown> } = {}) {
+function omp(options: { over?: number; compact?: () => Promise<unknown> } = {}) {
   const handlers = new Map<string, Handler[]>();
   const sent: any[] = [];
   const handoffs: Array<string | undefined> = [];
@@ -110,7 +110,13 @@ function omp(options: { over?: number; handoff?: () => Promise<unknown> } = {}) 
     isCompacting: false,
     agent: { abort() {} },
     waitForIdle: async () => {},
-    handoff: options.handoff ?? (async (focus?: string) => { handoffs.push(focus); return { document: "doc" }; }),
+    // The shape of OMP's AgentSession.compact(customInstructions?, options?); a handoff only in handoff mode.
+    compact: options.compact ?? (async (focus?: string, compactOptions?: { mode?: string }) => {
+      if (compactOptions?.mode !== "handoff") throw new Error(`compact ran in mode ${compactOptions?.mode}, not handoff`);
+
+      handoffs.push(focus);
+      return { summary: "doc", firstKeptEntryId: "entry-1", tokensBefore: 1 };
+    }),
   };
   const ctx = {
     sessionManager: { getSessionId: () => SESSION },
@@ -205,7 +211,7 @@ test("a Pulse /handoff that ends without a boat or a handoff is Cancelled, not l
 
   stopChatDoorman(binding);
   resetBoatDoor();
-  const failed = omp({ handoff: async () => { throw new Error("provider down"); } });
+  const failed = omp({ compact: async () => { throw new Error("provider down"); } });
   host.say("say-4", "/handoff");
   await failed.poll();
   boatCast(failed.ctx);

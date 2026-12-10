@@ -1,7 +1,8 @@
 // OMP extension loaded only by compat/omp-compat.ts. It asks OMP for its
-// compaction threshold through the production reader, drives the DEV lesson bridge against
-// the live AgentSession OMP hands every extension through `pi.pi`, then writes
-// one receipt. It never calls a provider or the Host.
+// compaction threshold through the production reader, checks the session parts
+// the boat door uses, drives the DEV lesson bridge against the live AgentSession
+// OMP hands every extension through `pi.pi`, then writes one receipt. It never
+// calls a provider or the Host.
 import { renameSync, writeFileSync } from "node:fs";
 import { ompCompactionThreshold, type NativeLessonPlan } from "../house-proof/context.ts";
 import { capturedAgentSession, contextLessonManagerAvailable, installLessonTtsrBridge, syncLessonTtsr } from "../house-proof/lesson-ttsr.ts";
@@ -15,7 +16,7 @@ const FRESH = "omp-compat-fresh";
 // Every check is named up front; one not reached stays failed, never absent.
 const CHECKS = [
   "compaction_settings",
-  "api_surface", "bridge_install", "baseline_capture", "rule_setup",
+  "api_surface", "bridge_install", "baseline_capture", "boat_door_session", "rule_setup",
   "raw_control_delta", "raw_control_snapshot", "raw_control_ast",
   "delta_filter", "snapshot_filter", "ast_filter",
   "refresh_rebuild", "refresh_resync_delta", "refresh_resync_snapshot", "refresh_resync_ast",
@@ -132,6 +133,25 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
     }
     return `captured live AgentSession ${id}`;
   })) return finish();
+
+  // What house-proof/boat-door.ts reaches on the captured session. Presence and
+  // type only: a real handoff needs a provider, and this probe never calls one.
+  await run("boat_door_session", () => {
+    const parts: Array<[name: string, expected: string, value: unknown]> = [
+      ["compact", "function", session.compact],
+      ["waitForIdle", "function", session.waitForIdle],
+      ["agent.abort", "function", session.agent?.abort],
+      ["isStreaming", "boolean", session.isStreaming],
+      ["isCompacting", "boolean", session.isCompacting],
+    ];
+    const wrong = parts.filter(([, expected, value]) => typeof value !== expected);
+
+    if (wrong.length > 0) {
+      throw new Error(wrong.map(([name, expected, value]) => `session.${name} is ${typeof value}, not ${expected}`).join("; "));
+    }
+
+    return `session has ${parts.map(([name]) => name).join(", ")}`;
+  });
 
   if (!await run("rule_setup", () => {
     if (!manager.addRule(rule(NATIVE, "native"))) throw new Error("OMP rejected the native rule; TTSR may be disabled");

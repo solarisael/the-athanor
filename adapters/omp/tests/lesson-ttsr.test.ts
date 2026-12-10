@@ -59,7 +59,8 @@ test("a supplied native block rule refuses the identical write after the stream 
 });
 
 test("an unavailable OMP manager cannot report an installed native rule", () => {
-  const ctx = { sessionID: randomUUID() };
+  const id = randomUUID();
+  const ctx = { sessionManager: { getSessionId: () => id } };
   expect(contextLessonManagerAvailable(ctx)).toBe(false);
   expect(syncLessonTtsr({ ctx, plan }).active).toBe(0);
 });

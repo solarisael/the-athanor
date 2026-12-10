@@ -454,6 +454,20 @@ New sessions clear the previous session's active filter. Shutdown removes the se
 An unsupported matcher leaves native context usage available and reports unavailable lesson guards.
 This check does not prove Host, database, or deployment compatibility.
 
+The adapter uses these private parts of OMP. Each one has a check in `compat/ttsr-probe.ts`, which `test:omp-compat` runs in a real OMP.
+The last column is read from the OMP `19.4.11` source. It was not run.
+
+| Private part of OMP | Used by | Probe check | Documented alternative, and why the adapter does not use it |
+|---|---|---|---|
+| `AgentSession` from `pi.pi`, captured through `getContextUsage` | lesson bridge, boat door, session exit | `bridge_install`, `baseline_capture` | None. |
+| `session.ttsrManager`: `addRule`, `getRules`, `checkDelta`, `checkSnapshot`, `checkAstSnapshot` | native lesson rules | `rule_setup` and the `*_filter`, `refresh_*`, `new_session_*` checks | None. `ttsr_triggered` reports a match after it occurs. |
+| The manager constructor, `replaceRules`, `resetBuffer` | block lesson guard | `block_guard_parts`, `block_guard_refusal`, `block_guard_clean` | None. |
+| `session.agent.state.tools`, and the tool methods `matcherEntries`, `matcherDigest`, `matcherPaths` | block lesson guard | `block_guard_parts`, `block_guard_refusal` | `pi.getAllTools()` gives descriptions, not the tool objects. |
+| `session.isStreaming`, `session.isCompacting` | boat door | `boat_door_session` | `ctx.isIdle()` reports streaming only. |
+| `session.waitForIdle()`, `session.compact(focus, { mode: "handoff" })` | boat door | `boat_door_session`. It calls `waitForIdle`. It checks only that `compact` is a function, because a handoff needs a provider. | `ctx.compact({ mode: "handoff", internalGuidance })` returns no result, and an event context has no `waitForIdle`. |
+| `session.dispose()` | session exit that the Host starts | `session_dispose`. It checks only that `dispose` is a function, because a call ends the session. | `ctx.shutdown()` only requests an exit in RPC mode. |
+| The channel names `task:subagent:lifecycle` and `task:subagent:progress` on `pi.events` | worker lifecycle | `subagent_channels`. It compares the names with the constants that OMP exports. No check sees a real subagent frame, because a subagent needs a provider. | `pi.events` is documented. |
+
 ### OMP compat watch
 
 `compat/watch.ts` runs `test:omp-compat` and `test:omp-cutover` without an operator.

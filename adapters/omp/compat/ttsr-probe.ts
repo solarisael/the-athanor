@@ -1,26 +1,35 @@
 // OMP extension loaded only by compat/omp-compat.ts. It asks OMP for its
 // compaction threshold through the production reader, checks the session parts
-// the boat door uses, drives the DEV lesson bridge against the live AgentSession
-// OMP hands every extension through `pi.pi`, then writes one receipt. It never
-// calls a provider or the Host.
+// the boat door and the session exit use, drives the DEV lesson bridge against
+// the live AgentSession OMP hands every extension through `pi.pi`, asks the
+// block guard about a write, then writes one receipt. It never calls a provider
+// or the Host.
 import { renameSync, writeFileSync } from "node:fs";
 import { ompCompactionThreshold, type NativeLessonPlan } from "../house-proof/context.ts";
-import { capturedAgentSession, contextLessonManagerAvailable, installLessonTtsrBridge, syncLessonTtsr } from "../house-proof/lesson-ttsr.ts";
+import {
+  blockLessonRefusal,
+  capturedAgentSession,
+  contextLessonManagerAvailable,
+  installLessonTtsrBridge,
+  syncLessonTtsr,
+} from "../house-proof/lesson-ttsr.ts";
 
 const MARKER = "OMP_AUDIT_MARKER";
 const NATIVE = "omp-compat-native";
 const ACTIVE = "omp-compat-active";
 const INACTIVE = "omp-compat-inactive";
 const FRESH = "omp-compat-fresh";
+const BLOCK = "omp-compat-block";
 
 // Every check is named up front; one not reached stays failed, never absent.
 const CHECKS = [
   "compaction_settings",
-  "api_surface", "bridge_install", "baseline_capture", "boat_door_session", "rule_setup",
+  "api_surface", "bridge_install", "baseline_capture", "boat_door_session", "session_dispose", "subagent_channels", "rule_setup",
   "raw_control_delta", "raw_control_snapshot", "raw_control_ast",
   "delta_filter", "snapshot_filter", "ast_filter",
   "refresh_rebuild", "refresh_resync_delta", "refresh_resync_snapshot", "refresh_resync_ast",
   "new_session_id", "new_session_sync", "new_session_delta", "new_session_snapshot", "new_session_ast",
+  "block_guard_parts", "block_guard_refusal", "block_guard_clean",
 ] as const;
 type CheckName = typeof CHECKS[number];
 type Check = { name: CheckName; ok: boolean; detail: string };
@@ -38,11 +47,31 @@ function rule(name: string, provider: string): Record<string, unknown> {
   };
 }
 
-function plan(names: string[]): NativeLessonPlan {
+function plan(names: string[], blocked: string[] = []): NativeLessonPlan {
+  const lesson = (block: boolean) => (name: string) => ({ rule: rule(name, "athanor-lessons"), block });
+
   return {
     token: "omp-compat", requiresCredential: false, turnId: "omp-compat", warnings: [],
-    rules: names.map((name) => ({ rule: rule(name, "athanor-lessons"), block: false })),
+    rules: [...names.map(lesson(false)), ...blocked.map(lesson(true))],
   };
+}
+
+const IDLE_WAIT_MS = 5_000;
+
+async function idleWaitMs(session: any): Promise<number> {
+  const started = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`session.waitForIdle() did not resolve in ${IDLE_WAIT_MS} ms on an idle session`)), IDLE_WAIT_MS);
+  });
+
+  try {
+    await Promise.race([session.waitForIdle(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  return performance.now() - started;
 }
 
 let stream = 0;
@@ -134,9 +163,10 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
     return `captured live AgentSession ${id}`;
   })) return finish();
 
-  // What house-proof/boat-door.ts reaches on the captured session. Presence and
-  // type only: a real handoff needs a provider, and this probe never calls one.
-  await run("boat_door_session", () => {
+  // What house-proof/boat-door.ts reaches on the captured session. waitForIdle
+  // answers here, on an idle session. compact is presence and type only: a real
+  // handoff needs a provider, and this probe never calls one.
+  await run("boat_door_session", async () => {
     const parts: Array<[name: string, expected: string, value: unknown]> = [
       ["compact", "function", session.compact],
       ["waitForIdle", "function", session.waitForIdle],
@@ -150,7 +180,34 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
       throw new Error(wrong.map(([name, expected, value]) => `session.${name} is ${typeof value}, not ${expected}`).join("; "));
     }
 
-    return `session has ${parts.map(([name]) => name).join(", ")}`;
+    const waited = await idleWaitMs(session);
+    return `session has ${parts.map(([name]) => name).join(", ")}; waitForIdle resolved in ${waited.toFixed(2)} ms`;
+  });
+
+  // What house-proof/session.ts calls before a Host-driven exit. Presence and
+  // type only: a call ends the session this probe runs in.
+  await run("session_dispose", () => {
+    if (typeof session.dispose !== "function") throw new Error(`session.dispose is ${typeof session.dispose}, not function`);
+    return "session has dispose";
+  });
+
+  // The worker book listens on these two channels of the documented pi.events
+  // bus (index.ts, house-proof/worker-lifecycle.ts). OMP exports the names it
+  // emits on. A real frame needs a subagent, and a subagent needs a provider.
+  await run("subagent_channels", () => {
+    if (typeof pi?.events?.on !== "function") throw new Error(`pi.events.on is ${typeof pi?.events?.on}, not function`);
+
+    const channels: Array<[constant: string, listened: string]> = [
+      ["TASK_SUBAGENT_LIFECYCLE_CHANNEL", "task:subagent:lifecycle"],
+      ["TASK_SUBAGENT_PROGRESS_CHANNEL", "task:subagent:progress"],
+    ];
+    const moved = channels.filter(([constant, listened]) => pi.pi?.[constant] !== listened);
+
+    if (moved.length > 0) {
+      throw new Error(moved.map(([constant, listened]) => `pi.pi.${constant} is ${JSON.stringify(pi.pi?.[constant])}; the adapter listens on ${listened}`).join("; "));
+    }
+
+    return `OMP emits on ${channels.map(([, listened]) => listened).join(" and ")}`;
   });
 
   if (!await run("rule_setup", () => {
@@ -208,6 +265,55 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
   await run("new_session_delta", afterNew("delta"));
   await run("new_session_snapshot", afterNew("snapshot"));
   await run("new_session_ast", afterNew("ast"));
+
+  // The block guard is the one lesson guard at the keystroke. syncLessonTtsr
+  // arms a second OMP manager with the block rules, and blockLessonRefusal asks
+  // it about the digest of OMP's own write tool, as the tool_call hook does.
+  await run("block_guard_parts", () => {
+    const prototype = manager.constructor?.prototype;
+    for (const method of ["replaceRules", "checkSnapshot", "checkAstSnapshot", "resetBuffer"]) {
+      if (typeof prototype?.[method] !== "function") throw new Error(`TTSR manager ${method} is ${typeof prototype?.[method]}, not function`);
+    }
+
+    const tools: any[] = session.agent?.state?.tools;
+    if (!Array.isArray(tools)) throw new Error(`session.agent.state.tools is ${typeof tools}, not a list`);
+
+    const matchers = (name: string) => {
+      const tool = tools.find((candidate) => candidate?.name === name);
+      const found = ["matcherEntries", "matcherDigest", "matcherPaths"].filter((method) => typeof tool?.[method] === "function");
+      if (!found.includes("matcherEntries") && !found.includes("matcherDigest")) {
+        throw new Error(`the ${name} tool ${tool ? "has neither matcherEntries nor matcherDigest" : `is not among ${tools.length} tools`}`);
+      }
+      return `${name} has ${found.join(", ")}`;
+    };
+
+    return `${tools.length} tools; ${matchers("write")}; ${matchers("edit")}`;
+  });
+
+  const write = (toolCallId: string, content: string) =>
+    blockLessonRefusal({ toolName: "write", toolCallId, input: { path: "probe.ts", content } }, ctx);
+  const refused = await run("block_guard_refusal", async () => {
+    const synced = syncLessonTtsr({ ctx, plan: plan([ACTIVE, FRESH], [BLOCK]) });
+    if (synced.warnings.length) throw new Error(`sync with one block rule returned ${JSON.stringify(synced)}`);
+
+    const refusal = await write("omp-compat-block", SOURCE);
+    if (refusal?.block !== true || !refusal.reason.includes(`audit://${BLOCK}`)) {
+      throw new Error(`a write of the marker was not refused by ${BLOCK}: ${JSON.stringify(refusal ?? null)}`);
+    }
+    if (refusal.reason.includes(`audit://${ACTIVE}`)) throw new Error(`a rule without block refused the write: ${refusal.reason}`);
+
+    return `a write of the marker is refused by ${BLOCK} only`;
+  });
+  // A guard that is not armed also passes a clean write, so this check needs the refusal first.
+  if (refused) {
+    await run("block_guard_clean", async () => {
+      const refusal = await write("omp-compat-clean", "export const quiet = 1;\n");
+      if (refusal) throw new Error(`a write without the marker was refused: ${refusal.reason}`);
+
+      return "a write without the marker passes";
+    });
+  }
+
   return finish();
 }
 

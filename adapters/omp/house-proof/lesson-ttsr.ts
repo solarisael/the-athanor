@@ -163,13 +163,13 @@ export function releaseLessonTtsrSession(sessionId: string): void {
 
 export function contextLessonManagerAvailable(ctx: any): boolean {
   ctx.getContextUsage?.();
-  const sessionId = String(ctx.sessionManager?.getSessionId?.() ?? ctx.sessionID ?? "").trim();
+  const sessionId = String(ctx.sessionManager?.getSessionId?.() ?? "").trim();
   return state().sessions.has(sessionId);
 }
 
 export function syncLessonTtsr(args: { ctx: any; plan: NativeLessonPlan }) {
   args.ctx.getContextUsage?.();
-  const sessionId = String(args.ctx.sessionManager?.getSessionId?.() ?? args.ctx.sessionID ?? "").trim();
+  const sessionId = String(args.ctx.sessionManager?.getSessionId?.() ?? "").trim();
   const bridge = state();
   const record = bridge.sessions.get(sessionId);
   const warnings = [...args.plan.warnings];

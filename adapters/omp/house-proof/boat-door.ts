@@ -507,66 +507,16 @@ function layerDoorPage(lines: DoorLines, page: string): string | null {
   return `unknown sections ${unknown.map((name) => `"${name}"`).join(", ")}.`;
 }
 
-type CompactionThresholdSettings = { thresholdTokens?: number; thresholdPercent?: number; reserveTokens?: number };
-type CompactionSettings = CompactionThresholdSettings & { enabled: boolean };
-export type HarnessSettings = { rawValue?: (setting: { segments: string[]; definition: object }) => unknown } | undefined;
-
-let unreadableSettingsWarned = false;
-
-/**
- * OMP's compaction settings. OMP reads settings through registry handles it does
- * not export to extensions; `Settings.rawValue` takes any handle-shaped key and
- * returns the configured value across layers, or undefined when unset. Unset keeps
- * OMP's defaults: compaction enabled, no threshold override. Settings OMP no longer
- * lets us read degrade to undefined with one warning: the threshold is a hint, and
- * losing it must not cost the turn its context.
- */
-export function compactionSettings(settings: HarnessSettings): CompactionSettings | undefined {
-  if (!settings) return undefined;
-  if (typeof settings.rawValue !== "function") {
-    if (!unreadableSettingsWarned) console.warn("[athanor] OMP settings expose no rawValue; compaction threshold omitted");
-    unreadableSettingsWarned = true;
-    return undefined;
-  }
-  const read = (key: string) => settings.rawValue!({ segments: ["compaction", key], definition: {} });
-  const number = (key: string) => {
-    const value = read(key);
-    return typeof value === "number" ? value : undefined;
-  };
-  return {
-    enabled: read("enabled") !== false,
-    thresholdTokens: number("thresholdTokens"),
-    thresholdPercent: number("thresholdPercent"),
-    reserveTokens: number("reserveTokens"),
-  };
-}
-
-/** OMP's own compaction threshold. Mirrors resolveThresholdTokens in pi-agent-core, which OMP does not export to extensions. */
-export function compactionThresholdTokens(contextWindow: number, settings: CompactionThresholdSettings): number {
-  const { thresholdTokens, thresholdPercent, reserveTokens } = settings;
-  if (typeof thresholdTokens === "number" && Number.isFinite(thresholdTokens) && thresholdTokens > 0) {
-    return Math.min(contextWindow - 1, Math.max(1, thresholdTokens));
-  }
-  if (typeof thresholdPercent === "number" && Number.isFinite(thresholdPercent) && thresholdPercent > 0) {
-    return Math.floor(contextWindow * (Math.min(99, Math.max(1, thresholdPercent)) / 100));
-  }
-
-  const proportional = Math.max(1, Math.floor(contextWindow * 0.15));
-  const reserve = Math.max(Math.floor(contextWindow * 0.15), reserveTokens ?? 16384);
-  const defaultedIntoImpossible = reserveTokens === undefined && reserve >= contextWindow - proportional;
-  const budgetReserve = defaultedIntoImpossible || reserve >= contextWindow ? proportional : reserve;
-  return Math.max(0, Math.min(contextWindow - 1, contextWindow - budgetReserve));
-}
-
+/** The Host draws the boat line from the window and OMP's own compaction threshold on it. */
 export async function boatLineTokens(
   binding: HostBinding,
   contextWindow: number,
-  settings: CompactionThresholdSettings,
+  compactionThreshold: number,
 ): Promise<number> {
   const result = await lifecyclePlan<{ tokens: number }>(binding, {
     action: "boatLine",
     contextWindow,
-    compactionThreshold: compactionThresholdTokens(contextWindow, settings),
+    compactionThreshold,
   });
   return result.tokens;
 }

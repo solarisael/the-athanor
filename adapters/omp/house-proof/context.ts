@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { HostUnavailable, hostCommand, sendHostCommand, type HostBinding } from "./host.ts";
 import { AUTOMATIC_CONTEXT_IO_TIMEOUT_MS } from "./constants.ts";
-import { compactionSettings, compactionThresholdTokens, type HarnessSettings } from "./boat-door.ts";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 
 export const CONTEXT_BLOCK_TYPES = {
   "room-context": "athanor-room-context",
@@ -63,10 +63,46 @@ export type ContextPrepareRequest = {
   priorPresence: { frameId: string; frameRendered: string } | null;
 };
 
-/** The active model's context window and the token count where OMP starts compaction on it. */
+type ThresholdFailure = "missing" | "threw";
+const warnedThresholdFailures = new Set<ThresholdFailure>();
+
+function warnThresholdFailureOnce(failure: ThresholdFailure, detail: string): void {
+  if (warnedThresholdFailures.has(failure)) return;
+
+  warnedThresholdFailures.add(failure);
+  console.warn(`[athanor] ${detail}; compaction threshold omitted`);
+}
+
+/**
+ * Where OMP fires auto-compaction on the active model, in OMP's own words.
+ * Undefined when OMP reports no threshold: compaction is off or the window is
+ * unknown. That is a state and warns nothing. Undefined also when OMP has no
+ * getContextBreakdown or the call throws: each failure warns once per process.
+ * Neither costs the turn its context.
+ */
+export async function ompCompactionThreshold(
+  ctx: Partial<Pick<ExtensionContext, "getContextBreakdown">>,
+): Promise<number | undefined> {
+  if (typeof ctx.getContextBreakdown !== "function") {
+    warnThresholdFailureOnce("missing", "OMP exposes no getContextBreakdown");
+    return undefined;
+  }
+
+  let threshold: number | undefined;
+  try {
+    threshold = (await ctx.getContextBreakdown())?.thresholdTokens;
+  } catch (error) {
+    warnThresholdFailureOnce("threw", `getContextBreakdown threw: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+
+  return typeof threshold === "number" && Number.isFinite(threshold) && threshold > 0 ? threshold : undefined;
+}
+
+/** The active model's context window, and OMP's compaction point on it when OMP gave one. */
 export function modelContextWindow(
   model: { contextWindow?: unknown } | undefined,
-  settings: HarnessSettings,
+  compactionThresholdTokens: number | undefined,
 ): Pick<ContextPrepareRequest, "contextWindowTokens" | "compactionThresholdTokens"> {
   const window = Number(model?.contextWindow);
 
@@ -74,13 +110,8 @@ export function modelContextWindow(
 
   const contextWindowTokens = Math.round(window);
 
-  const compaction = compactionSettings(settings);
-  if (!compaction?.enabled) return { contextWindowTokens };
-
-  const threshold = compactionThresholdTokens(contextWindowTokens, compaction);
-
-  if (threshold < 1) return { contextWindowTokens };
-  return { contextWindowTokens, compactionThresholdTokens: threshold };
+  if (compactionThresholdTokens === undefined) return { contextWindowTokens };
+  return { contextWindowTokens, compactionThresholdTokens };
 }
 
 export function contextBlockKind(customType: unknown): ContextBlockKind | undefined {

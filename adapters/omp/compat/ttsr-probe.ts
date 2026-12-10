@@ -1,10 +1,9 @@
-// OMP extension loaded only by compat/omp-compat.ts. It reads OMP's compaction
-// settings through the production reader, drives the DEV lesson bridge against
+// OMP extension loaded only by compat/omp-compat.ts. It asks OMP for its
+// compaction threshold through the production reader, drives the DEV lesson bridge against
 // the live AgentSession OMP hands every extension through `pi.pi`, then writes
 // one receipt. It never calls a provider or the Host.
 import { renameSync, writeFileSync } from "node:fs";
-import { compactionSettings } from "../house-proof/boat-door.ts";
-import type { NativeLessonPlan } from "../house-proof/context.ts";
+import { ompCompactionThreshold, type NativeLessonPlan } from "../house-proof/context.ts";
 import { capturedAgentSession, contextLessonManagerAvailable, installLessonTtsrBridge, syncLessonTtsr } from "../house-proof/lesson-ttsr.ts";
 
 const MARKER = "OMP_AUDIT_MARKER";
@@ -87,21 +86,21 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
   const version = typeof pi?.pi?.VERSION === "string" ? pi.pi.VERSION : null;
   const finish = () => ({ version, checks: CHECKS.map((name) => results.get(name)!) });
 
-  // Read the settings object exactly as index.ts does; the runner's config.yml sets the threshold.
-  await run("compaction_settings", () => {
+  // Ask OMP exactly as index.ts does; the runner's config.yml sets the threshold.
+  // The context hook pays this call on every model request, so the detail carries its time.
+  await run("compaction_settings", async () => {
     const expected = Number(process.env.ATHANOR_OMP_COMPAT_THRESHOLD_TOKENS);
     if (!Number.isFinite(expected)) throw new Error("ATHANOR_OMP_COMPAT_THRESHOLD_TOKENS is not set by the runner");
-    const settings = pi?.pi?.settings;
-    if (typeof settings?.rawValue !== "function") {
-      throw new Error(`pi.pi.settings.rawValue is ${typeof settings?.rawValue} on settings of type ${typeof settings}`);
+    if (typeof ctx?.getContextBreakdown !== "function") {
+      throw new Error(`ctx.getContextBreakdown is ${typeof ctx?.getContextBreakdown}`);
     }
 
-    const read = compactionSettings(settings);
-    const raw = settings.rawValue({ segments: ["compaction", "thresholdTokens"], definition: {} });
-    if (read?.thresholdTokens !== expected || read.enabled !== true) {
-      throw new Error(`compactionSettings returned ${JSON.stringify(read)}; rawValue(compaction.thresholdTokens) returned ${JSON.stringify(raw)}; expected thresholdTokens ${expected}, enabled true`);
-    }
-    return `compactionSettings(pi.pi.settings) returned ${JSON.stringify(read)}`;
+    const started = performance.now();
+    const threshold = await ompCompactionThreshold(ctx);
+    const ms = performance.now() - started;
+
+    if (threshold !== expected) throw new Error(`OMP reported thresholdTokens ${threshold}; expected ${expected} (${ms.toFixed(2)} ms)`);
+    return `getContextBreakdown().thresholdTokens = ${threshold} in ${ms.toFixed(2)} ms`;
   });
 
   const AgentSession = pi?.pi?.AgentSession;

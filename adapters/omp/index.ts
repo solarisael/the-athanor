@@ -67,12 +67,13 @@ import {
   syncLessonTtsr,
   contextLessonManagerAvailable,
 } from "./house-proof/lesson-ttsr.ts";
-import { boatLineTokens, compactionSettings, installBoatDoor } from "./house-proof/boat-door.ts";
+import { boatLineTokens, installBoatDoor } from "./house-proof/boat-door.ts";
 import { MODE_COMMANDS, MODE_DOOR_TYPE, modeDoor } from "./house-proof/mode-door.ts";
 import {
   CONTEXT_BLOCK_TYPES,
   contextBlockKind,
   modelContextWindow,
+  ompCompactionThreshold,
   planContextLessons,
   prepareContext,
   readLegacyContextProposal,
@@ -418,8 +419,7 @@ export default function solarisaelHouseProof(pi, release) {
     },
     tokensOverBoatLine: async (ctx) => {
       const usage = ctx.getContextUsage?.();
-      const compaction = compactionSettings(pi.pi?.settings);
-      if (!usage?.tokens || !usage.contextWindow || !compaction?.enabled) return undefined;
+      if (!usage?.tokens || !usage.contextWindow) return undefined;
       let resolved: ReturnType<typeof roomBinding> = null;
       try {
         resolved = roomBinding(ctx);
@@ -427,7 +427,12 @@ export default function solarisaelHouseProof(pi, release) {
         return undefined;
       }
       if (!resolved) return undefined;
-      return usage.tokens - await boatLineTokens(resolved.binding, usage.contextWindow, compaction);
+
+      const threshold = await ompCompactionThreshold(ctx);
+
+      if (threshold === undefined) return undefined;
+
+      return usage.tokens - await boatLineTokens(resolved.binding, usage.contextWindow, threshold);
     },
     room: (ctx) => {
       const { spirit, effectiveRoomDir, houseDir } = requireRoomContext(ctx);
@@ -939,7 +944,7 @@ export default function solarisaelHouseProof(pi, release) {
         }),
         existingBlockKinds,
         contextCharacters: messages.reduce((sum, message) => sum + messageText(message).length, 0),
-        ...modelContextWindow(ctx.model, pi.pi?.settings),
+        ...modelContextWindow(ctx.model, await ompCompactionThreshold(ctx)),
         userTurnOrdinal: messages.filter((message) => message?.role === "user").length,
         freshConversation: conversation?.fresh === true,
         activeProject,

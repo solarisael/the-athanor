@@ -1,7 +1,9 @@
-// OMP extension loaded only by compat/omp-compat.ts. It drives the DEV lesson
-// bridge against the live AgentSession OMP hands every extension through
-// `pi.pi`, then writes one receipt. It never calls a provider or the Host.
+// OMP extension loaded only by compat/omp-compat.ts. It reads OMP's compaction
+// settings through the production reader, drives the DEV lesson bridge against
+// the live AgentSession OMP hands every extension through `pi.pi`, then writes
+// one receipt. It never calls a provider or the Host.
 import { renameSync, writeFileSync } from "node:fs";
+import { compactionSettings } from "../house-proof/boat-door.ts";
 import type { NativeLessonPlan } from "../house-proof/context.ts";
 import { capturedAgentSession, contextLessonManagerAvailable, installLessonTtsrBridge, syncLessonTtsr } from "../house-proof/lesson-ttsr.ts";
 
@@ -13,6 +15,7 @@ const FRESH = "omp-compat-fresh";
 
 // Every check is named up front; one not reached stays failed, never absent.
 const CHECKS = [
+  "compaction_settings",
   "api_surface", "bridge_install", "baseline_capture", "rule_setup",
   "raw_control_delta", "raw_control_snapshot", "raw_control_ast",
   "delta_filter", "snapshot_filter", "ast_filter",
@@ -83,6 +86,23 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
   };
   const version = typeof pi?.pi?.VERSION === "string" ? pi.pi.VERSION : null;
   const finish = () => ({ version, checks: CHECKS.map((name) => results.get(name)!) });
+
+  // Read the settings object exactly as index.ts does; the runner's config.yml sets the threshold.
+  await run("compaction_settings", () => {
+    const expected = Number(process.env.ATHANOR_OMP_COMPAT_THRESHOLD_TOKENS);
+    if (!Number.isFinite(expected)) throw new Error("ATHANOR_OMP_COMPAT_THRESHOLD_TOKENS is not set by the runner");
+    const settings = pi?.pi?.settings;
+    if (typeof settings?.rawValue !== "function") {
+      throw new Error(`pi.pi.settings.rawValue is ${typeof settings?.rawValue} on settings of type ${typeof settings}`);
+    }
+
+    const read = compactionSettings(settings);
+    const raw = settings.rawValue({ segments: ["compaction", "thresholdTokens"], definition: {} });
+    if (read?.thresholdTokens !== expected || read.enabled !== true) {
+      throw new Error(`compactionSettings returned ${JSON.stringify(read)}; rawValue(compaction.thresholdTokens) returned ${JSON.stringify(raw)}; expected thresholdTokens ${expected}, enabled true`);
+    }
+    return `compactionSettings(pi.pi.settings) returned ${JSON.stringify(read)}`;
+  });
 
   const AgentSession = pi?.pi?.AgentSession;
   if (!await run("api_surface", () => {

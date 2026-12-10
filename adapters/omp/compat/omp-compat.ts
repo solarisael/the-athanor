@@ -1,7 +1,7 @@
-// Real-CLI compatibility smoke for the lesson TTSR bridge. Launches one
-// installed OMP in RPC mode inside a disposable home with only
-// compat/ttsr-probe.ts loaded, reads that probe's receipt, and prints one JSON
-// result. Any failed, missing, or unreached check exits nonzero.
+// Real-CLI compatibility smoke for the lesson TTSR bridge and the compaction
+// settings read. Launches one installed OMP in RPC mode inside a disposable
+// home with only compat/ttsr-probe.ts loaded, reads that probe's receipt, and
+// prints one JSON result. Any failed, missing, or unreached check exits nonzero.
 //
 //   bun compat/omp-compat.ts [--omp <executable>] [--timeout-ms <ms>]
 //
@@ -21,11 +21,15 @@ const SHUTDOWN_GRACE_MS = 3_000;
 // The only inherited variables: what Windows and Bun need to start a process.
 // Credentials, OTEL_*, ATHANOR_*, profiles, and proxies stay behind.
 const INHERITED = ["PATH", "PATHEXT", "SystemRoot", "SYSTEMROOT", "windir", "ComSpec", "SystemDrive", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "LANG"];
-// Interactive-only today; pinned off so a future RPC startup path stays quiet too.
+// Not an OMP default, so the probe proves that a configured value is read.
+const COMPACTION_THRESHOLD_TOKENS = 123_457;
+// The startup, marketplace, and telemetry keys are interactive-only today;
+// pinned off so a future RPC startup path stays quiet too.
 const CONFIG = [
   "startup:", "  checkUpdate: false", "  setupWizard: false", "  showSplash: false",
   "marketplace:", "  autoUpdate: \"off\"",
-  "telemetry:", "  otlpExport: false", "",
+  "telemetry:", "  otlpExport: false",
+  "compaction:", `  thresholdTokens: ${COMPACTION_THRESHOLD_TOKENS}`, "",
 ].join("\n");
 
 function usage(message: string): never {
@@ -82,6 +86,7 @@ function isolatedEnv(root: string, receipt: string, nonce: string): Record<strin
     PI_CODING_AGENT_DIR: agent,
     PI_NO_TITLE: "1", PI_NO_PTY: "1", PI_NOTIFICATIONS: "off", NO_COLOR: "1",
     ATHANOR_OMP_COMPAT_RECEIPT: receipt, ATHANOR_OMP_COMPAT_NONCE: nonce,
+    ATHANOR_OMP_COMPAT_THRESHOLD_TOKENS: String(COMPACTION_THRESHOLD_TOKENS),
   });
   // OMP_PROFILE / PI_PROFILE are never copied, so the default profile resolves
   // to PI_CODING_AGENT_DIR above.

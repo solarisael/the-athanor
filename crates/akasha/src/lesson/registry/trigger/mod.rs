@@ -2,6 +2,7 @@ mod engine;
 
 pub(crate) use engine::validate_patterns;
 
+use super::project::{PROJECT_SLUG_SQL, project_slug};
 use crate::config::{AppError, ROOM_KEY_RE};
 use chrono::{DateTime, Utc};
 use engine::{CompiledTriggerSet, Surface, TriggerRow, cached_set, match_surfaces, store_set};
@@ -58,20 +59,6 @@ impl LessonTriggerMatchParams {
         Ok(())
     }
 
-    /// The project slug in fence-normal form: trimmed, lowercased, spaces
-    /// folded to dashes. Empty input means no project at all.
-    fn normalized_project(&self) -> Option<String> {
-        let raw = self.project.as_deref()?.trim();
-        if raw.is_empty() {
-            return None;
-        }
-        Some(
-            raw.to_lowercase()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join("-"),
-        )
-    }
     fn scopes(&self) -> Vec<String> {
         if self.room == "house" {
             vec!["house".into()]
@@ -129,7 +116,7 @@ fn trigger_eligibility(
     // Athanor" / "the-athanor"); the caller side arrives pre-normalized.
     match project {
         Some(slug) => {
-            qb.push(" AND (project IS NULL OR lower(replace(project, ' ', '-')) = ")
+            qb.push(format!(" AND (project IS NULL OR {PROJECT_SLUG_SQL} = "))
                 .push_bind(slug.to_owned())
                 .push(")");
         }
@@ -175,7 +162,7 @@ pub async fn lesson_trigger_match(
         });
     }
 
-    let project = params.normalized_project();
+    let project = params.project.as_deref().and_then(project_slug);
     let mut qb = QueryBuilder::<Postgres>::new(TRIGGER_SELECT);
     trigger_eligibility(&mut qb, &params.scopes(), project.as_deref());
     qb.push(" ORDER BY id");

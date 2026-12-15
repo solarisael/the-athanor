@@ -222,6 +222,32 @@ The original source remains available for exact evidence unless the operator per
 
 Use the `lessons` organ when durable guidance matters to the current decision. Apply the smallest useful filter for the task.
 
+### Automatic delivery in OMP
+
+The Host reads the lesson registry for each turn. Manual queries still find lessons outside the current mode.
+
+- Set `alwaysOn` to true to pin a lesson. Each matching top-level turn gets the instruction, even when Jev selects nothing.
+- Add the `contextual` tag to let Jev choose the lesson. A pin takes precedence. If the judge is unavailable or inactive, the eligible candidates stay in order.
+- Use an approved trigger for a reminder or refusal when an action matches. A trigger alone adds no standing instruction. It can also guard a pinned or contextual lesson.
+
+Use one or more of these exact tags to restrict automatic delivery:
+
+| Tag | Resolved mode |
+|---|---|
+| `recall-mode:work` | Magus |
+| `recall-mode:conversation` | Bard |
+| `recall-mode:mixed` | Paladin |
+| `recall-mode:quiet` | Rogue |
+
+Warrior uses the mode it resolves for the turn. An unknown `recall-mode:` value excludes the lesson and produces a warning.
+Without mode tags, pins and contextual lessons apply in Work. Unrestricted triggers stay armed across modes.
+Workers receive native guards for the current mode. Their role lessons remain separate.
+
+Presence reserves two of its 64 directives for identity and the response guard. Put the instruction in the first 1,000 characters of each lesson.
+More than 62 pins in one mode cause an explicit preparation error. Contextual lessons use the remaining slots. The Host warns when they do not fit.
+
+### Native guards
+
 Trigger fields are reviewed TTSR authoring data. A lesson enters native OMP enforcement only when its tags include `ttsr-approved`.
 
 The Athanor adapter loads approved rules into the active native `TtsrManager`. OMP owns matching, interruption, reminder injection, and retry.
@@ -280,7 +306,7 @@ The request envelope is `{ kind, id, expectedTitle, patch }`. The guard requires
 - the exact current title in `expectedTitle`;
 - at least one explicit replacement field inside `patch`.
 
-Omitted patch fields remain unchanged. The row ID remains stable. `alwaysOn` changes stored eligibility metadata; it does not inject the lesson into OMP.
+Omitted patch fields remain unchanged. The row ID remains stable. The Host applies changes on the next new turn.
 
 Coding and project lessons accept `project`. Use `clearProject: true` to write SQL `NULL`. The fields are mutually exclusive.
 

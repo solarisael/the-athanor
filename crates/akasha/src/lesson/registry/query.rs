@@ -1,5 +1,6 @@
 use super::family::LessonFamily;
 use super::keys::{KEY_FAMILY_SQL, KeyScope};
+use super::project::{PROJECT_SLUG_SQL, project_slug};
 use crate::config::{AppError, ROOM_KEY_RE};
 use crate::lesson::defaults::default_twelve;
 use crate::settings::RoomSettings;
@@ -422,4 +423,42 @@ pub async fn lesson_query(
         lessons,
         taxonomy,
     })
+}
+
+/// Every lesson the House hands a session unasked, as one snapshot in key
+/// order: always-on lessons, `contextual` lessons, and approved native guards
+/// that carry a pattern. Coding answers to the house and this room, project
+/// lessons to the active project's slug; writing, design and audio keep the
+/// reach `lesson_query` gives them. Project-bound coding stays in: its trigger
+/// globs fence it at match time. Uncapped on purpose; a LIMIT drops silently.
+pub async fn lesson_delivery_rows(
+    pool: &PgPool,
+    room: &str,
+    active_project: Option<&str>,
+) -> Result<Vec<LessonRecord>, AppError> {
+    if !ROOM_KEY_RE.is_match(room) {
+        return Err(AppError::Invalid("room must be a lowercase slug".into()));
+    }
+
+    let sql = format!(
+        "{LESSON_SELECT}
+         WHERE (always_on
+             OR 'contextual' = ANY(tags)
+             OR ('ttsr-approved' = ANY(tags) AND (condition <> '{{}}' OR ast_condition <> '{{}}')))
+           AND (lesson_key IN ('writing', 'design', 'audio')
+             OR (lesson_key = 'coding' AND scope IN ('house', $1))
+             OR (lesson_key = 'project' AND {PROJECT_SLUG_SQL} = $2))
+         ORDER BY lesson_key, id"
+    );
+
+    let lessons = sqlx::query(&sql)
+        .bind(room)
+        .bind(active_project.and_then(project_slug))
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(lesson_record)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(lessons)
 }

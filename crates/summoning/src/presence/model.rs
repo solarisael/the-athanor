@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PRESENCE_VERSION: u32 = 1;
 pub const PRESENCE_MAX_MATERIALS: usize = 48;
-pub const PRESENCE_MAX_DIRECTIVES: usize = 32;
+pub const PRESENCE_MAX_DIRECTIVES: usize = PRESENCE_MAX_LIST;
 pub const PRESENCE_MAX_BODY_CHARS: usize = 4096;
 pub const PRESENCE_MAX_PACKET_CHARS: usize = 24_000;
 pub const PRESENCE_MAX_LIST: usize = 64;

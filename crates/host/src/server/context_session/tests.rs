@@ -405,29 +405,22 @@ async fn expired_assembly_and_cancelled_wait_do_not_publish_a_turn() {
 }
 
 #[tokio::test]
-async fn disabled_lesson_grant_preserves_baseline_without_provider_io() {
+async fn disabled_lesson_grant_preserves_contextual_candidates_without_provider_io() {
     let fixture = Fixture::new();
     let request: ContextPrepareRequest =
         serde_json::from_value(fixture.request("first").await).unwrap();
-    let plan = lessons::LessonPlan {
-        token: "token".into(),
-        turn_id: "first".into(),
-        rules: vec![],
-        lessons: vec![],
-        baseline: vec![lessons::Lesson {
-            id: 1,
-            body: "a standing rule".into(),
-        }],
-        warnings: vec![],
-        deadline: now_ms() + CONTEXT_BUDGET_MS,
-        requires_credential: false,
+    let candidate = lessons::Lesson {
+        id: 1,
+        family: "writing".into(),
+        body: "a contextual rule".into(),
     };
     let mut cache = lessons::SieveCache::default();
     let (kept_ids, receipt) = lessons::sieve_once(
         &mut cache,
         &fixture.state,
         &request,
-        &plan,
+        &[&candidate],
+        now_ms() + CONTEXT_BUDGET_MS,
         CancellationToken::new(),
     )
     .await;
@@ -501,50 +494,124 @@ fn plan_receipt_keeps_choice_numbers_and_drops_text() {
 }
 
 #[test]
-fn baseline_lessons_keep_order_and_share_one_presence_directive() {
-    let baseline: Vec<lessons::Lesson> = (1..=10)
-        .map(|id| lessons::Lesson {
-            id,
-            body: format!("Rule {id}"),
-        })
-        .collect();
-    let triggers = vec![
-        lessons::Lesson {
-            id: 1,
-            body: "duplicate".into(),
-        },
-        lessons::Lesson {
-            id: 11,
-            body: "trigger".into(),
-        },
-    ];
-    let materials = materials::lessons(&baseline, &triggers, "work", None);
-    assert_eq!(materials.len(), 11);
-    assert_eq!(materials[0]["body"], "Rule 1");
-    let directives = materials::directives("Test", "Operator", &materials);
-    assert!(
-        directives
-            .iter()
-            .any(|directive| directive["instruction"] == "Rule 10")
-    );
+fn a_sieve_rejection_cannot_remove_pins_or_mix_families_with_the_same_id() {
+    let pinned = lessons::Lesson {
+        id: 7,
+        family: "writing".into(),
+        body: "Find the right word".into(),
+    };
+    let other = lessons::Lesson {
+        id: 7,
+        family: "coding".into(),
+        body: "Inspect the raw input".into(),
+    };
+    let selection = || lessons::Selection {
+        pinned: vec![&pinned],
+        contextual: vec![&other],
+    };
+    let mut warnings = AssemblyWarnings::default();
+    let none = std::collections::HashSet::new();
+    let rules = materials::lessons(selection(), Some(&none), &mut warnings).unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["body"], "Find the right word");
+    let both = materials::lessons(selection(), None, &mut warnings).unwrap();
+    assert_eq!(both[0]["id"], "lesson:writing:7");
+    assert_eq!(both[1]["id"], "lesson:coding:7");
+}
+
+#[tokio::test]
+#[ignore = "requires ATHANOR_SUBSTRATE_TEST_DATABASE_URL with canonical migrations"]
+async fn mode_pins_survive_into_presence_and_native_guards_follow_the_resolved_turn() {
+    use protocol::RecallResolvedMode::{Conversation, Mixed, Quiet, Work};
+    let url = std::env::var("ATHANOR_SUBSTRATE_TEST_DATABASE_URL").unwrap();
+    let lower = url.to_ascii_lowercase();
+    assert!(!lower.contains("solarisael_memory") && !lower.contains("solarisael-house"));
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TEMP TABLE lessons (LIKE public.lessons INCLUDING DEFAULTS INCLUDING GENERATED)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pg_temp.lessons (id, lesson_key, title, lesson, always_on, tags)
+        SELECT n, 'writing', 'pin ' || n, 'Standing instruction ' || n || '.', true,
+        ARRAY['recall-mode:conversation','recall-mode:mixed'] FROM generate_series(1,35) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO pg_temp.lessons (id,lesson_key,title,lesson,always_on,tags,condition,interrupt_mode) VALUES
+        (36,'coding','Work only','Code rule',true,'{}','{}',null),
+        (37,'writing','Rerank','Optional advice',false,'{contextual,recall-mode:work,recall-mode:mixed}','{}',null),
+        (38,'writing','Both','Pinned and guarded',true,'{ttsr-approved,recall-mode:conversation,contextual}','{specific}','remind'),
+        (39,'coding','Trigger','Guard only',false,'{ttsr-approved,recall-mode:work}','{refuse}','block'),
+        (40,'design','Invalid','Mistyped mode',true,'{recall-mode:auto}','{}',null)")
+        .execute(&pool).await.unwrap();
+    let fixture = Fixture::with_substrate(Some(pool.clone()), None);
+    let request = fixture.request("mode-pins").await;
+    let plan = session(&fixture.state, &fixture.meta.sender_session)
+        .await
+        .plans[text(&request["planToken"])]
+    .clone();
+    let first = plan.response();
+    assert_eq!(first["rules"].as_array().unwrap().len(), 1);
     assert_eq!(
-        directives
-            .iter()
-            .filter(|directive| directive["sourceIds"] == json!(["lesson:1"]))
-            .count(),
-        1
+        first["rules"][0]["rule"]["path"],
+        "athanor://lessons/writing/38"
     );
-    for mode in ["conversation", "quiet", "mixed"] {
-        assert_eq!(
-            materials::lessons(&baseline, &triggers, mode, None).len(),
-            2
+    assert!(
+        first["warnings"]
+            .to_string()
+            .contains("unknown Recall mode")
+    );
+    assert!(plan.corrected_rules(Conversation).is_none());
+    assert_eq!(plan.corrected_rules(Quiet), Some(json!([])));
+    assert_eq!(
+        plan.corrected_rules(Work).unwrap()[0]["rule"]["path"],
+        "athanor://lessons/coding/39"
+    );
+    let work = plan.for_mode(Work);
+    assert_eq!(work.pinned.iter().map(|l| l.id).collect::<Vec<_>>(), [36]);
+    assert_eq!(
+        work.contextual.iter().map(|l| l.id).collect::<Vec<_>>(),
+        [37]
+    );
+    assert!(plan.for_mode(Conversation).contextual.is_empty());
+    assert!(plan.for_mode(Quiet).pinned.is_empty());
+    assert_eq!(plan.for_mode(Mixed).pinned.len(), 35);
+    assert_eq!(plan.for_mode(Mixed).contextual[0].id, 37);
+    let prepared = prepare_inner(&fixture.state, &fixture.meta, request)
+        .await
+        .unwrap();
+    let rendered = prepared["turns"].to_string();
+    for n in 1..=35 {
+        assert!(
+            rendered.contains(&format!("Standing instruction {n}.")),
+            "missing pin {n}"
         );
     }
-    let no_winners = std::collections::HashSet::new();
-    assert_eq!(
-        materials::lessons(&baseline, &triggers, "work", Some(&no_winners)).len(),
-        2
-    );
+    assert_eq!(rendered.matches("Pinned and guarded").count(), 1);
+    for excluded in [
+        "Code rule",
+        "Guard only",
+        "Optional advice",
+        "Mistyped mode",
+    ] {
+        assert!(!rendered.contains(excluded));
+    }
+    let worker = lesson_plan(&fixture.state,fixture.meta.clone(),json!({
+        "turnId":"worker","activeProject":null,"managerAvailable":true,"deadline":now_ms()+CONTEXT_BUDGET_MS,
+        "nativeUser":false,"capabilities":{"automaticRecall":false,"topLevel":false}
+    })).await;
+    let envelope: Value = serde_json::from_str(&worker.direct[0]).unwrap();
+    assert_eq!(envelope["result"]["rules"], first["rules"]);
+    assert!(!envelope.to_string().contains("Standing instruction"));
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -552,25 +619,18 @@ async fn a_sieve_retry_keeps_the_first_decision_after_policy_changes() {
     let fixture = Fixture::new();
     let request: ContextPrepareRequest =
         serde_json::from_value(fixture.request("first").await).unwrap();
-    let plan = lessons::LessonPlan {
-        token: "token".into(),
-        turn_id: "first".into(),
-        rules: vec![],
-        lessons: vec![],
-        baseline: vec![lessons::Lesson {
-            id: 1,
-            body: "Rule".into(),
-        }],
-        warnings: vec![],
-        deadline: now_ms() + CONTEXT_BUDGET_MS,
-        requires_credential: false,
+    let candidate = lessons::Lesson {
+        id: 1,
+        family: "writing".into(),
+        body: "a contextual rule".into(),
     };
     let mut cache = lessons::SieveCache::default();
     let first = lessons::sieve_once(
         &mut cache,
         &fixture.state,
         &request,
-        &plan,
+        &[&candidate],
+        now_ms() + CONTEXT_BUDGET_MS,
         CancellationToken::new(),
     )
     .await;
@@ -580,7 +640,8 @@ async fn a_sieve_retry_keeps_the_first_decision_after_policy_changes() {
         &mut cache,
         &fixture.state,
         &request,
-        &plan,
+        &[&candidate],
+        now_ms() + CONTEXT_BUDGET_MS,
         CancellationToken::new(),
     )
     .await;

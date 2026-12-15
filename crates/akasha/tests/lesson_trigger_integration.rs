@@ -927,7 +927,7 @@ async fn a_rust_keyed_lesson_fires_on_rust_and_stays_silent_on_python() -> TestR
 
 // Kills: the project fence admitting foreign-project lessons, refusing the
 // caller's own project, or dropping the universal NULL rows beside it.
-// red-proof: replace the `OR lower(replace(project, ' ', '-')) =` arm in
+// red-proof: replace the `OR {PROJECT_SLUG_SQL} =` arm in
 // trigger_eligibility with `OR TRUE` (foreign fires) or delete the arm
 // (own-project lesson dies).
 #[tokio::test]

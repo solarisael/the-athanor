@@ -45,11 +45,14 @@ test("a cross-checkout write needs the complete packet in a model request; a too
   expect(await f.write(target)).toMatchObject({ block: true });
 });
 
-test("a multi-file edit cannot borrow delivery from a sibling checkout", async () => {
+test.each(["hashline", "open"])("a multi-file %s edit cannot borrow delivery from a sibling checkout", async (format) => {
   const f = fixture();
   const other = path.join(f.cwd, "second");
   mkdirSync(path.join(other, "lessons"), { recursive: true });
-  const patch = { toolName: "edit", toolCallId: "e", input: { input: `[${f.root}/a#1234]\nREM\n[${other}/b#ABCD]\nREM` } };
+  const input = format === "hashline"
+    ? `[${f.root}/a#1234]\nREM\n[${other}/b#ABCD]\nREM`
+    : `@@:open ${f.root}/first file.ts\n@@:find\nold\n@@:rep\nnew\n@@:open ${other}/b.ts\n@@:find\nold\n@@:rep\nnew`;
+  const patch = { toolName: "edit", toolCallId: "e", input: { input } };
   expect(await f.emit("tool_call", patch)).toMatchObject({ block: true });
   const { messages } = await f.emit("context", { messages: [] });
   await f.emit("before_provider_request", { payload: { messages: [{ role: "user", content: messages[0].content }] } });

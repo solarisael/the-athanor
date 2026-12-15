@@ -167,7 +167,7 @@ export function contextLessonManagerAvailable(ctx: any): boolean {
   return state().sessions.has(sessionId);
 }
 
-export function syncLessonTtsr(args: { ctx: any; plan: NativeLessonPlan }) {
+export function syncLessonTtsr(args: { ctx: any; plan: Pick<NativeLessonPlan, "rules" | "warnings"> }) {
   args.ctx.getContextUsage?.();
   const sessionId = String(args.ctx.sessionManager?.getSessionId?.() ?? "").trim();
   const bridge = state();
@@ -198,6 +198,7 @@ export function syncLessonTtsr(args: { ctx: any; plan: NativeLessonPlan }) {
       warnings.push(`native OMP rejected ${name}`);
     }
   }
+  // Unregistering a name would discard OMP's repeat history when its mode returns.
   record.active = active;
   const guardWarning = armBlockGuard(record, args.plan.rules.filter((entry) => entry.block).map((entry) => entry.rule));
   if (guardWarning) warnings.push(guardWarning);
@@ -365,6 +366,14 @@ export async function blockLessonRefusal(
   } finally {
     guard.manager.resetBuffer?.();
   }
+
+  // AST matching can finish after the mode correction has changed the guard.
+  if (record.guard !== guard) {
+    for (const name of hits.keys()) {
+      if (!record.guard?.rules.has(name)) hits.delete(name);
+    }
+  }
+
   if (hits.size === 0) return undefined;
 
   if (binding) {

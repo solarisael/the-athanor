@@ -177,27 +177,47 @@ pub(super) fn counsel(content: &str) -> Vec<Value> {
 }
 
 pub(super) fn lessons(
-    baseline: &[lessons::Lesson],
-    triggers: &[lessons::Lesson],
-    mode: &str,
+    selected: lessons::Selection<'_>,
     kept_ids: Option<&std::collections::HashSet<u64>>,
-) -> Vec<Value> {
-    let mut seen = std::collections::HashSet::new();
-    baseline
-        .iter()
-        .filter(|lesson| mode == "work" && kept_ids.is_none_or(|ids| ids.contains(&lesson.id)))
-        .chain(triggers)
-        .filter(|lesson| seen.insert(lesson.id) && lesson.id > 0 && !lesson.body.trim().is_empty())
-        .map(|lesson| {
-            material(
-                format!("lesson:{}", lesson.id),
-                json!({"kind":"lesson","lesson_id":lesson.id,"version":"current"}),
-                "rule",
-                clip(lesson.body.trim(), 4096),
-                700,
-            )
-        })
-        .collect()
+    warnings: &mut AssemblyWarnings,
+) -> Result<Vec<Value>, String> {
+    // Reserve the active-spirit and response guard directives.
+    let capacity = summoning::presence::PRESENCE_MAX_DIRECTIVES - 2;
+
+    if selected.pinned.len() > capacity {
+        return Err(format!(
+            "{} pinned lessons exceed the {capacity}-lesson Presence limit",
+            selected.pinned.len()
+        ));
+    }
+
+    let contextual = selected
+        .contextual
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| kept_ids.is_none_or(|ids| ids.contains(&(*index as u64))))
+        .map(|(_, lesson)| lesson);
+    let mut output = Vec::with_capacity(selected.pinned.len());
+
+    for lesson in selected.pinned.into_iter().chain(contextual) {
+        if output.len() == capacity {
+            warnings.push(
+                "lesson_capacity",
+                "Contextual lessons exceeded the remaining Presence slots".into(),
+            );
+            break;
+        }
+
+        output.push(material(
+            format!("lesson:{}:{}", lesson.family, lesson.id),
+            json!({"kind":"lesson","lesson_id":lesson.id,"version":"current"}),
+            "rule",
+            clip(lesson.body.trim(), 4096),
+            700,
+        ));
+    }
+
+    Ok(output)
 }
 
 pub(super) fn recalled(presentation: &Value) -> Vec<Value> {
@@ -421,7 +441,7 @@ pub(super) fn directives(spirit: &str, operator: &str, lessons: &[Value]) -> Vec
         json!({"id":"presence:active-spirit","kind":"enact","severity":"advisory","instruction":format!("Remain {spirit}; meet {operator} directly and preserve cited uncertainty."),"sourceIds":["identity:active-spirit"],"triggerScope":["text"]}),
         json!({"id":"presence:nonempty-response","kind":"guard","severity":"hard","instruction":"The response must contain text.","sourceIds":["identity:active-spirit"],"triggerScope":["text"]}),
     ];
-    for lesson in lessons.iter().take(30) {
+    for lesson in lessons {
         directives.push(json!({"id":format!("presence:{}",text(&lesson["id"])),"kind":"enact","severity":"advisory","instruction":clip(text(&lesson["body"]),1000),"sourceIds":[lesson["id"]],"triggerScope":["text"]}));
     }
     directives

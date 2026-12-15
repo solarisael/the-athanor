@@ -5,6 +5,7 @@ pub(super) struct Assembly {
     pub blocks: Vec<Block>,
     pub activities: Vec<String>,
     pub(super) warnings: AssemblyWarnings,
+    pub(super) lesson_rules: Option<Value>,
     boat: Option<Value>,
     counsel: Vec<Value>,
 }
@@ -44,7 +45,11 @@ pub(super) async fn assemble(
         crate::room_state::RoomStateRequest::Read,
     )
     .map_err(|failure| failure.message)?;
-    state.runtime.lock().await.overlay_room_policy(&mut room, started_at);
+    state
+        .runtime
+        .lock()
+        .await
+        .overlay_room_policy(&mut room, started_at);
     let mut lesson_mode = text(&room["recallPolicy"]["resolvedMode"]).to_owned();
     let mut evaluation = None;
     if request.capabilities.automatic_recall {
@@ -72,8 +77,10 @@ pub(super) async fn assemble(
             }
         }
     }
-    let sieve =
-        lesson_mode == "work" && !plan.baseline.is_empty() && request.capabilities.top_level;
+    let mode = serde_json::from_value(json!(lesson_mode))
+        .map_err(|error| format!("invalid resolved lesson mode: {error}"))?;
+    let selected = plan.for_mode(mode);
+    output.lesson_rules = plan.corrected_rules(mode);
     let refresh = evaluation.as_ref().filter(|evaluation| {
         evaluation.decision["shouldRecall"] == true
             && evaluation.decision["refreshReason"].is_string()
@@ -87,8 +94,16 @@ pub(super) async fn assemble(
     if refresh.is_some() && now_ms() + COMMIT_RESERVE_MS >= plan.deadline {
         return Err("automatic context commit reserve reached".into());
     }
-    let sieving =
-        sieve.then(|| lessons::sieve_once(&mut context.sieves, state, request, plan, cancellation));
+    let sieving = (request.capabilities.top_level && !selected.contextual.is_empty()).then(|| {
+        lessons::sieve_once(
+            &mut context.sieves,
+            state,
+            request,
+            &selected.contextual,
+            plan.deadline,
+            cancellation,
+        )
+    });
     let retrieve = async {
         match refresh {
             Some(decision) => {
@@ -214,12 +229,7 @@ pub(super) async fn assemble(
         }
     }
     if request.capabilities.top_level {
-        let selected = materials::lessons(
-            &plan.baseline,
-            &plan.lessons,
-            &lesson_mode,
-            kept_ids.as_ref(),
-        );
+        let selected = materials::lessons(selected, kept_ids.as_ref(), &mut output.warnings)?;
         let receipt = if receipt.is_null() {
             Value::Null
         } else {
@@ -690,7 +700,10 @@ async fn house_guide(state: &AppState, output: &mut Assembly) -> String {
         if pages.is_err() || !loaded.sources.is_empty() {
             output.warnings.push(
                 "house_spellbook",
-                format!("House spellbook refused: {}", loaded.status.errors.join(" ")),
+                format!(
+                    "House spellbook refused: {}",
+                    loaded.status.errors.join(" ")
+                ),
             );
         }
         return String::new();

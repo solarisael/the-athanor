@@ -21,6 +21,8 @@ the exact implementation record.
 ## [Unreleased]
 
 ### Added
+- Pin lessons by Recall mode across lesson families. Jev selects only contextual lessons. Approved guards follow mode changes and also run in workers. See [House Lessons](docs/LESSONS.md#automatic-delivery-in-omp).
+- The OMP project gate recognizes multi-file edits with `@@:open` headers.
 - The OMP adapter has a compat watch: `adapters/omp/compat/watch.ts` and a systemd user timer. On one Linux machine, the watch runs both OMP compatibility checks against `origin/main` when the `omp` executable or `origin/main` changes. Each run writes a dated receipt to `<dataRoot>/omp-watch/`. A red run opens one GitHub issue with the OMP version in its title, and each room session gets one notice until a green run. `OMP_WATCH_HOUSE` copies the newest receipt to a House on another machine. The watch does not update OMP.
 
 ### Changed

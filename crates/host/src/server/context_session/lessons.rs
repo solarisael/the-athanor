@@ -1,6 +1,8 @@
 use super::*;
 use futures_util::FutureExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+
+pub(super) use super::delivery::{Lesson, LessonPlan, Selection};
 
 type SieveDecision = (Option<std::collections::HashSet<u64>>, Value);
 type SieveFuture =
@@ -11,32 +13,35 @@ pub(super) fn sieve_once(
     cache: &mut SieveCache,
     state: &AppState,
     request: &ContextPrepareRequest,
-    plan: &LessonPlan,
+    candidates: &[&Lesson],
+    deadline: u64,
     cancellation: CancellationToken,
 ) -> SieveFuture {
-    let ids = plan
-        .baseline
-        .iter()
-        .map(|lesson| lesson.id.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let key = format!(
-        "{}\0{:x}\0{ids}",
-        request.turn_id,
-        Sha256::digest(request.prompt.as_bytes())
-    );
+    let mut digest = Sha256::new();
+    digest.update(request.prompt.as_bytes());
+    for lesson in candidates {
+        digest.update(lesson.id.to_be_bytes());
+        digest.update(lesson.family.as_bytes());
+        digest.update(Sha256::digest(lesson.body.as_bytes()));
+    }
+    let key = format!("{}\0{:x}", request.turn_id, digest.finalize());
     if let Some((_, decision)) = cache.iter().find(|(existing, _)| existing == &key) {
         return decision.clone();
     }
     let owned_state = state.clone();
     let query = request.prompt.clone();
     let credential = request.credential.clone();
-    let plan = plan.clone();
+    // A registry ID is unique only within its family. Jev returns positions in this packet.
+    let candidates = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, lesson)| json!({"id":index,"body":lesson.body}))
+        .collect();
     let task = state.tasks.spawn(async move {
         tokio::select! {
             _ = cancellation.cancelled() => (None, json!({"status":"refused","reason":"cancelled","fallbackUsed":true})),
             _ = owned_state.cancellation.cancelled() => (None, json!({"status":"refused","reason":"cancelled","fallbackUsed":true})),
-            decision = score_sieve(&owned_state, &query, &credential, &plan) => decision,
+            decision = score_sieve(&owned_state, &query, &credential, candidates, deadline) => decision,
         }
     });
     let decision = async move {
@@ -56,26 +61,6 @@ pub(super) fn sieve_once(
     decision
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Lesson {
-    pub id: u64,
-    pub body: String,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LessonPlan {
-    pub token: String,
-    pub turn_id: String,
-    pub rules: Vec<Value>,
-    pub lessons: Vec<Lesson>,
-    pub baseline: Vec<Lesson>,
-    pub warnings: Vec<String>,
-    pub deadline: u64,
-    pub requires_credential: bool,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct LessonPlanRequest {
@@ -89,96 +74,22 @@ pub(super) struct LessonPlanRequest {
 
 pub(super) async fn select(
     state: &AppState,
-    meta: &CommandMeta,
     request: LessonPlanRequest,
 ) -> Result<LessonPlan, String> {
-    let deadline = request.deadline.min(now_ms() + CONTEXT_BUDGET_MS);
+    let rows = match state.hallway_pool.as_ref() {
+        Some(pool) => akasha::lesson_delivery_rows(
+            pool,
+            &state.config.room,
+            request.active_project.as_deref(),
+        )
+        .await
+        .map_err(|error| format!("lesson selection failed: {error}"))?,
+        None => Vec::new(),
+    };
     let requires_credential = requires_credential(state, &request).await;
-    let mut queries = vec![json!({"type":"coding","alwaysOn":true,"limit":50})];
-    for family in ["coding", "writing", "design", "audio"] {
-        queries.push(json!({"type":family,"tag":"ttsr-approved","triggerOnly":true,"limit":50}));
-    }
-    if let Some(project) = request
-        .active_project
-        .as_deref()
-        .filter(|project| !project.is_empty())
-    {
-        queries.push(json!({"type":"project","project":project,"tag":"ttsr-approved","triggerOnly":true,"limit":50}));
-    }
-    let results = futures_util::future::join_all(
-        queries
-            .iter()
-            .map(|query| organ(state, meta, OrganOperation::LessonQuery, query.clone())),
-    )
-    .await;
-    let mut warnings = Vec::new();
-    let mut all_rows = Vec::new();
-    let mut baseline = Vec::new();
-    let mut baseline_rows = Vec::new();
-    for (index, result) in results.into_iter().enumerate() {
-        let rows = result
-            .ok()
-            .filter(|result| result["ok"] == true)
-            .map(|result| array(&result["lessons"]).to_vec())
-            .unwrap_or_default();
-        if rows.len() == 50 {
-            let family = text(&queries[index]["type"]);
-            warnings.push(if index == 0 {
-                "coding baseline query reached the 50-row ceiling".into()
-            } else {
-                format!("{family} trigger query reached the 50-row ceiling")
-            });
-        }
-        if index == 0 {
-            baseline_rows = rows.clone();
-            baseline = rows
-                .iter()
-                .filter(|row| row["type"] == "coding" && row["alwaysOn"] == true)
-                .filter_map(lesson)
-                .collect();
-        }
-        if index == 0 {
-            continue;
-        }
-        all_rows.extend(rows);
-    }
-    all_rows.extend(baseline_rows);
-    let mut rules = Vec::new();
-    let mut lessons = Vec::new();
-    let mut ordered = Vec::<Value>::new();
-    let mut positions = HashMap::new();
-    for row in all_rows {
-        let key = format!("{}:{}", text(&row["type"]), row["id"]);
-        if let Some(index) = positions.get(&key) {
-            ordered[*index] = row;
-        } else {
-            positions.insert(key, ordered.len());
-            ordered.push(row);
-        }
-    }
-    for row in ordered {
-        if let Some(rule) = rule(&row, request.active_project.as_deref()) {
-            rules.push(json!({"rule":rule,"block":row["interruptMode"] == "block"}));
-            if request.manager_available {
-                if let Some(lesson) = lesson(&row) {
-                    lessons.push(lesson);
-                }
-            }
-        }
-    }
-    if !request.manager_available {
-        warnings.push("native OMP TTSR manager unavailable".into());
-    }
-    Ok(LessonPlan {
-        token: new_id(),
-        turn_id: request.turn_id,
-        rules,
-        lessons,
-        baseline,
-        warnings,
-        deadline,
-        requires_credential,
-    })
+    let mode = state.runtime.lock().await.policy.projection.resolved_mode;
+
+    Ok(LessonPlan::new(request, rows, mode, requires_credential))
 }
 
 async fn requires_credential(state: &AppState, request: &LessonPlanRequest) -> bool {
@@ -223,14 +134,7 @@ async fn requires_credential(state: &AppState, request: &LessonPlanRequest) -> b
     .any(|required| required)
 }
 
-fn lesson(row: &Value) -> Option<Lesson> {
-    Some(Lesson {
-        id: row["id"].as_u64()?,
-        body: text(&row["lesson"]).into(),
-    })
-}
-
-fn normalized_project(project: &str) -> String {
+pub(super) fn normalized_project(project: &str) -> String {
     project
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -269,7 +173,7 @@ fn scoped(row: &Value, active_project: Option<&str>) -> Option<Vec<String>> {
     Some(scope)
 }
 
-fn rule(row: &Value, active_project: Option<&str>) -> Option<Value> {
+pub(super) fn rule(row: &Value, active_project: Option<&str>) -> Option<Value> {
     if !array(&row["tags"]).iter().any(|tag| tag == "ttsr-approved") {
         return None;
     }
@@ -393,7 +297,8 @@ async fn score_sieve(
     state: &AppState,
     query: &str,
     credential: &Option<String>,
-    plan: &LessonPlan,
+    candidates: Vec<Value>,
+    deadline: u64,
 ) -> SieveDecision {
     let fallback = || {
         (
@@ -411,14 +316,13 @@ async fn score_sieve(
     let Ok(policy) = policy else {
         return fallback();
     };
-    let deadline = judge_deadline(plan.deadline);
+    let deadline = judge_deadline(deadline);
     if policy["approved"] == true && deadline.is_none() {
         return (
             None,
             json!({"status":"refused","reason":"deadline","fallbackUsed":true}),
         );
     }
-    let candidates = plan.baseline.iter().map(|lesson| json!(lesson)).collect();
     let result = judge(
         state,
         JudgmentRequest::RecallRerank {

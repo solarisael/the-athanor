@@ -2,6 +2,7 @@ pub(crate) mod context;
 mod family;
 pub(crate) mod keys;
 pub(crate) mod mutation;
+mod project;
 mod query;
 mod trigger;
 
@@ -15,7 +16,8 @@ pub use mutation::{
     lesson_delete, lesson_update,
 };
 pub use query::{
-    LessonFilters, LessonQueryParams, LessonQueryResult, LessonRecord, LessonTaxonomy, lesson_query,
+    LessonFilters, LessonQueryParams, LessonQueryResult, LessonRecord, LessonTaxonomy,
+    lesson_delivery_rows, lesson_query,
 };
 pub(crate) use trigger::validate_patterns;
 pub use trigger::{

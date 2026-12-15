@@ -139,8 +139,11 @@ export function mutateToolPaths(toolName: unknown, input: unknown): string[] {
   if (name !== "edit" || typeof args.input !== "string") return [];
   const paths: string[] = [];
   for (const line of args.input.split(/\r?\n/)) {
-    const match = EDIT_SECTION_HEADER.exec(line.trim());
-    if (match && !paths.includes(match[1])) paths.push(match[1]);
+    const file = line.startsWith("@@:open ")
+      ? line.slice("@@:open ".length).trim()
+      : EDIT_SECTION_HEADER.exec(line.trim())?.[1];
+
+    if (file && !paths.includes(file)) paths.push(file);
   }
   return paths;
 }

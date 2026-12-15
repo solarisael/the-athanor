@@ -54,7 +54,10 @@ test("a supplied native block rule refuses the identical write after the stream 
   ctx.ttsrManager.markInjectedByNames(ctx.ttsrManager.getRules().map((rule) => rule.name));
   expect((await attempt("retry", swallowed))?.reason).toContain("athanor://lessons/coding/389");
   expect(await attempt("handled", "try {\n  run();\n} catch (error) {\n  report(error);\n}\n")).toBeUndefined();
+
+  const pending = attempt("before-mode-switch", swallowed);
   syncLessonTtsr({ ctx, plan: { ...plan, rules: [] } });
+  expect(await pending).toBeUndefined();
   expect(await attempt("retired", swallowed)).toBeUndefined();
 });
 

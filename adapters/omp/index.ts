@@ -911,10 +911,7 @@ export default function solarisaelHouseProof(pi, release) {
       const plan = await planContextLessons(binding, {
         turnId, activeProject, managerAvailable: contextLessonManagerAvailable(ctx), deadline, nativeUser, capabilities,
       }, signal);
-      const synced = syncLessonTtsr({ ctx, plan });
-      warnings.push(...synced.warnings);
-      if (lessonTtsrInstallWarning) warnings.push(lessonTtsrInstallWarning);
-      if (synced.active > 0) activities.push(`${synced.active} native lesson guards`);
+      const planned = syncLessonTtsr({ ctx, plan });
       if (worker) return;
       let conversation: ConversationCapture | null = null;
       try {
@@ -963,6 +960,16 @@ export default function solarisaelHouseProof(pi, release) {
           frameRendered: String(priorPresence.details.frameRendered ?? ""),
         } : null,
       }, signal);
+
+      if (signal.aborted) return;
+
+      const synced = prepared.lessonRules === undefined
+        ? planned
+        : syncLessonTtsr({ ctx, plan: { rules: prepared.lessonRules, warnings: plan.warnings } });
+      warnings.push(...synced.warnings);
+      if (lessonTtsrInstallWarning) warnings.push(lessonTtsrInstallWarning);
+      if (synced.active > 0) activities.push(`${synced.active} native lesson guards`);
+
       if (prepared.nativeOwned) {
         adoptedContextSessions.add(memoSessionKey);
         trimOldestSet(adoptedContextSessions, 128);

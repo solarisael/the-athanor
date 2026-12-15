@@ -34,6 +34,8 @@ export type PreparedContext = {
   invalidationReason: string | null;
   activities: string[];
   warnings: string[];
+  // Omitted when the planned mode holds; an empty replacement retires every lesson.
+  lessonRules?: NativeLessonPlan["rules"];
   coverage?: Record<string, Record<string, unknown>>;
   presenceSettlement?: { contractId: string; directiveIds: string[]; nonemptyGuardId: string | null } | null;
   presenceSettledContractId?: string | null;
@@ -193,6 +195,10 @@ export async function prepareContext(binding: HostBinding, request: ContextPrepa
   if (!result || !Array.isArray(result.turns) || typeof result.replayed !== "boolean") {
     throw new HostUnavailable("Native context response omitted its prepared turns");
   }
+  if (result.lessonRules !== undefined && !Array.isArray(result.lessonRules)) {
+    throw new HostUnavailable("Native context response carries invalid lesson rules");
+  }
+
   for (const turn of result.turns) {
     if (!request.visibleTurnIds.includes(turn.turnId) || !Array.isArray(turn.blocks)) {
       throw new HostUnavailable("Native context response carries an unknown turn");

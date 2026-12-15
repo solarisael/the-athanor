@@ -1,5 +1,6 @@
 mod assembly;
 mod cache;
+mod delivery;
 mod identity;
 mod lessons;
 mod materials;
@@ -154,7 +155,7 @@ pub(super) async fn lesson_plan(state: &AppState, meta: CommandMeta, raw: Value)
             return Err("lesson plan requires a turn identity".into());
         }
         let deadline = request.deadline.min(now_ms() + CONTEXT_BUDGET_MS);
-        let mut plan = bounded(deadline, lessons::select(state, &meta, request)).await?;
+        let mut plan = bounded(deadline, lessons::select(state, request)).await?;
         let mut context = session(state, &meta.sender_session).await;
         if context.saved.is_none() {
             if let Ok(saved) = cache::load(state, &meta.sender_session, None, &[]) {
@@ -171,7 +172,7 @@ pub(super) async fn lesson_plan(state: &AppState, meta: CommandMeta, raw: Value)
                 plan.requires_credential = false;
             }
         }
-        let result = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+        let result = plan.response();
         context.plans.retain(|_, plan| plan.deadline > now_ms());
         context.plans.insert(plan.token.clone(), plan);
         Ok(result)
@@ -352,7 +353,10 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
             } else {
                 OutcomeClass::Ok
             };
-            let output = json!({"turns":saved.turns,"replayed":false,"activities":result.activities,"warnings":result.warnings.messages,"presenceSettlement":pending,"presenceSettledContractId":settled,"nativeOwned":durable,"adoption":identity.adoption,"adoptionRejection":request.legacy_rejection,"invalidationReason":identity.invalidation,"coverage":report_coverage});
+            let mut output = json!({"turns":saved.turns,"replayed":false,"activities":result.activities,"warnings":result.warnings.messages,"presenceSettlement":pending,"presenceSettledContractId":settled,"nativeOwned":durable,"adoption":identity.adoption,"adoptionRejection":request.legacy_rejection,"invalidationReason":identity.invalidation,"coverage":report_coverage});
+            if let Some(rules) = result.lesson_rules {
+                output["lessonRules"] = rules;
+            }
             context.saved = Some(saved);
             if now_ms() >= plan.deadline {
                 end_span(

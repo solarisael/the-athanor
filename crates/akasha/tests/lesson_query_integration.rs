@@ -1,6 +1,8 @@
 //! PostgreSQL proof for the lesson_query routing filters.
 
-use akasha::{LessonQueryParams, LessonQueryResult, lesson_query};
+use akasha::{
+    LessonQueryParams, LessonQueryResult, LessonRecord, lesson_delivery_rows, lesson_query,
+};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Row};
 use std::str::FromStr;
@@ -370,5 +372,108 @@ async fn lesson_query_survives_host_recording_state_without_weakening_settings_v
     .execute(&pool)
     .await?;
     assert!(lesson_query(&pool, params()?).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires ATHANOR_SUBSTRATE_TEST_DATABASE_URL; the lessons table is session-temporary"]
+async fn lesson_delivery_rows_deliver_every_eligible_lesson_once() -> TestResult {
+    // Kills: a row cap (the 50-row queries this replaced lost the 51st) and a
+    // per-arm union (a lesson eligible three ways arriving three times).
+    // red-proof: append ` LIMIT 50` to the delivery SQL, or split its arms
+    // into UNION ALL selects.
+    let pool = temp_lesson_pool().await?;
+    for id in 1..=51 {
+        insert_lesson(&pool, id, true).await?;
+    }
+
+    sqlx::query("UPDATE lessons SET tags = '{contextual,ttsr-approved}', condition = '{unsafe}'")
+        .execute(&pool)
+        .await?;
+
+    let rows = lesson_delivery_rows(&pool, "kodo", None).await?;
+
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        (1..=51).collect::<Vec<i64>>()
+    );
+
+    Ok(())
+}
+
+fn family_ids(rows: &[LessonRecord]) -> Vec<(&str, i64)> {
+    rows.iter().map(|row| (row.family.as_str(), row.id)).collect()
+}
+
+#[tokio::test]
+#[ignore = "requires ATHANOR_SUBSTRATE_TEST_DATABASE_URL; the lessons table is session-temporary"]
+async fn lesson_delivery_rows_answer_only_to_this_room_and_the_active_project() -> TestResult {
+    // Kills: coding opened past this room (3, 4 leak); a project fence that is
+    // raw (9 or 10 lost), absent (11 leaks) or laid on coding (5 lost); a guard
+    // without approval or pattern (7, 6 leak); the ast arm dropped (16 lost);
+    // the five families opened (15 leaks); an unchecked room.
+    // red-proof: drop `AND scope IN ('house', $1)` from the coding arm.
+    let pool = temp_lesson_pool().await?;
+    sqlx::query(
+        "INSERT INTO lessons
+             (lesson_key, id, scope, project, always_on, tags, condition, title, lesson)
+         SELECT family, id, scope, project, always_on, tags::text[], condition::text[],
+                'lesson ' || id, 'body ' || id
+         FROM (VALUES
+             ('coding',   1, 'house',   NULL,          true,  '{}',              '{}'),
+             ('coding',   2, 'kodo',    NULL,          false, '{contextual}',    '{}'),
+             ('coding',   3, 'kintsu',  NULL,          true,  '{}',              '{}'),
+             ('coding',   4, 'kintsu',  NULL,          false, '{ttsr-approved}', '{unsafe}'),
+             ('coding',   5, 'house',   'elsewhere',   false, '{ttsr-approved}', '{unsafe}'),
+             ('coding',   6, 'house',   NULL,          false, '{ttsr-approved}', '{}'),
+             ('coding',   7, 'house',   NULL,          false, '{}',              '{unsafe}'),
+             ('coding',   8, 'house',   NULL,          false, '{}',              '{}'),
+             ('project',  9, 'project', 'The Athanor', true,  '{}',              '{}'),
+             ('project', 10, 'project', 'the-athanor', false, '{ttsr-approved}', '{unsafe}'),
+             ('project', 11, 'project', 'elsewhere',   true,  '{}',              '{}'),
+             ('writing', 12, 'house',   NULL,          false, '{contextual}',    '{}'),
+             ('design',  13, 'house',   NULL,          false, '{ttsr-approved}', '{unsafe}'),
+             ('audio',   14, 'house',   NULL,          true,  '{}',              '{}'),
+             ('misc',    15, 'house',   NULL,          true,  '{}',              '{}')
+         ) AS seed (family, id, scope, project, always_on, tags, condition)",
+    )
+    .execute(&pool)
+    .await?;
+    insert_trigger_lesson(&pool, 16, &[], &["$A.unwrap()"], &["ttsr-approved"]).await?;
+
+    let inside = lesson_delivery_rows(&pool, "kodo", Some("The Athanor")).await?;
+
+    assert_eq!(
+        family_ids(&inside),
+        vec![
+            ("audio", 14),
+            ("coding", 1),
+            ("coding", 2),
+            ("coding", 5),
+            ("coding", 16),
+            ("design", 13),
+            ("project", 9),
+            ("project", 10),
+            ("writing", 12),
+        ]
+    );
+
+    let outside = lesson_delivery_rows(&pool, "kodo", None).await?;
+
+    assert_eq!(
+        family_ids(&outside),
+        vec![
+            ("audio", 14),
+            ("coding", 1),
+            ("coding", 2),
+            ("coding", 5),
+            ("coding", 16),
+            ("design", 13),
+            ("writing", 12),
+        ]
+    );
+
+    assert!(lesson_delivery_rows(&pool, "Kodo", None).await.is_err());
+
     Ok(())
 }

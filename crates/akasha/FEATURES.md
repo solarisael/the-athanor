@@ -161,6 +161,7 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 - Lesson query. `lesson_query` reads one lesson family with filters for scope, project, shape, register, stage, language, and technology. It ranks by always-on, then text rank, then update time.
 - The query expands results along shared thread keys within the caller's total limit.
 - Exact-ID queries without a limit return all matching requested IDs within scope.
+- Lesson delivery. `lesson_delivery_rows` reads every lesson the House hands a session unasked in one uncapped snapshot: always-on lessons, `contextual` lessons, and approved guards that carry a pattern. Coding lessons come from the house and the room; project lessons come only from the active project. `registry/project.rs` holds the one project slug rule that this read and the trigger fence share.
 - Trigger match. `lesson_trigger_match` fires trigger-bearing lessons against at most 16 offered surfaces. `trigger_eligibility` is the one visibility rule every trigger read pushes.
 - Trigger engine. `trigger/engine.rs` owns the compilers: one table of 19 file extensions maps a path to its language slug and its optional ast-grep grammar, so the language fence and the grammar lookup cannot disagree. A row without a grammar fences regex conditions only; an ast condition on it skips with a warning.
 - A lesson fires once for each call, on the first surface and pattern that catches it. A compiled set covers one room, or one room and one project, and the cache replaces it when the fingerprint changes.

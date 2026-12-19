@@ -2397,12 +2397,12 @@ fn bounded_wake_body(body: &str) -> String {
     }
 }
 
-fn wake_context(
+pub fn format_paper_boat_wake_context(
     title: &str,
     source_path: &str,
     body: &str,
     author: Option<&PaperBoatAuthor>,
-    unboated: &[PaperBoatUnboatedResult],
+    unboated: &[(&str, &str)],
 ) -> String {
     let warning = (!unboated.is_empty()).then(|| {
         let plural = if unboated.len() == 1 {
@@ -2415,7 +2415,7 @@ fn wake_context(
             unboated.len(),
             unboated
                 .iter()
-                .map(|memory| format!("  - [{}] {}", memory.id, memory.title.trim()))
+                .map(|(id, title)| format!("  - [{}] {}", id.trim(), title.trim()))
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
@@ -2426,12 +2426,15 @@ fn wake_context(
         ),
         None => "Receive it as lived continuity from the room's previous waking self: keep its voice, relationships, uncertainty, and concrete state intact; orient from it without turning it into a script or status report.".into(),
     };
+    let title_line = (!title.trim().is_empty()).then(|| format!("Title: {}", title.trim()));
+    let source_line =
+        (!source_path.trim().is_empty()).then(|| format!("Source: {}", source_path.trim()));
     [
         Some("## Paper boat".to_owned()),
         warning,
         Some(orientation),
-        Some(format!("Title: {title}")),
-        Some(format!("Source: {source_path}")),
+        title_line,
+        source_line,
         Some(bounded_wake_body(body)),
     ]
     .into_iter()
@@ -2439,6 +2442,21 @@ fn wake_context(
     .collect::<Vec<_>>()
     .join("\n")
 }
+
+fn wake_context(
+    title: &str,
+    source_path: &str,
+    body: &str,
+    author: Option<&PaperBoatAuthor>,
+    unboated: &[PaperBoatUnboatedResult],
+) -> String {
+    let items: Vec<(&str, &str)> = unboated
+        .iter()
+        .map(|memory| (memory.id.as_str(), memory.title.as_str()))
+        .collect();
+    format_paper_boat_wake_context(title, source_path, body, author, &items)
+}
+
 impl From<PaperBoatWakeReceipt> for PaperBoatWakeResult {
     fn from(receipt: PaperBoatWakeReceipt) -> Self {
         let room = receipt.room().to_string();

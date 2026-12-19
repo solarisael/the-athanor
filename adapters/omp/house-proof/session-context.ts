@@ -6,8 +6,10 @@
 // for idle wakes and handoff (which bypass `before_agent_start`).
 //
 // Channel 2 (turn_message): emits one persisted `before_agent_start` custom
-// message (`display: false`, `attribution: "agent"`) only when the Host returns
-// non-empty content whose hash differs from the last emitted hash.
+// message (`display: false`, `attribution: "agent"`) on native turns, or stages
+// a single-shot payload attachment for `before_provider_request` on idle wakes
+// (which bypass `before_agent_start`), only when the Host returns non-empty
+// content whose hash differs from the last delivered hash.
 
 import {
   DEFAULT_TURN_CONTEXT_TYPE,
@@ -30,10 +32,17 @@ type ActivePreparedTurn = {
   turnId: string;
 };
 
+export type PendingIdleTurnMessage = {
+  text: string;
+  hash: string;
+  delivered: boolean;
+};
+
 type SessionContextState = {
   appendix: SystemPromptAppendix | null;
   lastTurnHash: string | null;
   activeTurn: ActivePreparedTurn | null;
+  pendingIdleTurnMessage: PendingIdleTurnMessage | null;
 };
 
 // enough: process-local map bounded to MAX_SESSIONS; move to session entries if
@@ -54,7 +63,7 @@ function ensureState(sessionKey: string): SessionContextState {
   let state = sessionStates.get(sessionKey);
 
   if (!state) {
-    state = { appendix: null, lastTurnHash: null, activeTurn: null };
+    state = { appendix: null, lastTurnHash: null, activeTurn: null, pendingIdleTurnMessage: null };
     sessionStates.set(sessionKey, state);
     trimOldest();
   }
@@ -101,10 +110,11 @@ export function takeTurnMessage(
   sessionKey: string,
   turnMessage: TurnContextMessage | null | undefined,
 ): TurnMessagePayload | undefined {
-  if (!turnMessage || !turnMessage.text.trim()) return undefined;
-
   const state = ensureState(sessionKey);
 
+  state.pendingIdleTurnMessage = null;
+
+  if (!turnMessage || !turnMessage.text.trim()) return undefined;
   if (state.lastTurnHash === turnMessage.hash) return undefined;
 
   state.lastTurnHash = turnMessage.hash;
@@ -115,6 +125,61 @@ export function takeTurnMessage(
     display: false,
     attribution: "agent",
   };
+}
+
+/**
+ * Stash a single-shot `turn_message` prepared inside `pi.on("context")` on an
+ * idle wake so `before_provider_request` attaches it to the outgoing turn
+ * without splicing into OMP's `context` array.
+ */
+export function stageIdleTurnMessage(
+  sessionKey: string,
+  turnMessage: TurnContextMessage | null | undefined,
+): boolean {
+  const state = ensureState(sessionKey);
+
+  state.pendingIdleTurnMessage = null;
+
+  if (!turnMessage || !turnMessage.text.trim()) return false;
+  if (state.lastTurnHash === turnMessage.hash) return false;
+
+  state.pendingIdleTurnMessage = { text: turnMessage.text, hash: turnMessage.hash, delivered: false };
+
+  return true;
+}
+
+export function pendingIdleTurnMessage(sessionKey: string): PendingIdleTurnMessage | null {
+  return sessionStates.get(sessionKey)?.pendingIdleTurnMessage ?? null;
+}
+
+export function markIdleTurnMessageDelivered(sessionKey: string): boolean {
+  const pending = sessionStates.get(sessionKey)?.pendingIdleTurnMessage;
+
+  if (!pending || pending.delivered) return false;
+
+  pending.delivered = true;
+
+  return true;
+}
+
+/**
+ * Clear the staged idle-wake `turn_message` once a turn settles cleanly.
+ * Pass `{ commitHash: false }` on failed/aborted runs so `lastTurnHash` never
+ * advances without a completed provider turn.
+ */
+export function clearIdleTurnMessage(
+  sessionKey: string,
+  options?: { commitHash?: boolean },
+): void {
+  const state = sessionStates.get(sessionKey);
+  const pending = state?.pendingIdleTurnMessage;
+
+  if (!state || !pending) return;
+
+  const shouldCommit = options?.commitHash ?? true;
+
+  if (shouldCommit && pending.delivered) state.lastTurnHash = pending.hash;
+  state.pendingIdleTurnMessage = null;
 }
 
 export function cachedSystemPromptAppendix(sessionKey: string): SystemPromptAppendix | null {
@@ -250,11 +315,11 @@ function patchAnthropicSystem(wire: Record<string, any>, api: string | undefined
 }
 
 function patchResponsesPayload(wire: Record<string, any>, api: string | undefined, appendixText: string): Record<string, any> | undefined {
-  // Chained Codex WebSocket frames carry only delta input; the server already
-  // holds the root system prefix unless instructions are sent explicitly.
+  // Chained Responses / Codex WebSocket frames extend a server-side response
+  // that already holds the root system prefix; never mutate `instructions` or
+  // re-insert developer items mid-chain.
   if (typeof wire.previous_response_id === "string" && wire.previous_response_id.length > 0) {
-    if (typeof wire.instructions !== "string" || wire.instructions.includes(appendixText)) return undefined;
-    return { ...wire, instructions: wire.instructions ? `${wire.instructions}\n\n${appendixText}` : appendixText };
+    return undefined;
   }
 
   if (typeof wire.instructions === "string" && wire.instructions.includes(appendixText)) return undefined;
@@ -421,3 +486,306 @@ export function ensureProviderPayloadAppendix(
 
   return undefined;
 }
+
+// ---------------------------------------------------------------------------
+// Compaction summarizer guard & idle-wake Channel 2 payload attachment
+// ---------------------------------------------------------------------------
+
+// OMP's `#compactWithFallbackModel` (`session-maintenance.ts`) routes summary
+// calls through `before_provider_request` with `SUMMARIZATION_SYSTEM_PROMPT` in
+// the system channel before `session_compact` fires.
+const COMPACTION_SUMMARIZER_MARKERS = [
+  "Summarize user–AI coding-assistant conversations in the exact specified structured format.",
+  "follow only this system prompt and the harness-provided summarization request.",
+] as const;
+
+const ADVISOR_SYSTEM_MARKERS = [
+  "User, code-quality, robustness advocate; peer-shadow main agent.",
+  "Surface commentary via `advise`:",
+] as const;
+
+function hasSystemMarkers(value: unknown, markers: readonly string[]): boolean {
+  if (typeof value === "string") {
+    return markers.some((marker) => value.includes(marker));
+  }
+  if (Array.isArray(value)) {
+    return value.some((part: any) => hasSystemMarkers(part?.text ?? part?.content, markers));
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+
+    return hasSystemMarkers(record.parts ?? record.text ?? record.content, markers);
+  }
+
+  return false;
+}
+
+function leadingSystemHasMarkers(items: unknown, markers: readonly string[]): boolean {
+  if (!Array.isArray(items)) return false;
+
+  for (const item of items) {
+    const role = (item as any)?.role;
+    const isLeadingTools = (item as any)?.type === "additional_tools";
+
+    if (role !== "system" && role !== "developer" && !isLeadingTools) break;
+    if ((role === "system" || role === "developer") && hasSystemMarkers((item as any)?.content, markers)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function payloadSystemHasMarkers(wire: Record<string, any>, markers: readonly string[]): boolean {
+  if (hasSystemMarkers(wire.systemPrompt, markers)) return true;
+  if (hasSystemMarkers(wire.system, markers)) return true;
+  if (hasSystemMarkers(wire.instructions, markers)) return true;
+  if (hasSystemMarkers(wire.system_instruction, markers)) return true;
+  if (hasSystemMarkers(wire.systemInstruction, markers)) return true;
+  if (hasSystemMarkers(wire.config?.systemInstruction, markers)) return true;
+  if (leadingSystemHasMarkers(wire.messages, markers)) return true;
+  if (leadingSystemHasMarkers(wire.input, markers)) return true;
+
+  return false;
+}
+
+function toolsContainAdvise(tools: unknown): boolean {
+  if (!Array.isArray(tools)) return false;
+
+  return tools.some((tool: any) => {
+    if (!tool || typeof tool !== "object") return false;
+    if (tool.name === "advise" || tool.function?.name === "advise") return true;
+
+    return Array.isArray(tool.functionDeclarations)
+      && tool.functionDeclarations.some((decl: any) => decl?.name === "advise");
+  });
+}
+
+/**
+ * True when `payload` is an OMP fallback compaction summarizer request.
+ * Checks only system-prompt channels so user text quoting summarization
+ * prompts on a real room turn never triggers a false positive.
+ */
+export function isCompactionSummarizerPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+
+  return payloadSystemHasMarkers(payload as Record<string, any>, COMPACTION_SUMMARIZER_MARKERS);
+}
+
+/**
+ * True when `payload` is an OMP advisor-agent request.
+ * OMP runs advisors through the primary host `onPayload` callback with
+ * `TOP_LEVEL_AGENT` context, so payload inspection catches them reliably.
+ */
+export function isAdvisorPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+
+  const wire = payload as Record<string, any>;
+
+  if (toolsContainAdvise(wire.tools) || toolsContainAdvise(wire.config?.tools)) return true;
+
+  return payloadSystemHasMarkers(wire, ADVISOR_SYSTEM_MARKERS);
+}
+
+function appendContentText(
+  content: unknown,
+  turnText: string,
+  textBlockType: "text" | "input_text",
+): unknown | undefined {
+  if (contentIncludes(content, turnText)) return undefined;
+
+  if (typeof content === "string") {
+    return content.length > 0 ? `${content}\n\n${turnText}` : turnText;
+  }
+
+  if (Array.isArray(content)) {
+    return [...content, { type: textBlockType, text: turnText }];
+  }
+
+  return undefined;
+}
+
+function isAnthropicToolResultMessage(message: unknown): boolean {
+  const content = (message as { content?: unknown } | null | undefined)?.content;
+
+  return Array.isArray(content)
+    && content.some((block: any) => block && typeof block === "object" && block.type === "tool_result");
+}
+
+function patchTrailingMessagesTurn(
+  wire: Record<string, any>,
+  turnText: string,
+): Record<string, any> | undefined {
+  if (!Array.isArray(wire.messages) || wire.messages.length === 0) return undefined;
+
+  let targetIndex = -1;
+
+  for (let index = wire.messages.length - 1; index >= 0; index -= 1) {
+    const message = wire.messages[index];
+    const role = message?.role;
+
+    if (role === "assistant") break;
+    if (role === "user") {
+      if (isAnthropicToolResultMessage(message)) break;
+
+      targetIndex = index;
+      break;
+    }
+  }
+
+  if (targetIndex < 0) return undefined;
+
+  const target = wire.messages[targetIndex];
+  const nextContent = appendContentText(target.content, turnText, "text");
+
+  if (nextContent === undefined) return undefined;
+
+  const nextMessages = [...wire.messages];
+
+  nextMessages[targetIndex] = { ...target, content: nextContent };
+
+  return { ...wire, messages: nextMessages };
+}
+
+function patchTrailingResponsesTurn(
+  wire: Record<string, any>,
+  turnText: string,
+): Record<string, any> | undefined {
+  if (!Array.isArray(wire.input) || wire.input.length === 0) return undefined;
+
+  let targetIndex = -1;
+
+  for (let index = wire.input.length - 1; index >= 0; index -= 1) {
+    const item = wire.input[index];
+
+    if (item?.role === "assistant" || item?.type === "function_call" || item?.type === "custom_tool_call") break;
+    if (item?.role === "user") {
+      targetIndex = index;
+      break;
+    }
+  }
+
+  if (targetIndex < 0) return undefined;
+
+  const target = wire.input[targetIndex];
+  const nextContent = appendContentText(target.content, turnText, "input_text");
+
+  if (nextContent === undefined) return undefined;
+
+  const nextInput = [...wire.input];
+
+  nextInput[targetIndex] = { ...target, content: nextContent };
+
+  return { ...wire, input: nextInput };
+}
+
+function patchTrailingGoogleInteractionsTurn(
+  wire: Record<string, any>,
+  turnText: string,
+): Record<string, any> | undefined {
+  if (!Array.isArray(wire.input) || wire.input.length === 0) return undefined;
+
+  let targetIndex = -1;
+
+  for (let index = wire.input.length - 1; index >= 0; index -= 1) {
+    const step = wire.input[index];
+
+    if (step?.type === "model_output" || step?.type === "thought" || step?.type === "function_call") break;
+    if (step?.type === "user_input") {
+      targetIndex = index;
+      break;
+    }
+  }
+
+  if (targetIndex < 0) return undefined;
+
+  const target = wire.input[targetIndex];
+  const nextContent = appendContentText(target.content, turnText, "text");
+
+  if (nextContent === undefined) return undefined;
+
+  const nextInput = [...wire.input];
+
+  nextInput[targetIndex] = { ...target, content: nextContent };
+
+  return { ...wire, input: nextInput };
+}
+
+function patchTrailingGoogleContentsTurn(
+  wire: Record<string, any>,
+  turnText: string,
+): Record<string, any> | undefined {
+  if (!Array.isArray(wire.contents) || wire.contents.length === 0) return undefined;
+
+  let targetIndex = -1;
+
+  for (let index = wire.contents.length - 1; index >= 0; index -= 1) {
+    const entry = wire.contents[index];
+
+    if (entry?.role === "model") break;
+    if (
+      entry?.role === "user"
+      && Array.isArray(entry.parts)
+      && !entry.parts.some((part: any) => part?.functionResponse !== undefined)
+    ) {
+      targetIndex = index;
+      break;
+    }
+  }
+
+  if (targetIndex < 0) return undefined;
+
+  const target = wire.contents[targetIndex];
+
+  if (contentIncludes(target.parts, turnText)) return undefined;
+
+  const nextContents = [...wire.contents];
+
+  nextContents[targetIndex] = { ...target, parts: [...target.parts, { text: turnText }] };
+
+  return { ...wire, contents: nextContents };
+}
+
+/**
+ * Attach an idle-wake `turn_message` to the current turn's trailing user
+ * message in the outgoing provider payload without splicing OMP's `context`
+ * array. Strictly idempotent; returns `undefined` when already present or when
+ * no trailing user message exists for the active turn.
+ */
+export function attachProviderPayloadTurnMessage(
+  payload: unknown,
+  api: string | undefined,
+  turnText: string,
+): unknown | undefined {
+  if (!turnText.trim() || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return undefined;
+  }
+
+  const wire = payload as Record<string, any>;
+
+  if (api === "anthropic-messages" || api === "openai-completions") {
+    return patchTrailingMessagesTurn(wire, turnText);
+  }
+  if (api === "google-interactions") {
+    return patchTrailingGoogleInteractionsTurn(wire, turnText);
+  }
+  if (api === "google-generative-ai" || api === "google-vertex") {
+    return patchTrailingGoogleContentsTurn(wire, turnText);
+  }
+  if (api === "openai-codex-responses" || api === "openai-responses" || api === "azure-openai-responses") {
+    return patchTrailingResponsesTurn(wire, turnText);
+  }
+
+  if (Array.isArray(wire.contents)) return patchTrailingGoogleContentsTurn(wire, turnText);
+  if (Array.isArray(wire.input)) {
+    const isInteractions = wire.input.some((step: any) => step?.type === "user_input");
+
+    return isInteractions
+      ? patchTrailingGoogleInteractionsTurn(wire, turnText)
+      : patchTrailingResponsesTurn(wire, turnText);
+  }
+  if (Array.isArray(wire.messages)) return patchTrailingMessagesTurn(wire, turnText);
+
+  return undefined;
+}
+

@@ -1,7 +1,6 @@
 use super::*;
 use protocol::{RecallResolvedMode, SystemPromptAppendix, TURN_CONTEXT_CUSTOM_TYPE, TurnMessage};
 
-const PAPER_BOAT_MAX_CHARS: usize = 6_000;
 const ANAMNESIS_MAX_UTF16: usize = 8_000;
 const ORIHON_MAX_UTF16: usize = 6_000;
 const ORIHON_ROW_MAX_UTF16: usize = 600;
@@ -104,88 +103,49 @@ pub(super) fn paper_boat_markdown(wake: &Value) -> Option<String> {
         return None;
     }
 
-    let body = text(&wake["body"]).trim();
+    let provided = strip_xml_wrappers(text(&wake["wake_context"]));
 
-    if body.is_empty() {
-        let fallback = strip_xml_wrappers(text(&wake["wake_context"]));
-
-        if fallback.is_empty() {
-            return None;
-        }
-
-        return Some(if fallback.starts_with("## Paper boat") {
-            fallback
+    if !provided.is_empty() {
+        return Some(if provided.starts_with("## Paper boat") {
+            provided
         } else {
-            format!("## Paper boat\n{fallback}")
+            format!("## Paper boat\n{provided}")
         });
     }
 
-    let mut lines = vec!["## Paper boat".to_owned()];
+    let body = strip_xml_wrappers(text(&wake["body"]));
 
-    let unboated = array(&wake["unboated"]);
+    if body.is_empty() {
+        return None;
+    }
 
-    if !unboated.is_empty() {
-        let plural = if unboated.len() == 1 {
-            "memory was"
-        } else {
-            "memories were"
-        };
-        lines.push(format!(
-            "Note: {} {plural} recorded after this boat was cast; recall them before treating this boat as the most recent session:",
-            unboated.len()
-        ));
-        for memory in unboated {
+    let author: Option<summoning::PaperBoatAuthor> =
+        serde_json::from_value(wake["author"].clone()).ok();
+
+    let unboated_owned: Vec<(String, String)> = array(&wake["unboated"])
+        .iter()
+        .map(|memory| {
             let id = memory["id"]
                 .as_i64()
                 .map(|value| value.to_string())
                 .or_else(|| memory["id"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| "?".into());
-            let title = text(&memory["title"]).trim();
-            lines.push(format!("- [{id}] {title}"));
-        }
-    }
+            let title = text(&memory["title"]).trim().to_owned();
+            (id, title)
+        })
+        .collect();
+    let unboated_refs: Vec<(&str, &str)> = unboated_owned
+        .iter()
+        .map(|(id, title)| (id.as_str(), title.as_str()))
+        .collect();
 
-    if wake["author"]["kind"] == "operator" {
-        let name = text(&wake["author"]["name"]).trim();
-
-        if !name.is_empty() {
-            lines.push(format!(
-                "Handoff authored by {name} (operator handoff, distinct from a prior spirit's own wake letter)."
-            ));
-        }
-    }
-
-    let title = text(&wake["title"]).trim();
-    let date = text(&wake["date"]).trim();
-    let source_path = text(&wake["source_path"]).trim();
-
-    if !title.is_empty() {
-        lines.push(format!("Title: {title}"));
-    }
-    if !date.is_empty() {
-        lines.push(format!("Date: {date}"));
-    }
-    if !source_path.is_empty() {
-        lines.push(format!("Source: {source_path}"));
-    }
-
-    lines.push(bounded_chars(body, PAPER_BOAT_MAX_CHARS));
-
-    Some(lines.join("\n"))
-}
-
-fn bounded_chars(body: &str, limit: usize) -> String {
-    let length = body.chars().count();
-
-    if length <= limit {
-        return body.to_owned();
-    }
-
-    format!(
-        "{}\n...[paper boat clipped {} chars]",
-        body.chars().take(limit).collect::<String>().trim_end(),
-        length - limit,
-    )
+    Some(protocol::format_paper_boat_wake_context(
+        text(&wake["title"]),
+        text(&wake["source_path"]),
+        &body,
+        author.as_ref(),
+        &unboated_refs,
+    ))
 }
 
 pub(super) fn anamnesis_markdown(result: &Value) -> String {
@@ -444,10 +404,11 @@ fn format_retrieval_candidate(candidate: &Value) -> Option<String> {
     let amendments = array(&candidate["amendedBy"])
         .iter()
         .filter_map(|amendment| {
-            let id = amendment["memory_id"]
+            let id = amendment["memoryId"]
                 .as_i64()
+                .or_else(|| amendment["memory_id"].as_i64())
                 .or_else(|| amendment["id"].as_i64())?;
-            let note = text(&amendment["note"]).trim();
+            let note = strip_xml_wrappers(first_non_empty(amendment, &["changed", "note"]));
 
             if note.is_empty() {
                 Some(format!("amended by #{id}"))
@@ -456,6 +417,7 @@ fn format_retrieval_candidate(candidate: &Value) -> Option<String> {
             }
         })
         .collect::<Vec<_>>();
+
     let amendment_suffix = if amendments.is_empty() {
         String::new()
     } else {

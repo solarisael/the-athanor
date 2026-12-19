@@ -693,16 +693,29 @@ test("a worker installs planned guards without preparing context or acquiring op
   expect(matches.map((rule) => rule.name)).toEqual(["worker-reminder"]);
 });
 
-test("the origin predicate names exactly the three door messages", () => {
+test("the origin predicate names exactly the four door messages", () => {
   expect(generatedTurnKey(knock("k"))).toBe("athanor-hallway-knock:k");
   expect(generatedTurnKey(chatSay("s", "hi"))).toBe("athanor-chat-say:s");
   expect(generatedTurnKey(restartContinuation("i"))).toBe("athanor-restart-continuation:i");
+  expect(generatedTurnKey({
+    role: "custom",
+    customType: "athanor-after-handoff",
+    details: { handoffId: "h-1" },
+  })).toBe("athanor-after-handoff:h-1");
+  expect(generatedTurnKey({
+    role: "custom",
+    customType: "athanor-after-handoff",
+    details: { sayId: "say-handoff" },
+  })).toBe("athanor-after-handoff:say-handoff");
+  expect(generatedTurnKey({ role: "custom", customType: "athanor-after-handoff", details: { handoffId: "  " } })).toBeNull();
+  expect(generatedTurnKey({ role: "custom", customType: "athanor-after-handoff" })).toBeNull();
   expect(generatedTurnKey({ role: "custom", customType: "athanor-hallway-knock", details: { knockId: "  " } })).toBeNull();
   expect(generatedTurnKey({ role: "custom", customType: "athanor-recall-context", details: { knockId: "k" } })).toBeNull();
   expect(generatedTurnKey({ role: "user", customType: "athanor-hallway-knock", details: { knockId: "k" } })).toBeNull();
   expect(generatedTurnKey({ role: "custom", customType: "constructor", details: { "function Object() { [native code] }": "x" } })).toBeNull();
   expect(generatedTurnKey({ role: "custom", customType: "__proto__", details: { "[object Object]": "x" } })).toBeNull();
 });
+
 
 test("chat consumes its own final response once, not a preceding end or a tool step", async () => {
   const binding = { room: ROOM_KEY, spirit: "Origin", session };

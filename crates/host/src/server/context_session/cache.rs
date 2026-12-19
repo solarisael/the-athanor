@@ -135,6 +135,8 @@ pub(super) struct SavedSession {
     pub retired_dynamic_through: BTreeMap<String, DynamicRetirement>,
     #[serde(default)]
     pub woken: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake_refresh_pending: bool,
     #[serde(default)]
     pub work: WorkEvidence,
     #[serde(default)]
@@ -168,7 +170,9 @@ impl Default for SavedSession {
             turns: Vec::new(),
             retired_dynamic_through: BTreeMap::new(),
             woken: false,
+            wake_refresh_pending: false,
             work: WorkEvidence::default(),
+
             identity_epoch: None,
             generation: String::new(),
             last_invalidation: None,

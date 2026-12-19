@@ -76,14 +76,21 @@ import {
 } from "./house-proof/context.ts";
 import {
   appendSystemPromptAppendix,
+  attachProviderPayloadTurnMessage,
   cachedSystemPromptAppendix,
   clearActivePreparedTurn,
+  clearIdleTurnMessage,
   ensureProviderPayloadAppendix,
   invalidateSessionContext,
+  isAdvisorPayload,
+  isCompactionSummarizerPayload,
   isTurnPrepared,
+  markIdleTurnMessageDelivered,
   markTurnPrepared,
   parseDoorPrompt,
+  pendingIdleTurnMessage,
   recordPreparedContext,
+  stageIdleTurnMessage,
   takeTurnMessage,
   type TurnMessagePayload,
 } from "./house-proof/session-context.ts";
@@ -347,6 +354,10 @@ const activeTurnPrompts = new Map<string, string>();
 
 function activeTurnPromptKey(room: string, session: string): string {
   return `${room}\0${session}`;
+}
+
+function isSubagentContext(ctx: any): boolean {
+  return ctx?.agent?.kind === "sub" || Boolean(ctx?.agent?.parentId) || isWorkerSession(ctx);
 }
 
 function readSessionMessages(ctx: any): any[] {
@@ -653,9 +664,9 @@ export default function solarisaelHouseProof(pi, release) {
     turnKeys: Map<any, string>;
     turnId: string;
     prompt: string;
-    emitTurnMessage: boolean;
+    turnMessageDelivery: "before_agent_start" | "provider_backstop" | "none";
   }): Promise<{ turnMessage?: TurnMessagePayload } | undefined> => {
-    const { ctx, messages, origin, turnKeys, turnId, prompt, emitTurnMessage } = input;
+    const { ctx, messages, origin, turnKeys, turnId, prompt, turnMessageDelivery } = input;
     let contextSettlementKey: string | undefined;
 
     const result = await settleAutomaticContextWithinBudget(async (signal, deadline) => {
@@ -778,6 +789,7 @@ export default function solarisaelHouseProof(pi, release) {
           frameId: priorPresence.details.frameId,
           frameRendered: String(priorPresence.details.frameRendered ?? ""),
         } : null,
+        deliverTurnMessage: turnMessageDelivery !== "none",
       }, signal);
 
       if (signal.aborted) return undefined;
@@ -804,7 +816,13 @@ export default function solarisaelHouseProof(pi, release) {
       }
 
       const { appendix, appendixChanged } = recordPreparedContext(settlementKey, prepared);
-      const turnMessage = emitTurnMessage ? takeTurnMessage(settlementKey, prepared.turn_message) : undefined;
+      let turnMessage: TurnMessagePayload | undefined;
+
+      if (turnMessageDelivery === "before_agent_start") {
+        turnMessage = takeTurnMessage(settlementKey, prepared.turn_message);
+      } else if (turnMessageDelivery === "provider_backstop") {
+        stageIdleTurnMessage(settlementKey, prepared.turn_message);
+      }
 
       markTurnPrepared(settlementKey, prompt, turnId);
 
@@ -898,10 +916,12 @@ export default function solarisaelHouseProof(pi, release) {
       trimOldestMap(activeTurnPrompts, 128);
     }
 
-    if (isWorkerSession(ctx)) return undefined;
+    if (isSubagentContext(ctx)) return undefined;
 
     const turn = resolveBeforeAgentStartTurn(ctx, prompt);
-    const outcome = turn ? await runAutomaticContext({ ctx, ...turn, prompt, emitTurnMessage: true }) : undefined;
+    const outcome = turn
+      ? await runAutomaticContext({ ctx, ...turn, prompt, turnMessageDelivery: "before_agent_start" })
+      : undefined;
 
     // Even when Host preparation failed or timed out, mark this turn attempted
     // so the immediate `context` hook does not pay a second full timeout stall.
@@ -919,10 +939,11 @@ export default function solarisaelHouseProof(pi, release) {
     };
   });
 
-  // Idempotent Channel 1 backstop for idle wakes (chat-say, knock, restart,
-  // boat-door) and handoff, which bypass before_agent_start.
+  // Idempotent Channel 1 + idle-wake Channel 2 backstop for idle wakes
+  // (chat-say, knock, restart, after-handoff), which bypass before_agent_start.
   pi.on("before_provider_request", (event, ctx) => {
-    if (isWorkerSession(ctx)) return undefined;
+    if (isSubagentContext(ctx)) return undefined;
+    if (isCompactionSummarizerPayload(event?.payload) || isAdvisorPayload(event?.payload)) return undefined;
 
     let resolved: ReturnType<typeof roomBinding> = null;
 
@@ -934,11 +955,46 @@ export default function solarisaelHouseProof(pi, release) {
 
     if (!resolved) return undefined;
 
-    const appendix = cachedSystemPromptAppendix(activeTurnPromptKey(resolved.binding.room, resolved.binding.session));
+    const { room, session } = resolved.binding;
 
-    if (!appendix?.text.trim()) return undefined;
+    if (capturedAgentSession(session)?.isCompacting) return undefined;
 
-    return ensureProviderPayloadAppendix(event?.payload, ctx?.model?.api, appendix.text);
+    const key = activeTurnPromptKey(room, session);
+    const appendix = cachedSystemPromptAppendix(key);
+    let current = event?.payload;
+    let changed = false;
+
+    if (appendix?.text.trim()) {
+      const withAppendix = ensureProviderPayloadAppendix(current, ctx?.model?.api, appendix.text);
+
+      if (withAppendix !== undefined) {
+        current = withAppendix;
+        changed = true;
+      }
+    }
+
+    const pendingTurn = pendingIdleTurnMessage(key);
+
+    if (pendingTurn) {
+      const withTurn = attachProviderPayloadTurnMessage(current, ctx?.model?.api, pendingTurn.text);
+
+      if (withTurn !== undefined) {
+        current = withTurn;
+        changed = true;
+
+        if (markIdleTurnMessageDelivered(key)) {
+          recordInsulaPoint({
+            room,
+            operation: "injection.turn_message",
+            outcomeClass: "ok",
+            bytesIn: 0,
+            bytesOut: pendingTurn.text.length,
+          });
+        }
+      }
+    }
+
+    return changed ? current : undefined;
   });
 
   // Insula tool lifecycle. These two taps observe and nothing else: they read
@@ -1065,11 +1121,21 @@ export default function solarisaelHouseProof(pi, release) {
     const emitted = Boolean(response.trim());
     try {
       const resolved = roomBinding(ctx);
+
       if (!resolved) return;
+
       const { room, spirit, session } = resolved.binding;
-      const key = `${room}\0${session}`;
+      const key = activeTurnPromptKey(room, session);
+      const stopReason = (event as { message?: { stopReason?: unknown } } | undefined)?.message?.stopReason;
+
+      if (!isSubagentContext(ctx) && stopReason !== "error" && stopReason !== "aborted") {
+        clearIdleTurnMessage(key, { commitHash: true });
+      }
+
       const pending = pendingPresenceContracts.get(key);
+
       if (!pending) return;
+
       if (!emitted && !pending.nonemptyGuardId) {
         console.warn("[athanor] Presence refusal cites no guard: the contract carried no hard nonempty-response guard");
       }
@@ -1214,9 +1280,10 @@ export default function solarisaelHouseProof(pi, release) {
     const turnId = turnKeys.get(origin.message);
 
     if (!turnId) return undefined;
+    if (isSubagentContext(ctx) && !isWorkerSession(ctx)) return undefined;
     if (!isWorkerSession(ctx) && isTurnPrepared(key, prompt, turnId)) return undefined;
 
-    await runAutomaticContext({ ctx, messages, origin, turnKeys, turnId, prompt, emitTurnMessage: false });
+    await runAutomaticContext({ ctx, messages, origin, turnKeys, turnId, prompt, turnMessageDelivery: "provider_backstop" });
 
     return undefined;
   });
@@ -1235,8 +1302,10 @@ export default function solarisaelHouseProof(pi, release) {
 
     const { room, spirit, session: hostSession } = resolved.binding;
     const summary = event?.compactionEntry?.summary ?? event?.summary;
+    const sessionKey = activeTurnPromptKey(room, hostSession);
 
-    invalidateSessionContext(activeTurnPromptKey(room, hostSession));
+    activeTurnPrompts.delete(sessionKey);
+    invalidateSessionContext(sessionKey);
     try {
       await new RecallPolicyHostClient({
         room,
@@ -1283,8 +1352,11 @@ export default function solarisaelHouseProof(pi, release) {
     // The turn is over: its prompt must not be matched by the next one.
     const turnKey = activeTurnPromptKey(room, binding.session);
 
-    activeTurnPrompts.delete(turnKey);
-    clearActivePreparedTurn(turnKey);
+    if (!isSubagentContext(ctx)) {
+      activeTurnPrompts.delete(turnKey);
+      clearActivePreparedTurn(turnKey);
+      clearIdleTurnMessage(turnKey, { commitHash: false });
+    }
     try {
       await noteChatTurnEnd(binding, event);
     } catch (error) {

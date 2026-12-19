@@ -15,5 +15,3 @@ export const MODE_COMMANDS: Readonly<Record<string, RequestedRecallMode>> = {
   warrior: "auto",
 };
 
-// Retained as a scrub marker for historical transcripts that carried mode-door entries.
-export const MODE_DOOR_TYPE = "athanor-mode-door";

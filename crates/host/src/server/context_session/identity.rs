@@ -160,7 +160,6 @@ pub(super) async fn synchronize(
             old_frame,
             ledger,
             &saved.generation,
-            request,
             invalidation.unwrap_or("context-format-changed"),
         )
         .await?;
@@ -194,25 +193,10 @@ async fn rotate(
     frame: &summoning::presence::PresenceFrame,
     ledger: &PresenceLedger,
     generation: &str,
-    request: &ContextPrepareRequest,
     reason: &str,
 ) -> Result<(), String> {
-    let analysis = hearth::context::analyze_context(
-        &authentication.binding.room,
-        hearth::context::ContextAnalysisRequest {
-            prompt: request.prompt.clone(),
-            recognized_entities: Vec::new(),
-            context_characters: request.context_characters,
-            context_window_tokens: request.context_window_tokens,
-            compaction_threshold_tokens: request.compaction_threshold_tokens,
-            active_spirit: authentication.binding.spirit.clone(),
-            operator: authentication.binding.operator.clone(),
-            routing_mode_enabled: false,
-        },
-        0,
-    )
-    .map_err(|error| error.to_string())?;
-    let body = clip(&analysis.room_reminder, 4096);
+    let room_identity = state.room_store.identity(&state.config.spirit)?;
+    let body = clip(&render::room_summary(&room_identity), 4096);
     let identity = materials::material(
         "identity:active-spirit".into(),
         json!({"kind":"identity","source":"active_spirit.md","sha256":format!("{:x}",Sha256::digest(body.as_bytes()))}),
@@ -220,6 +204,7 @@ async fn rotate(
         body,
         1000,
     );
+
     let same_binding = frame.binding == authentication.binding;
     let mut continuity = frame
         .continuity

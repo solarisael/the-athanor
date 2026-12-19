@@ -49,6 +49,10 @@ impl Drop for AssemblyLifetime {
     }
 }
 
+fn default_deliver_turn_message() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ContextPrepareRequest {
@@ -76,6 +80,8 @@ struct ContextPrepareRequest {
     recall_telemetry_override: Option<String>,
     prior_presence: Option<PriorPresence>,
     previous_request: Option<observations::PreviousRequest>,
+    #[serde(default = "default_deliver_turn_message")]
+    deliver_turn_message: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -138,10 +144,14 @@ pub(super) fn invalidate(
         None => cache::load(state, session, None, &[])?,
     };
     cache::retire_recall(&mut saved);
-    // Compaction clears the prompt window, so the frozen appendix and turn dedup reset.
+    // Compaction clears the prompt window, so the frozen appendix, wake snapshot, and turn dedup reset.
+    saved.wake_refresh_pending = true;
     saved.system_prompt_appendix = None;
+    saved.wake_snapshot = None;
+    saved.woken = false;
     saved.last_turn_hash = None;
     saved.last_turn_message = None;
+    context.woken = false;
     let result = cache::commit(state, session, &saved);
     context.saved = Some(saved);
     result
@@ -281,9 +291,13 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
     let mut saved = saved;
     if compacted_before_adoption {
         cache::retire_recall(&mut saved);
+        saved.wake_refresh_pending = true;
         saved.system_prompt_appendix = None;
+        saved.wake_snapshot = None;
+        saved.woken = false;
         saved.last_turn_hash = None;
         saved.last_turn_message = None;
+        context.woken = false;
     }
     let pruned = cache::prune(&mut saved, &request.visible_turn_ids);
     let identity = bounded(
@@ -310,16 +324,26 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
 
             (pending, settled, replay_mode)
         };
+        let wake_refreshed = if saved.wake_refresh_pending && !saved.woken {
+            bounded(
+                plan.deadline,
+                assembly::refresh_wake_for_replay(state, meta, &mut saved, &mut context),
+            )
+            .await?
+        } else {
+            false
+        };
         let appendix_refreshed = bounded(
             plan.deadline,
             assembly::ensure_appendix(state, &mut saved, replay_mode),
         )
         .await?;
 
-        if pruned || appendix_refreshed {
+        if pruned || wake_refreshed || appendix_refreshed {
             cache::commit(state, &meta.sender_session, &saved)
                 .map_err(|error| format!("context pruning journal failed: {error}"))?;
         }
+
 
         let system_prompt_appendix = saved
             .system_prompt_appendix

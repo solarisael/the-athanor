@@ -80,7 +80,9 @@ export type ContextPrepareRequest = {
   recallTelemetryOverride?: string;
   legacyRejection?: "unpaired-surrogate" | null;
   priorPresence: { frameId: string; frameRendered: string } | null;
+  deliverTurnMessage?: boolean;
 };
+
 
 type ThresholdFailure = "missing" | "threw";
 const warnedThresholdFailures = new Set<ThresholdFailure>();

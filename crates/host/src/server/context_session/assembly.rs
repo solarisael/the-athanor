@@ -279,7 +279,10 @@ pub(super) async fn assemble(
         let mode_note = saved
             .last_mode
             .and_then(|previous| render::mode_transition_note(previous, mode));
-        saved.last_mode = Some(mode);
+
+        if request.deliver_turn_message || saved.last_mode.is_none() {
+            saved.last_mode = Some(mode);
+        }
 
         let message = render::turn_message(
             &[
@@ -292,12 +295,14 @@ pub(super) async fn assemble(
             saved.last_turn_hash.as_deref(),
         );
 
-        if let Some(ref message) = message {
-            saved.last_turn_hash = Some(message.hash.clone());
-            saved.last_turn_message = Some(cache::CachedTurnMessage {
-                turn_id: request.turn_id.clone(),
-                message: message.clone(),
-            });
+        if request.deliver_turn_message {
+            if let Some(ref message) = message {
+                saved.last_turn_hash = Some(message.hash.clone());
+                saved.last_turn_message = Some(cache::CachedTurnMessage {
+                    turn_id: request.turn_id.clone(),
+                    message: message.clone(),
+                });
+            }
         }
 
         output.turn_message = message;
@@ -324,6 +329,17 @@ pub(super) fn retire_working_set(
     Ok(())
 }
 
+pub(super) async fn refresh_wake_for_replay(
+    state: &AppState,
+    meta: &CommandMeta,
+    saved: &mut SavedSession,
+    context: &mut ContextSession,
+) -> Result<bool, String> {
+    let mut scratch = Assembly::default();
+
+    Ok(wake_into(state, meta, &[], saved, context, &mut scratch).await)
+}
+
 async fn wake(
     state: &AppState,
     meta: &CommandMeta,
@@ -332,13 +348,28 @@ async fn wake(
     context: &mut ContextSession,
     output: &mut Assembly,
 ) {
+    let existing = if saved.wake_refresh_pending {
+        &[][..]
+    } else {
+        &request.existing_block_kinds[..]
+    };
+
+    wake_into(state, meta, existing, saved, context, output).await;
+}
+
+async fn wake_into(
+    state: &AppState,
+    meta: &CommandMeta,
+    existing_block_kinds: &[BlockKind],
+    saved: &mut SavedSession,
+    context: &mut ContextSession,
+    output: &mut Assembly,
+) -> bool {
     let mut snapshot = saved.wake_snapshot.clone().unwrap_or_default();
     let mut wake_updated = false;
+    let mut state_changed = false;
 
-    if !request
-        .existing_block_kinds
-        .contains(&BlockKind::WakeContext)
-    {
+    if !existing_block_kinds.contains(&BlockKind::WakeContext) {
         let wake = organ(state, meta, OrganOperation::PaperBoatWake, json!({})).await;
         let mut letter = String::new();
         let mut details =
@@ -346,9 +377,26 @@ async fn wake(
 
         match wake {
             Ok(wake) if wake["ok"] == true => {
+                if wake["found"] == true {
+                    if let Some(rendered) = render::paper_boat_markdown(&wake) {
+                        letter = rendered.clone();
+                        snapshot.paper_boat = Some(rendered);
+                        saved.wake_snapshot = Some(snapshot.clone());
+                        saved.system_prompt_appendix = None;
+                        wake_updated = true;
+                    }
+                    output.boat = materials::boat(&wake);
+                    details["title"] = wake["title"].clone();
+                    details["source_path"] = wake["source_path"].clone();
+                    details["memory_id"] = wake["id"].clone();
+                }
+
                 saved.woken = true;
+                saved.wake_refresh_pending = false;
                 context.woken = true;
-                // A received wake stays received if a later assembly stage times out.
+                state_changed = true;
+
+                // Persist the boat inside the wake snapshot before later stages can time out.
                 if cache::commit(state, &meta.sender_session, saved).is_err() {
                     output
                         .warnings
@@ -362,18 +410,6 @@ async fn wake(
                         Some("wake_checkpoint"),
                         None,
                     );
-                }
-
-                if wake["found"] == true {
-                    if let Some(rendered) = render::paper_boat_markdown(&wake) {
-                        letter = rendered.clone();
-                        snapshot.paper_boat = Some(rendered);
-                        wake_updated = true;
-                    }
-                    output.boat = materials::boat(&wake);
-                    details["title"] = wake["title"].clone();
-                    details["source_path"] = wake["source_path"].clone();
-                    details["memory_id"] = wake["id"].clone();
                 }
             }
             _ => output
@@ -405,10 +441,7 @@ async fn wake(
         output.block(BlockKind::WakeContext, content, details);
     }
 
-    if !request
-        .existing_block_kinds
-        .contains(&BlockKind::AnamnesisWake)
-    {
+    if !existing_block_kinds.contains(&BlockKind::AnamnesisWake) {
         match organ(
             state,
             meta,
@@ -441,7 +474,10 @@ async fn wake(
     if wake_updated {
         saved.wake_snapshot = Some(snapshot);
         saved.system_prompt_appendix = None;
+        state_changed = true;
     }
+
+    state_changed
 }
 
 async fn bell(
@@ -717,9 +753,10 @@ async fn prepare_static_blocks(
             .push("context_analysis", "Context Host degraded".into());
     }
 
-    if request.fresh_conversation && !saved.woken {
+    if (request.fresh_conversation || saved.wake_refresh_pending) && !saved.woken {
         wake(state, meta, request, saved, context, output).await;
     }
+
 
     if let Ok(analysis) = &analysis {
         if let Some(keyword) = &analysis.keyword_reminder {

@@ -15,6 +15,7 @@
  * back to the lines below.
  */
 
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { lifecyclePlan } from "./lifecycle.ts";
@@ -341,7 +342,7 @@ function startDoor(pi: any, deps: BoatDoorDeps, ctx: any, current: Door, line: s
 }
 
 function askForBoat(pi: any, line: string, sayId?: string): void {
-  pi.sendMessage(attention(BOAT_REQUEST, line, sayId), NEXT_TURN);
+  pi.sendMessage(attention(BOAT_REQUEST, line, sayId ? { sayId } : undefined), NEXT_TURN);
 }
 
 function makeDoor(
@@ -396,14 +397,16 @@ async function handOff(pi: any, deps: BoatDoorDeps, ctx: any, current: Door): Pr
 // so that turn's message names the say. A near-limit say is answered itself.
 function finish(pi: any, current: Door, handedOff: boolean): void {
   const surface = current.surface;
+
   if (handedOff && surface && !surface.nearLimit) {
-    pi.sendMessage(attention(AFTER_HANDOFF, current.after, surface.sayId), NEXT_TURN);
+
+    pi.sendMessage(attention(AFTER_HANDOFF, current.after, { sayId: surface.sayId }), NEXT_TURN);
   }
 
   if (current.held.length > 0) {
     release(pi, current.held);
   } else if (handedOff && !surface) {
-    pi.sendMessage(attention(AFTER_HANDOFF, current.after), NEXT_TURN);
+    pi.sendMessage(attention(AFTER_HANDOFF, current.after, { handoffId: randomUUID() }), NEXT_TURN);
   }
 
   surface?.done(handedOff);
@@ -454,16 +457,20 @@ function estimatedTokens(message: any): number {
   return Math.ceil(text.length / 4);
 }
 
-// `sayId` lets the chat doorman own the door's turns for the say that opened it.
-function attention(customType: string, text: string, sayId?: string): Record<string, unknown> {
+// `details` carries door identity (`sayId` for chat-surface doors, `handoffId`
+// for TUI post-handoff turns) so `turn-origin.ts` recognizes the wake.
+function attention(customType: string, text: string, details?: Record<string, string>): Record<string, unknown> {
+  const clean = details && Object.keys(details).length > 0 ? details : undefined;
+
   return {
     customType,
     content: ["<athanor-attention>", text, "</athanor-attention>"].join("\n"),
     display: true,
     attribution: "agent",
-    ...(sayId ? { details: { sayId } } : {}),
+    ...(clean ? { details: clean } : {}),
   };
 }
+
 
 /**
  * The effective door lines: the House page, then the room page, each replacing

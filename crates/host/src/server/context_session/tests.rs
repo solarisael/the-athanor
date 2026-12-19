@@ -13,6 +13,15 @@ impl Fixture {
     }
 
     fn with_substrate(pool: Option<sqlx::PgPool>, operator: Option<String>) -> Self {
+        Self::with_substrate_config(pool, None, "test-house".into(), operator)
+    }
+
+    fn with_substrate_config(
+        pool: Option<sqlx::PgPool>,
+        database_url: Option<String>,
+        house_id: String,
+        operator: Option<String>,
+    ) -> Self {
         let root = std::env::temp_dir().join(format!("athanor-context-{}", new_id()));
         let config = HostConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
@@ -20,11 +29,11 @@ impl Fixture {
             room_dir: root.join("room"),
             state_dir: root.join("state"),
             house_dir: None,
-            house_id: "test-house".into(),
+            house_id: house_id.clone(),
             room: "test-room".into(),
             spirit: "Test".into(),
             session: "host-session".into(),
-            database_url: None,
+            database_url,
             nats_url: None,
             nats_auth: None,
             knock_autonomy: KnockAutonomy::Off,
@@ -41,7 +50,7 @@ impl Fixture {
         let meta = CommandMeta {
             schema_version: 1,
             message_id: "request".into(),
-            house_id: "test-house".into(),
+            house_id,
             sender_room: "test-room".into(),
             sender_spirit: "Test".into(),
             sender_session: "caller-session".into(),
@@ -288,23 +297,51 @@ async fn adoption_retires_old_evidence_preserves_static_bytes_and_ignores_later_
 #[tokio::test]
 async fn prepare_passes_the_model_window_to_context_analysis() {
     let fixture = Fixture::new();
-    fixture.prove_frame().await;
-    let mut request = fixture.request("first").await;
-    request["contextWindowTokens"] = json!(0);
-    // The first prepare rotates the proven frame, which analyzes the request.
-    let refused = prepare_inner(&fixture.state, &fixture.meta, request)
+    let mut raw = fixture.request("first").await;
+    raw["contextWindowTokens"] = json!(0);
+    let parsed: ContextPrepareRequest = serde_json::from_value(raw.clone()).unwrap();
+    let refused = recall::analysis(&fixture.state, &fixture.meta, &parsed, Vec::new())
         .await
         .unwrap_err();
 
     assert!(refused.contains("contextWindowTokens"), "{refused}");
 
-    let mut request = fixture.request("first").await;
-    request["contextWindowTokens"] = json!(1_000_000);
-    request["compactionThresholdTokens"] = json!(850_000);
-
-    prepare_inner(&fixture.state, &fixture.meta, request)
+    let degraded = prepare_inner(&fixture.state, &fixture.meta, raw)
         .await
         .unwrap();
+    assert!(
+        degraded["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning == "Context Host degraded"),
+        "invalid contextWindowTokens must degrade context analysis: {degraded}"
+    );
+
+    let mut valid = fixture.request("second").await;
+    valid["visibleTurnIds"] = json!(["first", "second"]);
+    valid["contextWindowTokens"] = json!(1_000_000);
+    valid["compactionThresholdTokens"] = json!(850_000);
+
+    let prepared = prepare_inner(&fixture.state, &fixture.meta, valid)
+        .await
+        .unwrap();
+    assert!(
+        !prepared["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning == "Context Host degraded"),
+        "valid model window must pass context analysis: {prepared}"
+    );
+    assert!(
+        prepared["turns"][1]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|block| block["kind"] == "room-context"),
+        "valid model window must emit room-context: {prepared}"
+    );
 }
 
 #[tokio::test]
@@ -2578,4 +2615,532 @@ fn paper_boat_and_anamnesis_wake_render_without_xml_tags_even_when_clipped() {
     assert!(big_anamnesis.ends_with("...[anamnesis context clipped]"));
     assert!(!big_anamnesis.contains("<athanor-memories>"));
     assert!(!big_anamnesis.contains("</athanor-memories>"));
+}
+
+#[test]
+fn amended_by_from_real_protocol_struct_renders_in_turn_message() {
+    let primary = serde_json::to_value(protocol::RecallAmendedBy {
+        memory_id: 4600,
+        changed: "Token rotation window changed to 24h.".into(),
+    })
+    .unwrap();
+    let bare = serde_json::to_value(protocol::RecallAmendedBy {
+        memory_id: 4601,
+        changed: String::new(),
+    })
+    .unwrap();
+    let legacy = json!({"memory_id": 4602, "note": "Legacy snake_case note."});
+    let presentation = json!({
+        "found": true,
+        "canonMatches": [],
+        "retrievalCandidates": [{
+            "memory_id": 4500,
+            "title": "Token rotation policy",
+            "source_path": "memory/2026-12-10.md",
+            "excerpt": "Tokens rotate every 7 days.",
+            "amendedBy": [primary, bare, legacy]
+        }],
+        "dateMatches": []
+    });
+
+    let recall = render::recall_markdown(&presentation).expect("recalled candidate renders");
+    let turn = render::turn_message(&[Some(&recall)], None).expect("turn_message renders");
+
+    assert!(
+        turn.text
+            .contains("amended by #4600: Token rotation window changed to 24h."),
+        "camelCase RecallAmendedBy missing from turn_message: {}",
+        turn.text
+    );
+    assert!(
+        turn.text.contains("amended by #4601"),
+        "bare camelCase RecallAmendedBy missing from turn_message: {}",
+        turn.text
+    );
+    assert!(
+        turn.text.contains("amended by #4602: Legacy snake_case note."),
+        "legacy amendment fallback missing from turn_message: {}",
+        turn.text
+    );
+}
+
+#[tokio::test]
+async fn deliver_turn_message_false_preserves_dedup_hash_until_delivery() {
+    let fixture = Fixture::new();
+
+    // Turn 1: adapter cannot deliver turn_message; Host must NOT advance last_turn_hash.
+    let mut t1 = fixture.request("t1").await;
+    t1["prompt"] = json!("Please ultrathink the routing contract.");
+    t1["deliverTurnMessage"] = json!(false);
+    let r1 = prepare_inner(&fixture.state, &fixture.meta, t1)
+        .await
+        .unwrap();
+    let first_hash = text(&r1["turn_message"]["hash"]).to_owned();
+    assert!(!first_hash.is_empty(), "assembled turn_message carries hash");
+    let saved1 = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+    assert!(
+        saved1.last_turn_hash.is_none(),
+        "deliverTurnMessage=false must not advance saved.last_turn_hash"
+    );
+
+    // Turn 2: omitted deliverTurnMessage defaults to true; identical content MUST still emit.
+    let mut t2 = fixture.request("t2").await;
+    t2["visibleTurnIds"] = json!(["t1", "t2"]);
+    t2["prompt"] = json!("Please ultrathink the routing contract.");
+    let r2 = prepare_inner(&fixture.state, &fixture.meta, t2)
+        .await
+        .unwrap();
+    assert_eq!(
+        text(&r2["turn_message"]["hash"]),
+        first_hash,
+        "next deliverable turn must not be falsely deduplicated"
+    );
+    let saved2 = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+    assert_eq!(saved2.last_turn_hash.as_deref(), Some(first_hash.as_str()));
+
+    // Turn 3: now that Turn 2 delivered it, identical content IS deduplicated.
+    let mut t3 = fixture.request("t3").await;
+    t3["visibleTurnIds"] = json!(["t1", "t2", "t3"]);
+    t3["prompt"] = json!("Please ultrathink the routing contract.");
+    t3["deliverTurnMessage"] = json!(true);
+    let r3 = prepare_inner(&fixture.state, &fixture.meta, t3)
+        .await
+        .unwrap();
+    assert!(
+        r3["turn_message"].is_null(),
+        "identical content after delivered turn must deduplicate: {r3}"
+    );
+}
+
+#[tokio::test]
+async fn pulse_rotation_uses_plain_room_summary_without_xml_or_boilerplate() {
+    let fixture = Fixture::new();
+    let pulse_path = fixture.state.config.room_dir.join("presence-pulse.md");
+    std::fs::write(&pulse_path, "Initial pulse.\n").unwrap();
+
+    prepare_inner(&fixture.state, &fixture.meta, fixture.request("t1").await)
+        .await
+        .unwrap();
+
+    std::fs::write(&pulse_path, "Rotated pulse.\n").unwrap();
+    let mut t2 = fixture.request("t2").await;
+    t2["visibleTurnIds"] = json!(["t1", "t2"]);
+    let rotated = prepare_inner(&fixture.state, &fixture.meta, t2)
+        .await
+        .unwrap();
+
+    assert_eq!(rotated["invalidationReason"], "presence-pulse-changed");
+
+    let runtime = fixture.state.runtime.lock().await;
+    let (frame, _) = runtime
+        .presence
+        .session_state(&fixture.meta.sender_session)
+        .expect("rotated Presence frame exists");
+    let identity_material = frame
+        .identity
+        .iter()
+        .find(|material| material.id == "identity:active-spirit")
+        .expect("rotated frame retains identity:active-spirit");
+
+    assert_eq!(
+        identity_material.body,
+        "Room: test-room\nSpirit: Test\nOperator: Operator"
+    );
+
+    for surface in [
+        identity_material.body.as_str(),
+        frame.rendered.as_str(),
+        text(&rotated["system_prompt_appendix"]["text"]),
+    ] {
+        for forbidden in [
+            "<athanor-memories>",
+            "</athanor-memories>",
+            "hidden LLM context only",
+        ] {
+            assert!(
+                !surface.contains(forbidden),
+                "rotated Presence leaked {forbidden:?} into surface:\n{surface}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalidate_clears_wake_snapshot_and_rearms_wake_on_next_prepare() {
+    let fixture = Fixture::new();
+    let mut first_req = fixture.request("t1").await;
+    first_req["freshConversation"] = json!(false);
+    prepare_inner(&fixture.state, &fixture.meta, first_req)
+        .await
+        .unwrap();
+
+    // Seed a woken session carrying a session-start boat in wake_snapshot.
+    let mut ctx = session(&fixture.state, &fixture.meta.sender_session).await;
+    let saved = ctx.saved.as_mut().expect("saved session exists");
+    saved.woken = true;
+    saved.wake_snapshot = Some(cache::WakeSnapshot {
+        paper_boat: Some("## Paper boat\nStale session-start boat.".into()),
+        quest_board: None,
+        anamnesis_wake: None,
+    });
+    saved.system_prompt_appendix = None;
+    cache::commit(&fixture.state, &fixture.meta.sender_session, saved).unwrap();
+    ctx.woken = true;
+    drop(ctx);
+
+    let mut before_req = fixture.request("t2").await;
+    before_req["visibleTurnIds"] = json!(["t1", "t2"]);
+    let before = prepare_inner(&fixture.state, &fixture.meta, before_req)
+        .await
+        .unwrap();
+    assert!(
+        text(&before["system_prompt_appendix"]["text"]).contains("Stale session-start boat."),
+        "pre-compaction appendix embeds initial boat"
+    );
+
+    // Compaction / handoff calls invalidate: clears wake_snapshot, woken, and rearms wake.
+    let mut ctx = session(&fixture.state, &fixture.meta.sender_session).await;
+    invalidate(&fixture.state, &fixture.meta.sender_session, &mut ctx).unwrap();
+    assert!(!ctx.woken, "in-memory context.woken must reset");
+    let saved_after = ctx.saved.as_ref().unwrap();
+    assert!(saved_after.wake_snapshot.is_none());
+    assert!(!saved_after.woken);
+    assert!(saved_after.wake_refresh_pending);
+    drop(ctx);
+
+    let mut after_req = fixture.request("t3").await;
+    after_req["visibleTurnIds"] = json!(["t1", "t2", "t3"]);
+    after_req["freshConversation"] = json!(false);
+    let after = prepare_inner(&fixture.state, &fixture.meta, after_req)
+        .await
+        .unwrap();
+    let after_text = text(&after["system_prompt_appendix"]["text"]);
+
+    assert!(
+        !after_text.contains("Stale session-start boat."),
+        "post-invalidate appendix must not retain stale boat: {after_text}"
+    );
+    assert!(
+        after["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning == "paper boat unavailable"),
+        "post-invalidate prepare must attempt a fresh PaperBoatWake even when freshConversation=false: {after}"
+    );
+}
+
+#[test]
+fn paper_boat_markdown_uses_protocol_wake_context_with_orientation() {
+    let from_body = render::paper_boat_markdown(&json!({
+        "found": true,
+        "id": "4471",
+        "title": "Night watch",
+        "source_path": "db-only/paper-boats/night.md",
+        "body": "Keep the table warm.",
+        "unboated": [{"id": 4472, "title": "After midnight"}]
+    }))
+    .expect("renders via protocol::format_paper_boat_wake_context");
+    assert!(from_body.starts_with("## Paper boat\n"));
+    assert!(from_body.contains("Receive it as lived continuity"));
+    assert!(from_body.contains("STALE BOAT: 1 memory was written AFTER this boat was cast"));
+    assert!(from_body.contains("[4472] After midnight"));
+    assert!(from_body.contains("Keep the table warm."));
+
+    let protocol_result = protocol::PaperBoatWakeResult {
+        ok: true,
+        found: true,
+        room: "test-room".into(),
+        id: Some("4473".into()),
+        title: Some("Handoff boat".into()),
+        body: Some("Carry the lantern.".into()),
+        date: Some("2026-12-19".into()),
+        source_path: Some("db-only/paper-boats/handoff.md".into()),
+        created_at: Some("2026-12-19T12:00:00Z".into()),
+        author: Some(summoning::PaperBoatAuthor::Operator {
+            name: "Solarisael".into(),
+        }),
+        unboated: Vec::new(),
+        unboated_truncated: false,
+        warnings: Vec::new(),
+        wake_context: Some(protocol::format_paper_boat_wake_context(
+            "Handoff boat",
+            "db-only/paper-boats/handoff.md",
+            "Carry the lantern.",
+            Some(&summoning::PaperBoatAuthor::Operator {
+                name: "Solarisael".into(),
+            }),
+            &[],
+        )),
+    };
+    let rendered = render::paper_boat_markdown(&serde_json::to_value(&protocol_result).unwrap())
+        .expect("renders protocol wake_context");
+    assert_eq!(rendered, protocol_result.wake_context.unwrap());
+    assert!(rendered.contains("Operator-authored handoff from Solarisael."));
+    assert!(!rendered.contains("<athanor-memories>"));
+}
+
+#[tokio::test]
+#[ignore = "requires ATHANOR_SUBSTRATE_TEST_DATABASE_URL; creates and drops one isolated schema"]
+async fn fresh_prepare_populates_wake_sections_and_invalidate_refreshes_paper_boat() {
+    use futures_util::FutureExt;
+
+    let url = std::env::var("ATHANOR_SUBSTRATE_TEST_DATABASE_URL")
+        .expect("wake appendix integration proof requires a dedicated PostgreSQL URL");
+    let lower = url.to_ascii_lowercase();
+    assert!(
+        !lower.contains("solarisael_memory") && !lower.contains("solarisael-house"),
+        "refusing a live or production-looking database"
+    );
+
+    let options: sqlx::postgres::PgConnectOptions = url.parse().expect("valid test database URL");
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.clone())
+        .await
+        .expect("isolated database reachable");
+    let schema = format!("athanor_wake_appendix_{}", uuid::Uuid::new_v4().simple());
+    let house_id = format!("test-house-{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .expect("isolated schema creates");
+
+    let connection_schema = schema.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(move |connection, _meta| {
+            let schema = connection_schema.clone();
+            Box::pin(async move {
+                sqlx::query(&format!("SET search_path TO {schema}, public"))
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await
+        .expect("scoped pool connects");
+
+    let house_for_cleanup = house_id.clone();
+    let observation = std::panic::AssertUnwindSafe(async {
+        akasha::migrations::run_migrations(&pool)
+            .await
+            .expect("canonical migrations apply");
+
+        let cfg = akasha::Config {
+            database_url: url.clone(),
+            embed_url: None,
+            embed_model: "disabled".into(),
+            embed_dimension: 2048,
+            embedding_mode: akasha::EmbeddingMode::DisabledForTest,
+            giga_source_ledger_dir: None,
+            giga_source_room: None,
+            house_tz: "America/Sao_Paulo".into(),
+            nats_url: None,
+        };
+
+        // 1. Seed initial Paper Boat #1, offered Quest, and wake Anamnesis pillar.
+        akasha::paper_boat_sleep(
+            &pool,
+            &cfg,
+            summoning::PaperBoatSleepRequest::new(
+                "test-room".into(),
+                "Initial session-start boat: lantern lit on desk.".into(),
+                false,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        sqlx::query(
+            "INSERT INTO docket.quests (
+                house_id, kind, title, body, authority_ceiling,
+                posted_by_room, posted_by_spirit,
+                intent_authority_principal, acceptance_policy,
+                acceptance_policy_digest, review_class, importance, state, activated_at
+             )
+             VALUES (
+                $1, 'maintenance', 'Inspect lantern wick', 'Check the lamp before nightfall.', 'operator',
+                'test-room', 'Test',
+                'test-authority', '{\"criteria\":[\"wick trimmed\"]}'::jsonb,
+                $2, 'R1', 'hint', 'offered', NOW()
+             )",
+        )
+        .bind(&house_id)
+        .bind(digest)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let room = hearth::RoomKey::new("test-room").unwrap();
+        let pillar = summoning::AnamnesisAddRequest::new(
+            room,
+            summoning::AnamnesisKind::Pillar,
+            summoning::AnamnesisFidelity::Record,
+            summoning::AnamnesisActivation::Wake,
+            "Steady hand at midnight".into(),
+            summoning::AnamnesisAddDetails {
+                shape: Some("cadence".into()),
+                dormant: false,
+                ramp: "Late fatigue tempts rushed shortcuts.".into(),
+                counsel: Some("Measure before cutting, even when tired.".into()),
+                peak: None,
+                beginning: None,
+                verify_note: None,
+                canon: vec![],
+                source_paths: vec![],
+                tags: vec!["wake".into()],
+                allow_empty_cycle: false,
+                seed_rep: None,
+            },
+        )
+        .unwrap();
+        akasha::anamnesis_write(&pool, &cfg, summoning::AnamnesisWriteRequest::Add(pillar))
+            .await
+            .unwrap();
+
+        let fixture = Fixture::with_substrate_config(
+            Some(pool.clone()),
+            Some(url.clone()),
+            house_id.clone(),
+            None,
+        );
+
+        // Fresh session prepare_inner must populate paper_boat, quest_board, and anamnesis_wake.
+        let mut req1 = fixture.request("t1").await;
+        req1["freshConversation"] = json!(true);
+        let first = prepare_inner(&fixture.state, &fixture.meta, req1)
+            .await
+            .unwrap();
+        let first_text = text(&first["system_prompt_appendix"]["text"]);
+        let first_hash = text(&first["system_prompt_appendix"]["hash"]).to_owned();
+
+        assert!(first_text.contains("## Paper boat"), "{first_text}");
+        assert!(
+            first_text.contains("Receive it as lived continuity"),
+            "{first_text}"
+        );
+        assert!(
+            first_text.contains("Initial session-start boat: lantern lit on desk."),
+            "{first_text}"
+        );
+        assert!(first_text.contains("## Quest board"), "{first_text}");
+        assert!(first_text.contains("Inspect lantern wick"), "{first_text}");
+        assert!(first_text.contains("## Anamnesis counsel"), "{first_text}");
+        assert!(first_text.contains("Steady hand at midnight"), "{first_text}");
+        assert!(
+            first_text.contains("Measure before cutting, even when tired."),
+            "{first_text}"
+        );
+        assert!(!first_text.contains("<athanor-memories>"), "{first_text}");
+
+        // 2. Cast new Paper Boat #2 (/handoff), invalidate, and prepare next fresh turn.
+        akasha::paper_boat_sleep(
+            &pool,
+            &cfg,
+            summoning::PaperBoatSleepRequest::new(
+                "test-room".into(),
+                "Handoff boat #2: harbor gate secured for morning watch.".into(),
+                false,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut ctx = session(&fixture.state, &fixture.meta.sender_session).await;
+        invalidate(&fixture.state, &fixture.meta.sender_session, &mut ctx).unwrap();
+        drop(ctx);
+
+        let mut req2 = fixture.request("t2").await;
+        req2["visibleTurnIds"] = json!(["t2"]);
+        req2["freshConversation"] = json!(true);
+        let second = prepare_inner(&fixture.state, &fixture.meta, req2)
+            .await
+            .unwrap();
+        let second_text = text(&second["system_prompt_appendix"]["text"]);
+        let second_hash = text(&second["system_prompt_appendix"]["hash"]).to_owned();
+
+        assert_ne!(second_hash, first_hash);
+        assert!(
+            second_text.contains("Handoff boat #2: harbor gate secured for morning watch."),
+            "post-handoff appendix must embed new boat: {second_text}"
+        );
+        assert!(
+            !second_text.contains("Initial session-start boat: lantern lit on desk."),
+            "post-handoff appendix must drop stale session-start boat: {second_text}"
+        );
+        assert!(second_text.contains("Inspect lantern wick"), "{second_text}");
+        assert!(second_text.contains("Steady hand at midnight"), "{second_text}");
+
+        // 3. Cast Paper Boat #3, invalidate, and verify non-fresh compaction also refreshes the boat.
+        akasha::paper_boat_sleep(
+            &pool,
+            &cfg,
+            summoning::PaperBoatSleepRequest::new(
+                "test-room".into(),
+                "Post-compaction boat #3: carried across retained turns.".into(),
+                false,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut ctx = session(&fixture.state, &fixture.meta.sender_session).await;
+        invalidate(&fixture.state, &fixture.meta.sender_session, &mut ctx).unwrap();
+        drop(ctx);
+
+        let mut req3 = fixture.request("t3").await;
+        req3["visibleTurnIds"] = json!(["t2", "t3"]);
+        req3["freshConversation"] = json!(false);
+        let third = prepare_inner(&fixture.state, &fixture.meta, req3)
+            .await
+            .unwrap();
+        let third_text = text(&third["system_prompt_appendix"]["text"]);
+
+        assert!(
+            third_text.contains("Post-compaction boat #3: carried across retained turns."),
+            "non-fresh compaction appendix must also refresh boat: {third_text}"
+        );
+        assert!(
+            !third_text.contains("Handoff boat #2"),
+            "previous boat must be replaced: {third_text}"
+        );
+    })
+    .catch_unwind()
+    .await;
+
+    let _ = sqlx::query("DELETE FROM docket.quests WHERE house_id = $1")
+        .bind(&house_for_cleanup)
+        .execute(&pool)
+        .await;
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .expect("isolated wake appendix schema drops");
+    admin.close().await;
+
+    if let Err(panic) = observation {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+async fn invalidate_marks_wake_refresh_pending_even_before_initial_wake_succeeds() {
+    let fixture = Fixture::new();
+    let saved = SavedSession::default();
+    cache::commit(&fixture.state, &fixture.meta.sender_session, &saved).unwrap();
+
+    let mut ctx = session(&fixture.state, &fixture.meta.sender_session).await;
+    invalidate(&fixture.state, &fixture.meta.sender_session, &mut ctx).unwrap();
+
+    let refreshed = ctx.saved.as_ref().expect("saved session kept after invalidate");
+    assert!(refreshed.wake_refresh_pending);
+    assert!(!refreshed.woken);
+    assert!(refreshed.wake_snapshot.is_none());
 }

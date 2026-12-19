@@ -7,6 +7,7 @@ mod materials;
 mod observations;
 mod orihon;
 mod recall;
+mod render;
 mod telemetry;
 
 use super::*;
@@ -35,13 +36,11 @@ impl AssemblyWarnings {
 }
 
 struct AssemblyLifetime {
-    cancellation: CancellationToken,
     span: Option<EmitterSpan>,
 }
 
 impl Drop for AssemblyLifetime {
     fn drop(&mut self) {
-        self.cancellation.cancel();
         end_span(
             self.span.take(),
             OutcomeClass::Cancelled,
@@ -139,6 +138,10 @@ pub(super) fn invalidate(
         None => cache::load(state, session, None, &[])?,
     };
     cache::retire_recall(&mut saved);
+    // Compaction clears the prompt window, so the frozen appendix and turn dedup reset.
+    saved.system_prompt_appendix = None;
+    saved.last_turn_hash = None;
+    saved.last_turn_message = None;
     let result = cache::commit(state, session, &saved);
     context.saved = Some(saved);
     result
@@ -155,7 +158,11 @@ pub(super) async fn lesson_plan(state: &AppState, meta: CommandMeta, raw: Value)
             return Err("lesson plan requires a turn identity".into());
         }
         let deadline = request.deadline.min(now_ms() + CONTEXT_BUDGET_MS);
-        let mut plan = bounded(deadline, lessons::select(state, request)).await?;
+        let mut plan = bounded(
+            deadline,
+            lessons::select(state, &meta.sender_session, request),
+        )
+        .await?;
         let mut context = session(state, &meta.sender_session).await;
         if context.saved.is_none() {
             if let Ok(saved) = cache::load(state, &meta.sender_session, None, &[]) {
@@ -242,7 +249,9 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
             "activities": [],
             "warnings": [],
             "presenceSettlement": null,
-            "presenceSettledContractId": null
+            "presenceSettledContractId": null,
+            "system_prompt_appendix": null,
+            "turn_message": null
         }));
     }
     let compacted_before_adoption = if context.saved.is_none()
@@ -272,6 +281,9 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
     let mut saved = saved;
     if compacted_before_adoption {
         cache::retire_recall(&mut saved);
+        saved.system_prompt_appendix = None;
+        saved.last_turn_hash = None;
+        saved.last_turn_message = None;
     }
     let pruned = cache::prune(&mut saved, &request.visible_turn_ids);
     let identity = bounded(
@@ -287,20 +299,58 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
             .any(|turn| turn.turn_id == request.turn_id)
     {
         let report_coverage = coverage(state).await;
-        let identity_fence = bounded(plan.deadline, identity::fence(state, &saved)).await?;
-        let (pending, settled) =
-            settlement_fields(&identity_fence, meta, &saved, &request.turn_id)?;
-        if pruned {
+        let (pending, settled, replay_mode) = {
+            let identity_fence = bounded(plan.deadline, identity::fence(state, &saved)).await?;
+            let (pending, settled) =
+                settlement_fields(&identity_fence, meta, &saved, &request.turn_id)?;
+            let replay_mode = identity_fence
+                .policy
+                .state_for_session(&meta.sender_session)
+                .resolved_mode;
+
+            (pending, settled, replay_mode)
+        };
+        let appendix_refreshed = bounded(
+            plan.deadline,
+            assembly::ensure_appendix(state, &mut saved, replay_mode),
+        )
+        .await?;
+
+        if pruned || appendix_refreshed {
             cache::commit(state, &meta.sender_session, &saved)
                 .map_err(|error| format!("context pruning journal failed: {error}"))?;
         }
 
-        let result = json!({"turns":saved.turns,"replayed":true,"activities":[],"warnings":[],"nativeOwned":cache::file(state,&meta.sender_session).exists(),"adoption":identity.adoption,"adoptionRejection":request.legacy_rejection,"invalidationReason":identity.invalidation,"coverage":report_coverage,"presenceSettlement":pending,"presenceSettledContractId":settled});
+        let system_prompt_appendix = saved
+            .system_prompt_appendix
+            .as_ref()
+            .map(|cached| cached.appendix.clone());
+        let turn_message = saved
+            .last_turn_message
+            .as_ref()
+            .filter(|cached| cached.turn_id == request.turn_id)
+            .map(|cached| cached.message.clone());
+        let result = json!({
+            "turns": saved.turns,
+            "replayed": true,
+            "activities": [],
+            "warnings": [],
+            "nativeOwned": cache::file(state, &meta.sender_session).exists(),
+            "adoption": identity.adoption,
+            "adoptionRejection": request.legacy_rejection,
+            "invalidationReason": identity.invalidation,
+            "coverage": report_coverage,
+            "presenceSettlement": pending,
+            "presenceSettledContractId": settled,
+            "system_prompt_appendix": system_prompt_appendix,
+            "turn_message": turn_message,
+        });
         context.saved = Some(saved);
+
         return Ok(result);
     }
+
     let mut lifetime = AssemblyLifetime {
-        cancellation: CancellationToken::new(),
         span: start_span(
             state.insula_binding.as_ref(),
             "host",
@@ -310,21 +360,15 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
     };
     let assembled = bounded(
         plan.deadline,
-        assembly::assemble(
-            state,
-            meta,
-            &request,
-            &plan,
-            &mut saved,
-            &mut context,
-            lifetime.cancellation.clone(),
-        ),
+        assembly::assemble(state, meta, &request, &plan, &mut saved, &mut context),
     )
     .await;
+
     match assembled {
         Ok(mut result) => {
             let report_coverage = coverage(state).await;
             let identity_fence = bounded(plan.deadline, identity::fence(state, &saved)).await?;
+
             if now_ms() >= plan.deadline {
                 end_span(
                     lifetime.span.take(),
@@ -333,6 +377,7 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
                 );
                 return Err("automatic context deadline elapsed before commit".into());
             }
+
             cache::merge(
                 &mut saved,
                 &request.turn_id,
@@ -341,19 +386,36 @@ async fn prepare_inner(state: &AppState, meta: &CommandMeta, raw: Value) -> Resu
             let (pending, settled) =
                 settlement_fields(&identity_fence, meta, &saved, &request.turn_id)?;
             let durable = cache::commit(state, &meta.sender_session, &saved).is_ok();
+
             if !durable {
                 result.warnings.push(
                     "memo_durability",
                     "native context memo durability degraded".into(),
                 );
             }
+
             let error_class = result.warnings.first_class;
             let outcome = if error_class.is_some() {
                 OutcomeClass::Degraded
             } else {
                 OutcomeClass::Ok
             };
-            let mut output = json!({"turns":saved.turns,"replayed":false,"activities":result.activities,"warnings":result.warnings.messages,"presenceSettlement":pending,"presenceSettledContractId":settled,"nativeOwned":durable,"adoption":identity.adoption,"adoptionRejection":request.legacy_rejection,"invalidationReason":identity.invalidation,"coverage":report_coverage});
+            let mut output = json!({
+                "turns": saved.turns,
+                "replayed": false,
+                "activities": result.activities,
+                "warnings": result.warnings.messages,
+                "presenceSettlement": pending,
+                "presenceSettledContractId": settled,
+                "nativeOwned": durable,
+                "adoption": identity.adoption,
+                "adoptionRejection": request.legacy_rejection,
+                "invalidationReason": identity.invalidation,
+                "coverage": report_coverage,
+                "system_prompt_appendix": result.system_prompt_appendix,
+                "turn_message": result.turn_message,
+            });
+
             if let Some(rules) = result.lesson_rules {
                 output["lessonRules"] = rules;
             }
@@ -451,7 +513,6 @@ async fn response(
                 )],
             };
         }
-
     };
     let sequence = state.runtime.lock().await.policy.cursor.sequence;
     let metadata = event_meta_for_projection(

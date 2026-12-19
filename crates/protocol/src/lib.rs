@@ -2427,14 +2427,12 @@ fn wake_context(
         None => "Receive it as lived continuity from the room's previous waking self: keep its voice, relationships, uncertainty, and concrete state intact; orient from it without turning it into a script or status report.".into(),
     };
     [
-        Some("<athanor-memories>".to_owned()),
+        Some("## Paper boat".to_owned()),
         warning,
-        Some("Automatic wake: latest paper boat for this room.".into()),
         Some(orientation),
         Some(format!("Title: {title}")),
         Some(format!("Source: {source_path}")),
         Some(bounded_wake_body(body)),
-        Some("</athanor-memories>".into()),
     ]
     .into_iter()
     .flatten()

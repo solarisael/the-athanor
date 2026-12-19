@@ -98,7 +98,7 @@ pub(super) async fn synchronize(
     }
 
     // A boat or pulse edit rotates the frame while the identity stays the same.
-    // Clearing the sent turns here changed the provider prefix and cost the whole prompt cache.
+    // Only the active Presence block is retired; turns and Recall working set survive.
     let presence_only = (cache_failure.is_some() || pulse_changed)
         && !changed
         && !foreign_frame
@@ -107,18 +107,31 @@ pub(super) async fn synchronize(
 
     if presence_only {
         cache::retire_presence(saved);
+
+        if pulse_changed {
+            saved.system_prompt_appendix = None;
+        }
     } else if invalidation.is_some() {
         saved.recall_subject = None;
+        saved.system_prompt_appendix = None;
+        saved.last_turn_hash = None;
+        saved.last_turn_message = None;
+
+        if changed || foreign_frame {
+            saved.operator_card.clear();
+            saved.operator_card_loaded = false;
+            saved.last_mode = None;
+        }
+
         if format_changed && !changed && !foreign_frame && proven {
-            // Format cutovers discard incompatible blocks; ordinary refreshes only retire them.
             for turn in &mut saved.turns {
                 turn.blocks.retain(|block| !block.kind.dynamic());
             }
         } else {
             saved.turns.clear();
         }
+
         saved.retired_dynamic_through.clear();
-        context.sieves.clear();
         request.existing_block_kinds.clear();
     }
     if unlabelled
@@ -303,9 +316,7 @@ fn pulse_digest_from_frame(frame: &summoning::presence::PresenceFrame) -> Option
 }
 
 fn current_pulse_digest(state: &AppState) -> Result<Option<String>, String> {
-    Ok(materials::pulse(state)?.and_then(|material| {
-        material["authority"]["sha256"].as_str().map(str::to_owned)
-    }))
+    Ok(materials::read_pulse(state)?.map(|(_, digest)| digest))
 }
 
 fn fingerprint(root: &Value) -> Result<String, String> {

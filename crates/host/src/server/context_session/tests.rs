@@ -366,9 +366,18 @@ async fn replay_requires_a_fresh_lesson_plan_and_compaction_retires_only_dynamic
         .await
         .unwrap();
     assert_eq!(response["replayed"], true);
-    assert_eq!(response["turns"], first["turns"]);
+    assert!(response["system_prompt_appendix"].is_object());
     assert!(response["presenceSettlement"].is_null());
     assert!(response["presenceSettledContractId"].is_null());
+    let blocks = response["turns"][0]["blocks"].as_array().unwrap();
+    assert!(blocks.iter().any(|block| block["kind"] == "room-context"));
+    assert!(!blocks.iter().any(|block| block["kind"] == "recall-context"));
+    assert!(
+        !blocks
+            .iter()
+            .any(|block| block["kind"] == "presence-context")
+    );
+    assert!(first["system_prompt_appendix"].is_object());
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
     assert!(!cache::has_kind(&saved, BlockKind::RecallContext));
     assert!(!cache::has_kind(&saved, BlockKind::PresenceContext));
@@ -404,28 +413,8 @@ async fn expired_assembly_and_cancelled_wait_do_not_publish_a_turn() {
     assert!(!cache::file(&fixture.state, &fixture.meta.sender_session).exists());
 }
 
-#[tokio::test]
-async fn disabled_lesson_grant_preserves_contextual_candidates_without_provider_io() {
-    let fixture = Fixture::new();
-    let request: ContextPrepareRequest =
-        serde_json::from_value(fixture.request("first").await).unwrap();
-    let candidate = lessons::Lesson {
-        id: 1,
-        family: "writing".into(),
-        body: "a contextual rule".into(),
-    };
-    let mut cache = lessons::SieveCache::default();
-    let (kept_ids, receipt) = lessons::sieve_once(
-        &mut cache,
-        &fixture.state,
-        &request,
-        &[&candidate],
-        now_ms() + CONTEXT_BUDGET_MS,
-        CancellationToken::new(),
-    )
-    .await;
-    assert!(kept_ids.is_none());
-    assert_eq!(receipt["status"], "disabled");
+#[test]
+fn judge_deadline_respects_commit_reserve() {
     assert!(judge_deadline(now_ms() + COMMIT_RESERVE_MS).is_none());
     assert!(judge_deadline(now_ms() + COMMIT_RESERVE_MS + 500).is_some());
 }
@@ -493,36 +482,10 @@ fn plan_receipt_keeps_choice_numbers_and_drops_text() {
     assert!(!receipt.to_string().contains("harbor"));
 }
 
-#[test]
-fn a_sieve_rejection_cannot_remove_pins_or_mix_families_with_the_same_id() {
-    let pinned = lessons::Lesson {
-        id: 7,
-        family: "writing".into(),
-        body: "Find the right word".into(),
-    };
-    let other = lessons::Lesson {
-        id: 7,
-        family: "coding".into(),
-        body: "Inspect the raw input".into(),
-    };
-    let selection = || lessons::Selection {
-        pinned: vec![&pinned],
-        contextual: vec![&other],
-    };
-    let mut warnings = AssemblyWarnings::default();
-    let none = std::collections::HashSet::new();
-    let rules = materials::lessons(selection(), Some(&none), &mut warnings).unwrap();
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0]["body"], "Find the right word");
-    let both = materials::lessons(selection(), None, &mut warnings).unwrap();
-    assert_eq!(both[0]["id"], "lesson:writing:7");
-    assert_eq!(both[1]["id"], "lesson:coding:7");
-}
-
 #[tokio::test]
 #[ignore = "requires ATHANOR_SUBSTRATE_TEST_DATABASE_URL with canonical migrations"]
-async fn mode_pins_survive_into_presence_and_native_guards_follow_the_resolved_turn() {
-    use protocol::RecallResolvedMode::{Conversation, Mixed, Quiet, Work};
+async fn native_guards_follow_the_resolved_turn_and_never_paste_lessons_verbatim() {
+    use protocol::RecallResolvedMode::{Conversation, Quiet, Work};
     let url = std::env::var("ATHANOR_SUBSTRATE_TEST_DATABASE_URL").unwrap();
     let lower = url.to_ascii_lowercase();
     assert!(!lower.contains("solarisael_memory") && !lower.contains("solarisael-house"));
@@ -547,7 +510,7 @@ async fn mode_pins_survive_into_presence_and_native_guards_follow_the_resolved_t
     .unwrap();
     sqlx::query("INSERT INTO pg_temp.lessons (id,lesson_key,title,lesson,always_on,tags,condition,interrupt_mode) VALUES
         (36,'coding','Work only','Code rule',true,'{}','{}',null),
-        (37,'writing','Rerank','Optional advice',false,'{contextual,recall-mode:work,recall-mode:mixed}','{}',null),
+        (37,'coding','Untagged trigger','Untagged guard',false,'{ttsr-approved}','{unsafe}','block'),
         (38,'writing','Both','Pinned and guarded',true,'{ttsr-approved,recall-mode:conversation,contextual}','{specific}','remind'),
         (39,'coding','Trigger','Guard only',false,'{ttsr-approved,recall-mode:work}','{refuse}','block'),
         (40,'design','Invalid','Mistyped mode',true,'{recall-mode:auto}','{}',null)")
@@ -571,38 +534,29 @@ async fn mode_pins_survive_into_presence_and_native_guards_follow_the_resolved_t
     );
     assert!(plan.corrected_rules(Conversation).is_none());
     assert_eq!(plan.corrected_rules(Quiet), Some(json!([])));
-    assert_eq!(
-        plan.corrected_rules(Work).unwrap()[0]["rule"]["path"],
-        "athanor://lessons/coding/39"
-    );
-    let work = plan.for_mode(Work);
-    assert_eq!(work.pinned.iter().map(|l| l.id).collect::<Vec<_>>(), [36]);
-    assert_eq!(
-        work.contextual.iter().map(|l| l.id).collect::<Vec<_>>(),
-        [37]
-    );
-    assert!(plan.for_mode(Conversation).contextual.is_empty());
-    assert!(plan.for_mode(Quiet).pinned.is_empty());
-    assert_eq!(plan.for_mode(Mixed).pinned.len(), 35);
-    assert_eq!(plan.for_mode(Mixed).contextual[0].id, 37);
+    let work_rules = plan.corrected_rules(Work).unwrap();
+    let work_paths: Vec<&str> = work_rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["rule"]["path"].as_str())
+        .collect();
+    assert!(work_paths.contains(&"athanor://lessons/coding/37"));
+    assert!(work_paths.contains(&"athanor://lessons/coding/39"));
+
     let prepared = prepare_inner(&fixture.state, &fixture.meta, request)
         .await
         .unwrap();
-    let rendered = prepared["turns"].to_string();
-    for n in 1..=35 {
-        assert!(
-            rendered.contains(&format!("Standing instruction {n}.")),
-            "missing pin {n}"
-        );
-    }
-    assert_eq!(rendered.matches("Pinned and guarded").count(), 1);
+    let appendix = text(&prepared["system_prompt_appendix"]["text"]);
     for excluded in [
+        "Standing instruction 1.",
         "Code rule",
         "Guard only",
-        "Optional advice",
+        "Untagged guard",
         "Mistyped mode",
     ] {
-        assert!(!rendered.contains(excluded));
+        assert!(!appendix.contains(excluded));
+        assert!(!prepared["turns"].to_string().contains(excluded));
     }
     let worker = lesson_plan(&fixture.state,fixture.meta.clone(),json!({
         "turnId":"worker","activeProject":null,"managerAvailable":true,"deadline":now_ms()+CONTEXT_BUDGET_MS,
@@ -612,41 +566,6 @@ async fn mode_pins_survive_into_presence_and_native_guards_follow_the_resolved_t
     assert_eq!(envelope["result"]["rules"], first["rules"]);
     assert!(!envelope.to_string().contains("Standing instruction"));
     pool.close().await;
-}
-
-#[tokio::test]
-async fn a_sieve_retry_keeps_the_first_decision_after_policy_changes() {
-    let fixture = Fixture::new();
-    let request: ContextPrepareRequest =
-        serde_json::from_value(fixture.request("first").await).unwrap();
-    let candidate = lessons::Lesson {
-        id: 1,
-        family: "writing".into(),
-        body: "a contextual rule".into(),
-    };
-    let mut cache = lessons::SieveCache::default();
-    let first = lessons::sieve_once(
-        &mut cache,
-        &fixture.state,
-        &request,
-        &[&candidate],
-        now_ms() + CONTEXT_BUDGET_MS,
-        CancellationToken::new(),
-    )
-    .await;
-    crate::store::atomic_json_write(&fixture.state.config.room_dir.join(".athanor-room.json"),
-        &json!({"jevLessons":{"mode":"active","provider":"typesafe","grant":{"purpose":"lesson-sieve","allowPrivateLessonPackets":true,"policyRevision":"test"}}})).unwrap();
-    let retry = lessons::sieve_once(
-        &mut cache,
-        &fixture.state,
-        &request,
-        &[&candidate],
-        now_ms() + CONTEXT_BUDGET_MS,
-        CancellationToken::new(),
-    )
-    .await;
-    assert_eq!(retry.1, first.1);
-    assert_eq!(coverage(&fixture.state).await["lessons"]["turns"], 1);
 }
 
 #[tokio::test]
@@ -990,8 +909,7 @@ async fn operator_card_is_reselected_when_embodiment_rotates_the_frame() {
             .unwrap();
 
         assert!(
-            first["turns"]
-                .to_string()
+            text(&first["system_prompt_appendix"]["text"])
                 .contains("Standing fact selected from PostgreSQL.")
         );
 
@@ -1138,7 +1056,7 @@ async fn lost_native_presence_invalidates_replay_and_credential_gating_uses_the_
 }
 
 #[tokio::test]
-async fn a_closed_frame_keeps_the_turns_already_sent() {
+async fn a_closed_frame_mid_turn_replaces_presence_without_duplicate_append() {
     let fixture = Fixture::new();
     let capabilities = Capabilities {
         automatic_recall: false,
@@ -1153,9 +1071,8 @@ async fn a_closed_frame_keeps_the_turns_already_sent() {
     let before = prepare_inner(&fixture.state, &fixture.meta, request)
         .await
         .unwrap();
-    let sent_boat_blocks = before["turns"][1]["blocks"].as_array().unwrap().clone();
 
-    // The boat closes the frame in the middle of its own turn.
+    // Sleep closes the Presence frame in the middle of the turn.
     fixture.state.runtime.lock().await.presence = PresenceRuntime::default();
     let mut request = fixture.request_for("boat", capabilities, true).await;
     request["visibleTurnIds"] = json!(["first", "boat"]);
@@ -1165,8 +1082,27 @@ async fn a_closed_frame_keeps_the_turns_already_sent() {
 
     assert_eq!(after["invalidationReason"], "presence-frame-unavailable");
     assert_eq!(after["turns"][0], before["turns"][0]);
-    let boat_blocks = after["turns"][1]["blocks"].as_array().unwrap();
-    assert_eq!(boat_blocks[..sent_boat_blocks.len()], sent_boat_blocks[..]);
+    assert_eq!(
+        after["system_prompt_appendix"]["hash"],
+        before["system_prompt_appendix"]["hash"]
+    );
+    assert!(after["turn_message"].is_null());
+
+    let boat_presence: Vec<&Value> = after["turns"][1]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["kind"] == "presence-context")
+        .collect();
+    assert_eq!(
+        boat_presence.len(),
+        1,
+        "sleep mid-turn must replace the stale Presence block, never duplicate it"
+    );
+    assert_ne!(
+        boat_presence[0]["details"]["contractId"],
+        before["presenceSettlement"]["contractId"]
+    );
     assert!(
         fixture
             .state
@@ -1523,7 +1459,7 @@ fn evidence_block(kind: BlockKind, content: &str) -> Block {
 }
 
 #[test]
-fn dynamic_snapshots_preserve_sent_blocks_and_use_only_current_evidence() {
+fn dynamic_retirement_physically_removes_superseded_blocks_without_accumulating() {
     let mut saved = SavedSession::default();
     cache::merge(
         &mut saved,
@@ -1534,7 +1470,6 @@ fn dynamic_snapshots_preserve_sent_blocks_and_use_only_current_evidence() {
             evidence_block(BlockKind::PresenceContext, "first contract"),
         ],
     );
-    let first_bytes = serde_json::to_vec(&saved.turns[0]).unwrap();
     cache::merge(
         &mut saved,
         "second",
@@ -1550,7 +1485,6 @@ fn dynamic_snapshots_preserve_sent_blocks_and_use_only_current_evidence() {
             .content,
         "first subject"
     );
-    assert_eq!(serde_json::to_vec(&saved.turns[0]).unwrap(), first_bytes);
     assert_eq!(
         cache::latest(&saved, BlockKind::PresenceContext)
             .unwrap()
@@ -1558,6 +1492,13 @@ fn dynamic_snapshots_preserve_sent_blocks_and_use_only_current_evidence() {
         "second contract"
     );
     assert!(cache::latest_for_turn(&saved, "first", BlockKind::PresenceContext).is_none());
+    assert!(
+        !saved.turns[0]
+            .blocks
+            .iter()
+            .any(|block| block.kind == BlockKind::PresenceContext),
+        "superseded presence block must be physically removed from earlier turns"
+    );
 
     cache::merge(
         &mut saved,
@@ -1569,19 +1510,18 @@ fn dynamic_snapshots_preserve_sent_blocks_and_use_only_current_evidence() {
     );
 
     assert_eq!(saved.turns.len(), 2);
-    assert_eq!(serde_json::to_vec(&saved.turns[0]).unwrap(), first_bytes);
-    assert_eq!(saved.turns[1].blocks.len(), 3);
+    assert_eq!(saved.turns[0].blocks.len(), 1);
+    assert_eq!(saved.turns[0].blocks[0].kind, BlockKind::RoomContext);
+    assert_eq!(saved.turns[1].blocks.len(), 2);
     assert_eq!(
         cache::latest(&saved, BlockKind::RecallContext)
             .unwrap()
             .content,
         "new subject"
     );
-    let sent_bytes = serde_json::to_vec(&saved.turns).unwrap();
-    let second_bytes = serde_json::to_vec(&saved.turns[1].blocks).unwrap();
     assert!(cache::retire_recall(&mut saved));
     assert!(!cache::retire_recall(&mut saved));
-    assert_eq!(serde_json::to_vec(&saved.turns).unwrap(), sent_bytes);
+    assert!(saved.turns[1].blocks.is_empty());
     assert!(!cache::has_kind(&saved, BlockKind::RecallContext));
     assert!(!cache::has_kind(&saved, BlockKind::PresenceContext));
     assert_eq!(
@@ -1600,11 +1540,7 @@ fn dynamic_snapshots_preserve_sent_blocks_and_use_only_current_evidence() {
         ],
     );
 
-    assert_eq!(serde_json::to_vec(&saved.turns[0]).unwrap(), first_bytes);
-    assert_eq!(
-        serde_json::to_vec(&saved.turns[1].blocks[..3]).unwrap(),
-        second_bytes
-    );
+    assert_eq!(saved.turns[1].blocks.len(), 2);
     assert_eq!(
         cache::latest(&saved, BlockKind::RecallContext)
             .unwrap()
@@ -1636,7 +1572,6 @@ async fn skipped_retrieval_preserves_one_evidence_snapshot_without_promoting_it_
             "Current topical evidence",
         )],
     );
-    let first_bytes = serde_json::to_vec(&serde_json::to_value(&saved.turns[0]).unwrap()).unwrap();
     cache::commit(&fixture.state, &fixture.meta.sender_session, saved).unwrap();
     drop(context);
     *fixture.state.context_sessions.lock().await = ContextSessions::default();
@@ -1646,10 +1581,6 @@ async fn skipped_retrieval_preserves_one_evidence_snapshot_without_promoting_it_
     let result = prepare_inner(&fixture.state, &fixture.meta, request)
         .await
         .unwrap();
-    assert_eq!(
-        serde_json::to_vec(&result["turns"][0]).unwrap(),
-        first_bytes
-    );
     let blocks = result["turns"]
         .as_array()
         .unwrap()
@@ -1667,9 +1598,9 @@ async fn skipped_retrieval_preserves_one_evidence_snapshot_without_promoting_it_
         .iter()
         .filter(|block| block["kind"] == "presence-context")
         .collect::<Vec<_>>();
-    assert_eq!(presence.len(), 2);
-    assert_eq!(presence[1]["details"]["turnId"], "second");
-    assert!(!text(&presence[1]["content"]).contains("Current topical evidence"));
+    assert_eq!(presence.len(), 1);
+    assert_eq!(presence[0]["details"]["turnId"], "second");
+    assert!(!text(&presence[0]["content"]).contains("Current topical evidence"));
     let recall = blocks
         .iter()
         .find(|block| block["kind"] == "recall-context")
@@ -1693,13 +1624,11 @@ async fn skipped_retrieval_preserves_one_evidence_snapshot_without_promoting_it_
     drop(context);
     *fixture.state.context_sessions.lock().await = ContextSessions::default();
     let persisted = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    assert_eq!(
-        serde_json::to_vec(&serde_json::to_value(&persisted.turns).unwrap()).unwrap(),
-        serde_json::to_vec(&result["turns"]).unwrap()
-    );
     assert!(cache::latest(&persisted, BlockKind::RecallContext).is_none());
     assert!(cache::latest(&persisted, BlockKind::PresenceContext).is_none());
     assert!(cache::has_kind(&persisted, BlockKind::RoomContext));
+    assert!(persisted.system_prompt_appendix.is_none());
+    assert!(persisted.last_turn_hash.is_none());
 }
 
 #[tokio::test]
@@ -1804,7 +1733,6 @@ async fn recall_retirement_survives_an_uncommitted_assembly_timeout_and_restart(
             evidence_block(BlockKind::PresenceContext, "Retired turn contract"),
         ],
     );
-    let sent_bytes = serde_json::to_vec(&saved.turns).unwrap();
     cache::commit(&fixture.state, &fixture.meta.sender_session, &saved).unwrap();
     let mut context = session(&fixture.state, &fixture.meta.sender_session).await;
     context.saved = Some(saved.clone());
@@ -1816,20 +1744,20 @@ async fn recall_retirement_survives_an_uncommitted_assembly_timeout_and_restart(
     .await;
 
     assert!(expired.is_err());
-    assert_eq!(
-        serde_json::to_vec(&context.saved.as_ref().unwrap().turns).unwrap(),
-        sent_bytes
-    );
     assert!(!cache::has_kind(
         context.saved.as_ref().unwrap(),
         BlockKind::RecallContext
     ));
+    assert!(!cache::has_kind(
+        context.saved.as_ref().unwrap(),
+        BlockKind::PresenceContext
+    ));
     drop(context);
     *fixture.state.context_sessions.lock().await = ContextSessions::default();
     let restored = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    assert_eq!(serde_json::to_vec(&restored.turns).unwrap(), sent_bytes);
     assert!(!cache::has_kind(&restored, BlockKind::RecallContext));
     assert!(!cache::has_kind(&restored, BlockKind::PresenceContext));
+    assert_eq!(restored.turns[0].blocks.len(), 1);
     assert_eq!(
         cache::latest(&restored, BlockKind::RoomContext)
             .unwrap()
@@ -1853,10 +1781,7 @@ async fn recall_retirement_survives_an_uncommitted_assembly_timeout_and_restart(
             .content,
         "Recovered subject"
     );
-    assert_eq!(
-        serde_json::to_vec(&recovered.turns[..1]).unwrap(),
-        sent_bytes
-    );
+    assert_eq!(recovered.turns[0].blocks.len(), 1);
 }
 
 #[tokio::test]
@@ -1898,7 +1823,7 @@ async fn existing_memo_without_retirement_metadata_replays_without_a_format_cuto
 }
 
 #[tokio::test]
-async fn quiet_prepare_preserves_sent_turns_and_supersedes_retired_recall() {
+async fn quiet_prepare_retires_recall_without_empty_working_set_supersession_notice() {
     let fixture = Fixture::new();
     let request = fixture.request("first").await;
     prepare_inner(&fixture.state, &fixture.meta, request)
@@ -1914,7 +1839,6 @@ async fn quiet_prepare_preserves_sent_turns_and_supersedes_retired_recall() {
             "Retired topical evidence",
         )],
     );
-    let first_bytes = serde_json::to_vec(&serde_json::to_value(&saved.turns[0]).unwrap()).unwrap();
     cache::commit(&fixture.state, &fixture.meta.sender_session, saved).unwrap();
     drop(context);
 
@@ -1945,28 +1869,47 @@ async fn quiet_prepare_preserves_sent_turns_and_supersedes_retired_recall() {
         .await
         .unwrap();
 
+    assert_eq!(result["system_prompt_appendix"]["mode"], "quiet");
+    let serialized = result.to_string();
+    assert!(!serialized.contains("empty-working-set"));
+    assert!(!serialized.contains("supersedes every earlier Athanor Recall working set"));
+    assert!(!serialized.contains("<athanor-memories>"));
+    assert!(!serialized.contains("Retired topical evidence"));
     assert_eq!(
-        serde_json::to_vec(&result["turns"][0]).unwrap(),
-        first_bytes
+        result["turn_message"]["text"],
+        "Mode changed from conversation to quiet."
     );
+
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    let recall = cache::latest_for_turn(&saved, "second", BlockKind::RecallContext).unwrap();
-    assert_eq!(recall.details["presentation"]["found"], false);
-    assert!(
-        recall
-            .content
-            .contains("supersedes every earlier Athanor Recall working set")
-    );
-    assert!(!recall.content.contains("Retired topical evidence"));
-    let presentation = materials::recalled(&recall.details["presentation"]);
-    assert!(presentation.is_empty());
+    assert!(cache::latest(&saved, BlockKind::RecallContext).is_none());
     let presence = cache::latest_for_turn(&saved, "second", BlockKind::PresenceContext).unwrap();
     assert!(!presence.content.contains("Retired topical evidence"));
     assert!(cache::latest_for_turn(&saved, "first", BlockKind::RecallContext).is_none());
     assert!(cache::latest_for_turn(&saved, "first", BlockKind::PresenceContext).is_none());
 
+    // Subsequent steady-state quiet turn emits null turn_message (0 bytes).
+    let mut third = fixture
+        .request_for(
+            "third",
+            Capabilities {
+                automatic_recall: true,
+                top_level: true,
+            },
+            false,
+        )
+        .await;
+    third["visibleTurnIds"] = json!(["first", "second", "third"]);
+    let steady = prepare_inner(&fixture.state, &fixture.meta, third)
+        .await
+        .unwrap();
+    assert!(steady["turn_message"].is_null());
+    assert_eq!(
+        steady["system_prompt_appendix"]["hash"],
+        result["system_prompt_appendix"]["hash"]
+    );
+
     let mut request = fixture.request("first").await;
-    request["visibleTurnIds"] = json!(["first", "second"]);
+    request["visibleTurnIds"] = json!(["first", "second", "third"]);
     let historical = prepare_inner(&fixture.state, &fixture.meta, request)
         .await
         .unwrap();
@@ -1975,17 +1918,14 @@ async fn quiet_prepare_preserves_sent_turns_and_supersedes_retired_recall() {
     assert!(historical["invalidationReason"].is_null());
     assert!(historical["presenceSettlement"].is_null());
     assert!(historical["presenceSettledContractId"].is_null());
-    assert_eq!(
-        serde_json::to_vec(&historical["turns"]).unwrap(),
-        serde_json::to_vec(&result["turns"]).unwrap()
-    );
+    assert!(historical["turn_message"].is_null());
 }
 
 #[tokio::test]
 async fn retired_history_survives_host_restart_and_replay_prunes_only_invisible_turns() {
     let mut fixture = Fixture::new();
     let request = fixture.request("first").await;
-    let first = prepare_inner(&fixture.state, &fixture.meta, request)
+    prepare_inner(&fixture.state, &fixture.meta, request)
         .await
         .unwrap();
     let mut request = fixture.request("second").await;
@@ -1994,9 +1934,12 @@ async fn retired_history_survives_host_restart_and_replay_prunes_only_invisible_
         .await
         .unwrap();
 
-    assert_eq!(
-        serde_json::to_vec(&second["turns"][0]).unwrap(),
-        serde_json::to_vec(&first["turns"][0]).unwrap()
+    assert!(
+        second["turns"][0]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|block| block["kind"] != "presence-context")
     );
     let mut request = fixture.request("first").await;
     request["visibleTurnIds"] = json!(["first", "second"]);
@@ -2036,13 +1979,10 @@ async fn retired_history_survives_host_restart_and_replay_prunes_only_invisible_
     assert!(restarted["invalidationReason"].is_null());
     assert!(restarted["presenceSettlement"].is_null());
     assert!(restarted["presenceSettledContractId"].is_null());
-    assert_eq!(
-        serde_json::to_vec(&restarted["turns"]).unwrap(),
-        serde_json::to_vec(&second["turns"]).unwrap()
-    );
+    assert!(restarted["system_prompt_appendix"].is_object());
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
     assert!(!cache::has_kind(&saved, BlockKind::PresenceContext));
-    assert_eq!(saved.retired_dynamic_through.len(), 2);
+    assert!(saved.retired_dynamic_through.is_empty());
 
     let request = fixture.request("second").await;
     let pruned = prepare_inner(&fixture.state, &fixture.meta, request)
@@ -2051,15 +1991,11 @@ async fn retired_history_survives_host_restart_and_replay_prunes_only_invisible_
 
     assert_eq!(pruned["replayed"], true);
     assert_eq!(pruned["turns"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        serde_json::to_vec(&pruned["turns"][0]).unwrap(),
-        serde_json::to_vec(&second["turns"][1]).unwrap()
-    );
+    assert_eq!(pruned["turns"][0]["turnId"], "second");
+    assert!(pruned["turns"][0]["blocks"].as_array().unwrap().is_empty());
     let persisted = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
     assert_eq!(persisted.turns.len(), 1);
     assert_eq!(persisted.turns[0].turn_id, "second");
-    assert!(!persisted.retired_dynamic_through.contains_key("first"));
-    assert!(persisted.retired_dynamic_through.contains_key("second"));
 
     let mut request = fixture.request("first").await;
     request["visibleTurnIds"] = json!(["second", "first"]);
@@ -2089,7 +2025,6 @@ async fn pruning_newest_dynamic_turns_does_not_reactivate_superseded_evidence() 
             evidence_block(BlockKind::PresenceContext, "Original contract"),
         ],
     );
-    let first_bytes = serde_json::to_vec(&saved.turns[0]).unwrap();
     cache::merge(
         &mut saved,
         "second",
@@ -2115,7 +2050,6 @@ async fn pruning_newest_dynamic_turns_does_not_reactivate_superseded_evidence() 
         "Second contract"
     );
     assert!(cache::prune(&mut restored, &["first".into()]));
-    assert_eq!(serde_json::to_vec(&restored.turns[0]).unwrap(), first_bytes);
     assert!(cache::has_kind(&restored, BlockKind::RecallContext));
     assert!(!cache::has_kind(&restored, BlockKind::PresenceContext));
 
@@ -2142,13 +2076,11 @@ async fn pruning_newest_dynamic_turns_does_not_reactivate_superseded_evidence() 
     let mut restored =
         cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
 
-    assert_eq!(serde_json::to_vec(&restored.turns[0]).unwrap(), first_bytes);
     assert!(cache::has_kind(&restored, BlockKind::RoomContext));
     assert!(!cache::has_kind(&restored, BlockKind::RecallContext));
     assert!(!cache::has_kind(&restored, BlockKind::PresenceContext));
     assert!(cache::latest_for_turn(&restored, "first", BlockKind::PresenceContext).is_none());
-    assert_eq!(restored.retired_dynamic_through.len(), 1);
-    assert!(restored.retired_dynamic_through.contains_key("first"));
+    assert!(restored.retired_dynamic_through.is_empty());
     assert!(!cache::prune(&mut restored, &["first".into()]));
 }
 
@@ -2158,45 +2090,60 @@ async fn presence_pulse_reloads_mid_session_when_edited_or_removed() {
     let pulse_path = fixture.state.config.room_dir.join("presence-pulse.md");
     std::fs::write(&pulse_path, "First pulse: warm table.\n").unwrap();
 
-    let first = prepare_inner(&fixture.state, &fixture.meta, fixture.request("first").await)
-        .await
-        .unwrap();
-    let first_bytes = serde_json::to_vec(&first["turns"][0]).unwrap();
+    let first = prepare_inner(
+        &fixture.state,
+        &fixture.meta,
+        fixture.request("first").await,
+    )
+    .await
+    .unwrap();
+    let first_hash = text(&first["system_prompt_appendix"]["hash"]).to_owned();
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    let first_presence = cache::latest_for_turn(&saved, "first", BlockKind::PresenceContext).unwrap();
-    let first_frame_id = first_presence.details["frameId"].as_str().unwrap().to_owned();
+    let first_presence =
+        cache::latest_for_turn(&saved, "first", BlockKind::PresenceContext).unwrap();
+    let first_frame_id = first_presence.details["frameId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    assert!(first_presence.content.contains("First pulse: warm table."));
+    assert!(text(&first["system_prompt_appendix"]["text"]).contains("First pulse: warm table."));
 
-    // Edit presence-pulse.md mid-session; next turn must reload it without wiping sent turns.
+    // Edit presence-pulse.md mid-session; next turn must refresh the appendix and rotate the frame.
     std::fs::write(&pulse_path, "Second pulse: quiet focus.\n").unwrap();
     let mut second_request = fixture.request("second").await;
     second_request["visibleTurnIds"] = json!(["first", "second"]);
     let second = prepare_inner(&fixture.state, &fixture.meta, second_request)
         .await
         .unwrap();
+    let second_hash = text(&second["system_prompt_appendix"]["hash"]).to_owned();
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    let second_presence = cache::latest_for_turn(&saved, "second", BlockKind::PresenceContext).unwrap();
-    let second_frame_id = second_presence.details["frameId"].as_str().unwrap().to_owned();
+    let second_presence =
+        cache::latest_for_turn(&saved, "second", BlockKind::PresenceContext).unwrap();
+    let second_frame_id = second_presence.details["frameId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     assert_eq!(second["invalidationReason"], "presence-pulse-changed");
     assert_ne!(second_frame_id, first_frame_id);
-    assert_eq!(serde_json::to_vec(&second["turns"][0]).unwrap(), first_bytes);
-    assert!(second_presence.content.contains("Second pulse: quiet focus."));
-    assert!(!second_presence.content.contains("First pulse: warm table."));
+    assert_ne!(second_hash, first_hash);
+    assert!(text(&second["system_prompt_appendix"]["text"]).contains("Second pulse: quiet focus."));
+    assert!(!text(&second["system_prompt_appendix"]["text"]).contains("First pulse: warm table."));
 
-    // Unchanged pulse on the next turn must not rotate again.
+    // Unchanged pulse on the next turn keeps the appendix hash frozen and does not rotate.
     let mut third_request = fixture.request("third").await;
     third_request["visibleTurnIds"] = json!(["first", "second", "third"]);
     let third = prepare_inner(&fixture.state, &fixture.meta, third_request)
         .await
         .unwrap();
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    let third_presence = cache::latest_for_turn(&saved, "third", BlockKind::PresenceContext).unwrap();
+    let third_presence =
+        cache::latest_for_turn(&saved, "third", BlockKind::PresenceContext).unwrap();
 
     assert!(third["invalidationReason"].is_null());
     assert_eq!(third_presence.details["frameId"], second_frame_id);
-    assert!(third_presence.content.contains("Second pulse: quiet focus."));
+    assert_eq!(text(&third["system_prompt_appendix"]["hash"]), second_hash);
+    assert!(text(&third["system_prompt_appendix"]["text"]).contains("Second pulse: quiet focus."));
 
     // Removing presence-pulse.md mid-session drops the old pulse on the next turn.
     std::fs::remove_file(&pulse_path).unwrap();
@@ -2205,9 +2152,430 @@ async fn presence_pulse_reloads_mid_session_when_edited_or_removed() {
     let fourth = prepare_inner(&fixture.state, &fixture.meta, fourth_request)
         .await
         .unwrap();
-    let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
-    let fourth_presence = cache::latest_for_turn(&saved, "fourth", BlockKind::PresenceContext).unwrap();
+    let fourth_hash = text(&fourth["system_prompt_appendix"]["hash"]).to_owned();
 
     assert_eq!(fourth["invalidationReason"], "presence-pulse-changed");
-    assert!(!fourth_presence.content.contains("Second pulse: quiet focus."));
+    assert_ne!(fourth_hash, second_hash);
+    assert!(
+        !text(&fourth["system_prompt_appendix"]["text"]).contains("Second pulse: quiet focus.")
+    );
+}
+
+#[tokio::test]
+async fn system_prompt_appendix_forbids_red_team_boilerplate_and_isolates_work_mode() {
+    const FORBIDDEN: &[&str] = &[
+        "This Presence contract applies only",
+        "All earlier Presence turn contracts have expired",
+        "Capabilities the Host proved",
+        "This is hidden LLM context only",
+        "Must enact:",
+        "Guards:",
+        "Presence turn contract:",
+        "<athanor-memories>",
+        "</athanor-memories>",
+        "<athanor-orihon>",
+        "</athanor-orihon>",
+        "<athanor-attention>",
+        "</athanor-attention>",
+    ];
+
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.state.config.room_dir.join("presence-pulse.md"),
+        "Warm peer register.\n",
+    )
+    .unwrap();
+
+    let conv = prepare_inner(&fixture.state, &fixture.meta, fixture.request("t1").await)
+        .await
+        .unwrap();
+    let conv_appendix = &conv["system_prompt_appendix"];
+    let conv_text = text(&conv_appendix["text"]);
+
+    assert_eq!(conv_appendix["mode"], "conversation");
+    assert_eq!(text(&conv_appendix["hash"]).len(), 64);
+    assert!(conv_text.contains("Room: test-room"));
+    assert!(conv_text.contains("Spirit: Test"));
+    assert!(conv_text.contains("Operator: Operator"));
+    assert!(conv_text.contains("Warm peer register."));
+    assert!(!conv_text.contains("## Work mode"));
+    assert!(!conv_text.contains("`lessons`"));
+    assert!(conv["turn_message"].is_null());
+
+    for phrase in FORBIDDEN {
+        assert!(!conv_text.contains(phrase), "appendix leaked {phrase:?}");
+        assert!(
+            !conv["turns"].to_string().contains(phrase),
+            "turns leaked {phrase:?}"
+        );
+    }
+
+    // Steady-state turn in the same mode reuses the exact same appendix hash and emits null turn_message.
+    let mut t2 = fixture.request("t2").await;
+    t2["visibleTurnIds"] = json!(["t1", "t2"]);
+    let steady = prepare_inner(&fixture.state, &fixture.meta, t2)
+        .await
+        .unwrap();
+    assert_eq!(
+        steady["system_prompt_appendix"]["hash"],
+        conv_appendix["hash"]
+    );
+    assert!(steady["turn_message"].is_null());
+
+    // Switching to work mode refreshes the appendix with a concise lessons pointer (not 37 pasted lessons).
+    let base_version = fixture.state.runtime.lock().await.policy.cursor.version;
+    command(
+        &fixture.state,
+        ClientCommand::SetRequestedMode {
+            meta: child_meta(&fixture.meta, "work", "set-mode", "recall_policy"),
+            base_version,
+            requested_mode: protocol::RecallRequestedMode::Work,
+        },
+        json!("work"),
+    )
+    .await
+    .unwrap();
+    let mut t3 = fixture.request("t3").await;
+    t3["visibleTurnIds"] = json!(["t1", "t2", "t3"]);
+    let work = prepare_inner(&fixture.state, &fixture.meta, t3)
+        .await
+        .unwrap();
+    let work_text = text(&work["system_prompt_appendix"]["text"]);
+
+    assert_eq!(work["system_prompt_appendix"]["mode"], "work");
+    assert_ne!(
+        work["system_prompt_appendix"]["hash"],
+        conv_appendix["hash"]
+    );
+    assert!(work_text.contains("## Work mode"));
+    assert!(work_text.contains("`lessons`"));
+    assert_eq!(
+        work["turn_message"]["text"],
+        "Mode changed from conversation to work."
+    );
+    assert_eq!(work["turn_message"]["customType"], "athanor-turn-context");
+
+    for phrase in FORBIDDEN {
+        assert!(
+            !work_text.contains(phrase),
+            "work appendix leaked {phrase:?}"
+        );
+    }
+
+    // Switching to mixed or quiet removes the work-mode lesson pointer.
+    for (turn, requested, expected_mode) in [
+        ("t4", protocol::RecallRequestedMode::Mixed, "mixed"),
+        ("t5", protocol::RecallRequestedMode::Quiet, "quiet"),
+    ] {
+        let base_version = fixture.state.runtime.lock().await.policy.cursor.version;
+        command(
+            &fixture.state,
+            ClientCommand::SetRequestedMode {
+                meta: child_meta(&fixture.meta, turn, "set-mode", "recall_policy"),
+                base_version,
+                requested_mode: requested,
+            },
+            json!(expected_mode),
+        )
+        .await
+        .unwrap();
+        let mut req = fixture.request(turn).await;
+        req["visibleTurnIds"] = json!(["t1", "t2", "t3", "t4", "t5"]);
+        let out = prepare_inner(&fixture.state, &fixture.meta, req)
+            .await
+            .unwrap();
+        let appendix_text = text(&out["system_prompt_appendix"]["text"]);
+
+        assert_eq!(out["system_prompt_appendix"]["mode"], expected_mode);
+        assert!(!appendix_text.contains("## Work mode"));
+        assert!(!appendix_text.contains("`lessons`"));
+
+        for phrase in FORBIDDEN {
+            assert!(
+                !appendix_text.contains(phrase),
+                "{expected_mode} leaked {phrase:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn turn_message_renders_clean_markdown_on_hits_dedups_and_returns_none_when_empty() {
+    let presentation = json!({
+        "ok": true,
+        "found": true,
+        "query": "presence redesign",
+        "source": "akasha",
+        "canonMatches": [{
+            "termKey": "Athanor",
+            "type": "project",
+            "summary": "The local memory and continuity host.",
+            "truncated": false,
+            "files": []
+        }],
+        "retrievalCandidates": [{
+            "memory_id": 88,
+            "title": "Prompt caching breakthrough",
+            "source_path": "memory/2026-12-18.md",
+            "heading_path": "Caching",
+            "excerpt": "Moving identity to system prompt restored cache hits.",
+            "score": 0.91,
+            "term_coverage": {"matched": 2, "total": 2},
+            "matched_terms": ["prompt", "caching"],
+            "missing_terms": [],
+            "sources": ["semantic"],
+            "reasons": ["high cosine"]
+        }],
+        "semanticChunks": [],
+        "contentChunks": [],
+        "dateMatches": []
+    });
+
+    let recall = render::recall_markdown(&presentation).expect("non-empty recall renders");
+
+    assert!(recall.starts_with("## Recalled notes\n"));
+    assert!(recall.contains("**Athanor** (project): The local memory and continuity host."));
+    assert!(recall.contains("**Prompt caching breakthrough** (memory #88, memory/2026-12-18.md, Caching): Moving identity to system prompt restored cache hits."));
+
+    for forbidden in [
+        "matched_terms",
+        "missing_terms",
+        "term_coverage",
+        "0.91",
+        "contentChunks",
+        "semanticChunks",
+        "<athanor-memories>",
+        "</athanor-memories>",
+    ] {
+        assert!(!recall.contains(forbidden), "recall leaked {forbidden:?}");
+    }
+
+    // Empty recall, abstained Orihon, and quiet hallways all produce None.
+    assert!(render::recall_markdown(&json!({"found": false})).is_none());
+    assert!(
+        render::orihon_markdown(&json!({
+            "found": true,
+            "selection": {"status": "abstained"},
+            "pages": [],
+            "candidates": [{"turnNo": 3, "text": "irrelevant"}]
+        }))
+        .is_none()
+    );
+    assert!(
+        render::hallway_bell_markdown(
+            &json!({"ok": true, "hallways": [{"hallway": "guild-hall", "unread": 0, "mentions": 0}]}),
+            "kodo"
+        )
+        .is_none()
+    );
+
+    // Content-hash dedup suppresses identical turn messages and emits on change.
+    let first = render::turn_message(&[Some(&recall)], None).expect("first emission");
+    assert_eq!(first.custom_type, "athanor-turn-context");
+    assert_eq!(first.hash.len(), 64);
+    assert!(render::turn_message(&[Some(&recall)], Some(&first.hash)).is_none());
+    assert!(render::turn_message(&[None, Some("   ")], None).is_none());
+
+    let bell = render::hallway_bell_markdown(
+        &json!({"ok": true, "hallways": [{"hallway": "guild-hall", "unread": 2, "mentions": 1}]}),
+        "kodo",
+    )
+    .expect("unread hallway renders");
+    assert!(bell.contains("## Hallway"));
+    assert!(bell.contains("- guild-hall: 2 unread; 1 mention pending for kodo"));
+    assert!(!bell.contains("<athanor-attention>"));
+
+    let second = render::turn_message(&[Some(&recall), Some(&bell)], Some(&first.hash))
+        .expect("changed content emits");
+    assert_ne!(second.hash, first.hash);
+}
+
+#[tokio::test]
+async fn saved_turns_never_accumulates_multiple_presence_walls_across_many_turns() {
+    let fixture = Fixture::new();
+    let mut visible = Vec::new();
+
+    for index in 1..=6 {
+        let turn_id = format!("turn-{index}");
+        visible.push(turn_id.clone());
+        let mut request = fixture.request(&turn_id).await;
+        request["visibleTurnIds"] = json!(visible);
+        let prepared = prepare_inner(&fixture.state, &fixture.meta, request)
+            .await
+            .unwrap();
+        let presence_count = prepared["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|turn| turn["blocks"].as_array().unwrap())
+            .filter(|block| block["kind"] == "presence-context")
+            .count();
+
+        assert_eq!(
+            presence_count, 1,
+            "turn {index} must keep only one active presence-context block, not accumulate {index}"
+        );
+    }
+
+    // Legacy on-disk cache files carrying retiredDynamicThrough are physically compacted on load.
+    let legacy_path = cache::file(&fixture.state, &fixture.meta.sender_session);
+    crate::store::atomic_json_write(
+        &legacy_path,
+        &json!({
+            "version": 2,
+            "turns": [
+                {
+                    "turnId": "turn-1",
+                    "blocks": [
+                        {"kind": "room-context", "content": "Room: test-room", "details": null, "timestamp": 1},
+                        {"kind": "recall-context", "content": "stale recall", "details": null, "timestamp": 1},
+                        {"kind": "presence-context", "content": "stale presence", "details": null, "timestamp": 1}
+                    ]
+                }
+            ],
+            "retiredDynamicThrough": {"turn-1": {"recall": 3, "presence": 3}}
+        }),
+    )
+    .unwrap();
+    let normalized = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+
+    assert!(normalized.retired_dynamic_through.is_empty());
+    assert_eq!(normalized.turns[0].blocks.len(), 1);
+    assert_eq!(normalized.turns[0].blocks[0].kind, BlockKind::RoomContext);
+}
+
+#[test]
+fn coding_and_design_ttsr_triggers_are_suppressed_in_conversation_and_quiet_modes() {
+    use protocol::RecallResolvedMode::{Conversation, Mixed, Quiet, Work};
+
+    fn trigger_row(id: i64, family: &str, tags: &[&str]) -> akasha::LessonRecord {
+        akasha::LessonRecord {
+            id,
+            family: family.into(),
+            kind_path: format!("{family}/general"),
+            scope: "house".into(),
+            project: None,
+            voice: None,
+            register: Vec::new(),
+            shape: None,
+            stage: Vec::new(),
+            title: format!("Guard {id}"),
+            lesson: format!("Body {id}"),
+            trigger_context: None,
+            proof_pattern: None,
+            example_text: None,
+            example_command: None,
+            writers: Vec::new(),
+            tools: Vec::new(),
+            negation_of: None,
+            language_keys: Vec::new(),
+            technology_keys: Vec::new(),
+            thread_keys: Vec::new(),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            always_on: false,
+            condition: vec!["reject".into()],
+            ast_condition: Vec::new(),
+            trigger_scope: vec!["text".into()],
+            interrupt_mode: Some("block".into()),
+            repeat_cooldown_secs: None,
+        }
+    }
+
+    let request = lessons::LessonPlanRequest {
+        turn_id: "turn-1".into(),
+        active_project: None,
+        manager_available: true,
+        deadline: now_ms() + CONTEXT_BUDGET_MS,
+        native_user: true,
+        capabilities: Capabilities {
+            automatic_recall: true,
+            top_level: true,
+        },
+    };
+    let rows = vec![
+        trigger_row(1, "coding", &["ttsr-approved"]),
+        trigger_row(
+            2,
+            "coding",
+            &[
+                "ttsr-approved",
+                "recall-mode:conversation",
+                "recall-mode:quiet",
+            ],
+        ),
+        trigger_row(3, "design", &["ttsr-approved"]),
+        trigger_row(4, "project", &["ttsr-approved"]),
+        trigger_row(5, "writing", &["ttsr-approved"]),
+        trigger_row(6, "writing", &["ttsr-approved", "recall-mode:conversation"]),
+    ];
+    let plan = lessons::LessonPlan::new(request, rows, Conversation, false);
+    let paths = |rules: &Value| -> Vec<String> {
+        rules
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["rule"]["path"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    // Conversation admits ONLY the explicitly conversation-tagged writing guard.
+    assert_eq!(
+        paths(&plan.response()["rules"]),
+        vec!["athanor://lessons/writing/6"]
+    );
+    // Quiet admits zero guards, even a mislabeled coding trigger.
+    assert_eq!(
+        paths(&plan.corrected_rules(Quiet).unwrap()),
+        Vec::<String>::new()
+    );
+    // Work and Mixed admit untagged coding, design, project, and writing guards.
+    for mode in [Work, Mixed] {
+        let admitted = paths(&plan.corrected_rules(mode).unwrap());
+        assert!(admitted.contains(&"athanor://lessons/coding/1".to_owned()));
+        assert!(admitted.contains(&"athanor://lessons/design/3".to_owned()));
+        assert!(admitted.contains(&"athanor://lessons/project/4".to_owned()));
+        assert!(admitted.contains(&"athanor://lessons/writing/5".to_owned()));
+        assert!(!admitted.contains(&"athanor://lessons/writing/6".to_owned()));
+    }
+}
+
+#[test]
+fn paper_boat_and_anamnesis_wake_render_without_xml_tags_even_when_clipped() {
+    let boat = render::paper_boat_markdown(&json!({
+        "found": true,
+        "id": "4471",
+        "title": "Night watch",
+        "source_path": "db-only/paper-boats/night.md",
+        "body": "Keep the table warm.",
+        "unboated": [{"id": 4472, "title": "After midnight"}]
+    }))
+    .expect("boat renders");
+    assert!(boat.starts_with("## Paper boat\n"));
+    assert!(boat.contains("Keep the table warm."));
+    assert!(boat.contains("[4472] After midnight"));
+    assert!(!boat.contains("<athanor-memories>"));
+    assert!(!boat.contains("</athanor-memories>"));
+
+    let legacy_fallback = render::paper_boat_markdown(&json!({
+        "found": true,
+        "wake_context": "<athanor-memories>\nCarry the thread.\n</athanor-memories>"
+    }))
+    .expect("legacy fallback strips XML wrappers");
+    assert!(legacy_fallback.contains("Carry the thread."));
+    assert!(!legacy_fallback.contains("<athanor-memories>"));
+    assert!(!legacy_fallback.contains("</athanor-memories>"));
+
+    let big_anamnesis = render::anamnesis_markdown(&json!({
+        "ok": true,
+        "entries": [{
+            "kind": "cycle",
+            "title": "Long cycle",
+            "active": true,
+            "counsel": "x".repeat(9_000)
+        }]
+    }));
+    assert!(big_anamnesis.starts_with("## Anamnesis counsel\n"));
+    assert!(big_anamnesis.ends_with("...[anamnesis context clipped]"));
+    assert!(!big_anamnesis.contains("<athanor-memories>"));
+    assert!(!big_anamnesis.contains("</athanor-memories>"));
 }

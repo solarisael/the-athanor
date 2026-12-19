@@ -34,11 +34,19 @@ function destinations(name: string, input: any) {
 }
 
 function carries(payload: any, packet: string) {
-  const has = (content: any) => typeof content === "string" ? content.includes(packet) :
-    Array.isArray(content) && content.some(p => ["text", "input_text"].includes(p?.type) && typeof p.text === "string" && p.text.includes(packet));
-  const messages = Array.isArray(payload?.messages) ? payload.messages : payload?.input;
-  return has(payload?.system) || has(payload?.instructions) || (Array.isArray(messages) && messages.some(m =>
-    ["user", "developer", "system"].includes(m?.role) && has(m.content)));
+  // Gemini parts carry no type; a call, response, or thought part is never prompt text.
+  const prompt = (p: any) => typeof p?.text === "string" && p.text.includes(packet) &&
+    (p.type === undefined ? !p.functionCall && !p.functionResponse && !p.thought : ["text", "input_text"].includes(p.type));
+  const has = (content: any) => {
+    if (typeof content === "string") return content.includes(packet);
+    const parts = Array.isArray(content) ? content : content?.parts;
+    return Array.isArray(parts) && parts.some(prompt);
+  };
+
+  const systems = [payload?.system, payload?.instructions, payload?.system_instruction, payload?.systemInstruction, payload?.config?.systemInstruction];
+  const turns = [payload?.messages, payload?.input, payload?.contents].filter(Array.isArray).flat();
+  return systems.some(has) || turns.some(m =>
+    (m?.type === "user_input" || ["user", "developer", "system"].includes(m?.role)) && has(m.content ?? m.parts));
 }
 
 // Install once per adapter instance. A switch of home or conversation cannot inherit an earlier admission.

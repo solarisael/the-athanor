@@ -99,16 +99,44 @@ pub(super) struct DynamicRetirement {
     presence: usize,
 }
 
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct WakeSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_boat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anamnesis_wake: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct CachedAppendix {
+    pub appendix: protocol::SystemPromptAppendix,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse_sha256: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct CachedTurnMessage {
+    pub turn_id: String,
+    pub message: protocol::TurnMessage,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct SavedSession {
     pub version: u8,
     pub turns: Vec<TurnBlocks>,
-    // Per-kind frontiers retire active material without changing sent blocks or retiring reused Recall.
+    // Retained only so older on-disk v2 caches deserialize cleanly; normalized out on load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retired_dynamic_through: BTreeMap<String, DynamicRetirement>,
     #[serde(default)]
     pub woken: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake_refresh_pending: bool,
     #[serde(default)]
     pub work: WorkEvidence,
     #[serde(default)]
@@ -119,6 +147,20 @@ pub(super) struct SavedSession {
     pub last_invalidation: Option<CacheInvalidation>,
     #[serde(default)]
     pub recall_subject: Option<RecallSubject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_snapshot: Option<WakeSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_card: Vec<String>,
+    #[serde(default)]
+    pub operator_card_loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_appendix: Option<CachedAppendix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_mode: Option<protocol::RecallResolvedMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_message: Option<CachedTurnMessage>,
 }
 
 impl Default for SavedSession {
@@ -128,11 +170,20 @@ impl Default for SavedSession {
             turns: Vec::new(),
             retired_dynamic_through: BTreeMap::new(),
             woken: false,
+            wake_refresh_pending: false,
             work: WorkEvidence::default(),
+
             identity_epoch: None,
             generation: String::new(),
             last_invalidation: None,
             recall_subject: None,
+            wake_snapshot: None,
+            operator_card: Vec::new(),
+            operator_card_loaded: false,
+            system_prompt_appendix: None,
+            last_mode: None,
+            last_turn_hash: None,
+            last_turn_message: None,
         }
     }
 }
@@ -148,7 +199,6 @@ pub(super) struct LegacyMemo {
 pub(in super::super) struct ContextSession {
     pub(super) saved: Option<SavedSession>,
     pub(super) plans: BTreeMap<String, super::lessons::LessonPlan>,
-    pub(super) sieves: super::lessons::SieveCache,
     pub(super) woken: bool,
 }
 
@@ -205,11 +255,14 @@ pub(super) fn load(
     let path = file(state, session);
     match std::fs::read(&path) {
         Ok(bytes) => {
-            let saved: SavedSession = serde_json::from_slice(&bytes)
+            let mut saved: SavedSession = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("invalid native turn cache: {error}"))?;
+
             if !matches!(saved.version, 1 | CONTEXT_VERSION) {
                 return Err("unsupported native turn cache".into());
             }
+
+            normalize_retired(&mut saved);
             Ok(saved)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => adopt(legacy, visible),
@@ -244,24 +297,36 @@ pub(super) fn commit(state: &AppState, session: &str, saved: &SavedSession) -> R
     crate::store::atomic_json_write(&file(state, session), saved)
 }
 
-fn latest_entry(saved: &SavedSession, kind: BlockKind) -> Option<(&TurnBlocks, &Block)> {
-    saved.turns.iter().rev().find_map(|turn| {
-        let frontier = if kind.dynamic() {
-            saved
-                .retired_dynamic_through
-                .get(&turn.turn_id)
-                .map_or(0, |frontier| match kind {
-                    BlockKind::RecallContext => frontier.recall,
-                    BlockKind::PresenceContext => frontier.presence,
-                    _ => 0,
-                })
-        } else {
-            0
+fn normalize_retired(saved: &mut SavedSession) {
+    if saved.retired_dynamic_through.is_empty() {
+        return;
+    }
+
+    for turn in &mut saved.turns {
+        let Some(frontier) = saved.retired_dynamic_through.get(&turn.turn_id) else {
+            continue;
         };
 
+        let mut index = 0;
+        turn.blocks.retain(|block| {
+            let current = index;
+            index += 1;
+
+            match block.kind {
+                BlockKind::RecallContext => current >= frontier.recall,
+                BlockKind::PresenceContext => current >= frontier.presence,
+                _ => true,
+            }
+        });
+    }
+
+    saved.retired_dynamic_through.clear();
+}
+
+fn latest_entry(saved: &SavedSession, kind: BlockKind) -> Option<(&TurnBlocks, &Block)> {
+    saved.turns.iter().rev().find_map(|turn| {
         turn.blocks
             .iter()
-            .skip(frontier)
             .rev()
             .find(|block| block.kind == kind)
             .map(|block| (turn, block))
@@ -301,42 +366,21 @@ fn retire_dynamic(saved: &mut SavedSession, recall: bool, presence: bool) -> boo
     }
 
     let mut changed = false;
-    for turn in &saved.turns {
-        let mut frontier = saved
-            .retired_dynamic_through
-            .get(&turn.turn_id)
-            .copied()
-            .unwrap_or_default();
-        let recall_active = recall
-            && turn
-                .blocks
-                .iter()
-                .skip(frontier.recall)
-                .any(|block| block.kind == BlockKind::RecallContext);
-        let presence_active = presence
-            && turn
-                .blocks
-                .iter()
-                .skip(frontier.presence)
-                .any(|block| block.kind == BlockKind::PresenceContext);
 
-        if !recall_active && !presence_active {
-            continue;
-        }
+    for turn in &mut saved.turns {
+        let before = turn.blocks.len();
+        turn.blocks.retain(|block| {
+            !(recall && block.kind == BlockKind::RecallContext)
+                && !(presence && block.kind == BlockKind::PresenceContext)
+        });
 
-        if recall_active {
-            frontier.recall = turn.blocks.len();
+        if turn.blocks.len() != before {
+            changed = true;
         }
-        if presence_active {
-            frontier.presence = turn.blocks.len();
-        }
-        if let Some(current) = saved.retired_dynamic_through.get_mut(&turn.turn_id) {
-            *current = frontier;
-        } else {
-            saved
-                .retired_dynamic_through
-                .insert(turn.turn_id.clone(), frontier);
-        }
+    }
+
+    if !saved.retired_dynamic_through.is_empty() {
+        saved.retired_dynamic_through.clear();
         changed = true;
     }
 

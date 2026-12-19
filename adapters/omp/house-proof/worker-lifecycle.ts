@@ -15,7 +15,7 @@ import path from "node:path";
 import { hostSessionIdentity, type HostBinding } from "./host.ts";
 import { OrganError, organFailure, requestOrgan } from "./organ.ts";
 import { requireRoomBinding, roomContext } from "./room.ts";
-import { contextBlockKind } from "./context.ts";
+import { contextBlockKind, DEFAULT_TURN_CONTEXT_TYPE } from "./context.ts";
 import { conversationText } from "./text.ts";
 import { parentContextRequest } from "./recall.ts";
 import { registerHouseTool } from "./tools.ts";
@@ -69,7 +69,7 @@ const ROOM_CONTINUITY_TOOLS = new Set([
 
 // Room-derived blocks a worker request must never carry, whichever path
 // placed them in the transcript.
-const ROOM_DERIVED_MESSAGES = new Set(["athanor-mode-door", "athanor-hallway-knock"]);
+const ROOM_DERIVED_MESSAGES = new Set(["athanor-mode-door", "athanor-hallway-knock", DEFAULT_TURN_CONTEXT_TYPE]);
 
 export type LifecycleState = "working" | "wrapping" | "handoff_only" | "retired";
 export type WorkerTaskOrigin = { id: string; batch: string; agent: string };

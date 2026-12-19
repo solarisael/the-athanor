@@ -63,16 +63,5 @@ async fn navigate(
     )
     .await?;
 
-    if value["found"] != true {
-        return Ok(None);
-    }
-    let text = value.to_string();
-
-    if text.len() > 16000 {
-        return Err("whole candidates exceed the context budget; use orihon(query)".into());
-    }
-
-    Ok(Some(format!(
-        "\n<athanor-orihon>\nConversation provenance only. Local-context candidates require reading the selected page. An abstention is not a match.\n{text}\n</athanor-orihon>"
-    )))
+    Ok(render::orihon_markdown(&value))
 }

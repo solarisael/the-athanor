@@ -6,7 +6,6 @@ import solarisaelHouseProof from "../index.ts";
 import { AFTER_HANDOFF, BOAT_REQUEST } from "../house-proof/boat-door.ts";
 import { CHAT_SAY_TYPE } from "../house-proof/chat.ts";
 import { HALLWAY_KNOCK_TYPE } from "../house-proof/knock.ts";
-import { MODE_DOOR_TYPE } from "../house-proof/mode-door.ts";
 import { WATCH_NOTICE } from "../house-proof/omp-watch.ts";
 import { CONTINUATION_TYPE } from "../house-proof/session.ts";
 import { WORKER_NOTICE_MESSAGE } from "../house-proof/worker-lifecycle.ts";
@@ -299,7 +298,7 @@ describe("Athanor row renderers", () => {
     expect(message.content).toBe(originalContent);
   });
 
-  test("all 8 displayed rows render House titles, tones, icons, and zero raw tags (even from legacy content-only rows)", () => {
+  test("all 7 displayed rows render House titles, tones, icons, and zero raw tags (even from legacy content-only rows)", () => {
     const tui = installFakePiTui();
     const cases: Array<{ type: typeof DISPLAYED_ROW_TYPES[number]; content: string; tone: string; titleContains: string }> = [
       {
@@ -343,12 +342,6 @@ describe("Athanor row renderers", () => {
         content: "Worker Neon (book b-1, instance i-2) retired with an INCOMPLETE handoff (native status aborted).\nA successor is refused.",
         tone: "warning",
         titleContains: "Worker retired · Neon",
-      },
-      {
-        type: MODE_DOOR_TYPE,
-        content: "Work mode. Before the first edit: query the coding lessons.",
-        tone: "info",
-        titleContains: "Recall mode: work",
       },
     ];
 

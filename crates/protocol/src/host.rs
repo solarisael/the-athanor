@@ -109,6 +109,7 @@ pub const CONTEXT_PREPARE: &str = "athanor.context.prepare";
 pub const CONTEXT_PREPARED: &str = "athanor.context.prepared";
 pub const CONTEXT_LESSON_PLAN: &str = "athanor.context.lesson_plan";
 pub const CONTEXT_LESSON_PLANNED: &str = "athanor.context.lesson_planned";
+pub const TURN_CONTEXT_CUSTOM_TYPE: &str = "athanor-turn-context";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,6 +140,37 @@ pub enum RecallResolvedMode {
     Work,
     Mixed,
     Quiet,
+}
+
+impl RecallResolvedMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Conversation => "conversation",
+            Self::Work => "work",
+            Self::Mixed => "mixed",
+            Self::Quiet => "quiet",
+        }
+    }
+}
+
+/// Frozen session-level system prompt appendix delivered once per session and
+/// refreshed only when identity, presence pulse, mode, or compaction changes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemPromptAppendix {
+    pub text: String,
+    pub hash: String,
+    pub mode: RecallResolvedMode,
+}
+
+/// Per-turn observational context delivered only when new content arrives and
+/// its content digest differs from the last emitted turn message.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TurnMessage {
+    pub text: String,
+    pub hash: String,
+    pub custom_type: String,
 }
 
 /// One JEV reading of the exchange: the mode a judge would retrieve under,
@@ -2646,6 +2678,65 @@ mod receipt_tests {
         assert_eq!(
             error.reason,
             "Presence command carries more than one operation payload"
+        );
+    }
+
+    #[test]
+    fn context_appendix_and_turn_message_match_wire_contract() {
+        let appendix = SystemPromptAppendix {
+            text: "## Room identity\n- Room: kodo".into(),
+            hash: "a".repeat(64),
+            mode: RecallResolvedMode::Conversation,
+        };
+        let appendix_json = serde_json::to_value(&appendix).unwrap();
+        assert_eq!(
+            appendix_json,
+            json!({
+                "text": "## Room identity\n- Room: kodo",
+                "hash": "a".repeat(64),
+                "mode": "conversation",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<SystemPromptAppendix>(appendix_json).unwrap(),
+            appendix
+        );
+        assert!(
+            serde_json::from_value::<SystemPromptAppendix>(json!({
+                "text": "x",
+                "hash": "y",
+                "mode": "work",
+                "extra": true
+            }))
+            .is_err()
+        );
+
+        let message = TurnMessage {
+            text: "## Recalled notes\n- **Note**: body".into(),
+            hash: "b".repeat(64),
+            custom_type: TURN_CONTEXT_CUSTOM_TYPE.into(),
+        };
+        let message_json = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            message_json,
+            json!({
+                "text": "## Recalled notes\n- **Note**: body",
+                "hash": "b".repeat(64),
+                "customType": "athanor-turn-context",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<TurnMessage>(message_json).unwrap(),
+            message
+        );
+        assert!(
+            serde_json::from_value::<TurnMessage>(json!({
+                "text": "x",
+                "hash": "y",
+                "customType": "athanor-turn-context",
+                "extra": 1
+            }))
+            .is_err()
         );
     }
 }

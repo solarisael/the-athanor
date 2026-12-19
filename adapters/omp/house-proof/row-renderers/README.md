@@ -40,16 +40,17 @@ renderer fails the test suite).
 | `athanor-hallway-knock` | `house-proof/knock.ts` | Spirit + Keeper | Peer room sends an authorized Hallway Knock | `accent` / `bell` | Source room header + inline hallway/thread/message/turn summary |
 | `athanor-restart-continuation` | `house-proof/restart-door.ts`, `house-proof/session.ts` | Spirit + Keeper | Verified self-restart continuation (keeper or Tern tab) | `info` / `revert` | Mode & launcher meta + recorded restart reason |
 | `athanor-worker-lifecycle-notice` | `house-proof/worker-lifecycle.ts` | Spirit + Keeper (when `display: true`) | Worker retirement (complete or incomplete handoff) or settlement failure delivered aside to parent | `info`/`user` (complete), `warning`/`warn` (incomplete), `error`/`shield-alert` (settlement failed) | Worker identity, handoff verdict, and next-step summary |
-| `athanor-mode-door` | `index.ts` (`house-proof/mode-door.ts`) | Spirit + Keeper (`display: door.rang`) | First turn or resolved Recall mode transition (`work`, `mixed`, `conversation`, `quiet`) | `info` (or `muted` for `quiet`) / `compass` | Quiet 1-line bar (`Recall mode: <to> · from <from>`) |
 
 ## 2. Hidden session rows (`display: false`) and ledger entries (`appendEntry`)
 
 Never shown as transcript cards; read only by the model or adapter hooks:
 
-- Context blocks (`house-proof/context.ts`, `index.ts:985`): `athanor-room-context`,
-  `athanor-routing-mode`, `athanor-wake-context`, `athanor-anamnesis-wake`,
-  `athanor-keyword-directive`, `athanor-hallway-bell`, `athanor-recall-context`,
-  `athanor-presence-context`.
+- Per-turn context (`house-proof/context.ts`, `house-proof/session-context.ts`):
+  `athanor-turn-context` delivers per-turn observational context through
+  `before_agent_start` on native turns. On idle wakes, `before_provider_request`
+  attaches that context to the outgoing turn without splicing session rows. The
+  session-level `system_prompt_appendix` rides in the system prompt channel and
+  never creates session rows.
 - Projected home identity (`house-proof/session.ts:1027`): `athanor-home-identity`.
 - Parent stage lessons (`house-proof/parent-lessons.ts:119`): `athanor-parent-stage-lessons`.
 - Subagent recall protocol (`house-proof/recall.ts:36`): `athanor-ask-parent`.
@@ -58,9 +59,10 @@ Never shown as transcript cards; read only by the model or adapter hooks:
   worker-side `athanor-worker-lifecycle-notice`.
 - Orihon view & notices (`house-proof/orihon/turn.ts:122,129`): `athanor-orihon-view`,
   `athanor-orihon-notice`.
-- Persisted `appendEntry` ledger records: `athanor-mode-door`,
-  `athanor-home-selection`, `athanor-worker-lifecycle`, `athanor-orihon-attempt-v1`,
+- Persisted `appendEntry` ledger records: `athanor-home-selection`,
+  `athanor-worker-lifecycle`, `athanor-orihon-attempt-v1`,
   `athanor-orihon-state-v1`.
+
 
 ## 3. Chrome, widgets, and tool results
 

@@ -1,14 +1,14 @@
-// Turn origins for context selection, memo identity, and anchored additions.
+// Turn origins for context selection and memo identity.
 // Native and queued prompts use before_agent_start; idle generated prompts do not.
-// Only the three named House doors carry generated-turn identity.
+// Only the four named House doors carry generated-turn identity.
 
-import { MODE_DOOR_TYPE } from "./mode-door.ts";
 import { messageText } from "./text.ts";
 
 export const GENERATED_TURN_ORIGINS: ReadonlyMap<string, string> = new Map([
   ["athanor-restart-continuation", "intentId"],
   ["athanor-chat-say", "sayId"],
   ["athanor-hallway-knock", "knockId"],
+  ["athanor-after-handoff", "handoffId"],
 ]);
 
 export type TurnOrigin = {
@@ -17,17 +17,31 @@ export type TurnOrigin = {
   native: boolean;
 };
 
+function trimmedDetailId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+
+  const trimmed = value.trim();
+
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function generatedTurnKey(message: any): string | null {
   if (!message || message.role !== "custom") return null;
+
   const customType = typeof message.customType === "string" ? message.customType : "";
   const field = GENERATED_TURN_ORIGINS.get(customType);
+
   if (!field) return null;
-  const id = message.details?.[field];
-  if (typeof id !== "string") return null;
-  const trimmed = id.trim();
-  if (!trimmed) return null;
-  return `${customType}:${trimmed}`;
+
+  // Pulse `/handoff` stamps `sayId` onto `athanor-after-handoff`; TUI `/handoff` stamps `handoffId`.
+  const id = trimmedDetailId(message.details?.[field])
+    ?? (customType === "athanor-after-handoff" ? trimmedDetailId(message.details?.sayId) : null);
+
+  if (!id) return null;
+
+  return `${customType}:${id}`;
 }
+
 
 
 // Stable identity per turn origin. User keys are unchanged from before the
@@ -110,40 +124,3 @@ function batchOrigin(messages: any[], prompt: string): TurnOrigin | null {
   return null;
 }
 
-export function modeDoorsByTurn(
-  messages: any[],
-  turnKeys: Map<any, string>,
-): Map<string, Record<string, any>> {
-  const doors = new Map<string, Record<string, any>>();
-  let turnId: string | undefined;
-
-  for (const message of messages) {
-    turnId = turnKeys.get(message) ?? turnId;
-
-    if (turnId && message?.role === "custom" && message.customType === MODE_DOOR_TYPE) {
-      doors.set(turnId, message);
-    }
-  }
-
-  return doors;
-}
-
-export function anchorTurnAdditions(
-  messages: any[],
-  turnKeys: Map<any, string>,
-  memo: Map<string, Array<Record<string, any>>>,
-): { messages: any[] } | undefined {
-  const output: any[] = [];
-  let inserted = false;
-  for (const message of messages) {
-    output.push(message);
-    const key = turnKeys.get(message);
-    if (!key) continue;
-    const additions = memo.get(key);
-    if (additions?.length) {
-      output.push(...additions);
-      inserted = true;
-    }
-  }
-  return inserted ? { messages: output } : undefined;
-}

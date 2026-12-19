@@ -1,65 +1,7 @@
 use super::*;
-use futures_util::FutureExt;
 use serde::Deserialize;
 
-pub(super) use super::delivery::{Lesson, LessonPlan, Selection};
-
-type SieveDecision = (Option<std::collections::HashSet<u64>>, Value);
-type SieveFuture =
-    futures_util::future::Shared<futures_util::future::BoxFuture<'static, SieveDecision>>;
-pub(super) type SieveCache = std::collections::VecDeque<(String, SieveFuture)>;
-
-pub(super) fn sieve_once(
-    cache: &mut SieveCache,
-    state: &AppState,
-    request: &ContextPrepareRequest,
-    candidates: &[&Lesson],
-    deadline: u64,
-    cancellation: CancellationToken,
-) -> SieveFuture {
-    let mut digest = Sha256::new();
-    digest.update(request.prompt.as_bytes());
-    for lesson in candidates {
-        digest.update(lesson.id.to_be_bytes());
-        digest.update(lesson.family.as_bytes());
-        digest.update(Sha256::digest(lesson.body.as_bytes()));
-    }
-    let key = format!("{}\0{:x}", request.turn_id, digest.finalize());
-    if let Some((_, decision)) = cache.iter().find(|(existing, _)| existing == &key) {
-        return decision.clone();
-    }
-    let owned_state = state.clone();
-    let query = request.prompt.clone();
-    let credential = request.credential.clone();
-    // A registry ID is unique only within its family. Jev returns positions in this packet.
-    let candidates = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, lesson)| json!({"id":index,"body":lesson.body}))
-        .collect();
-    let task = state.tasks.spawn(async move {
-        tokio::select! {
-            _ = cancellation.cancelled() => (None, json!({"status":"refused","reason":"cancelled","fallbackUsed":true})),
-            _ = owned_state.cancellation.cancelled() => (None, json!({"status":"refused","reason":"cancelled","fallbackUsed":true})),
-            decision = score_sieve(&owned_state, &query, &credential, candidates, deadline) => decision,
-        }
-    });
-    let decision = async move {
-        task.await.unwrap_or_else(|_| {
-            (
-                None,
-                json!({"status":"failed","reason":"sieve-failed","fallbackUsed":true}),
-            )
-        })
-    }
-    .boxed()
-    .shared();
-    cache.push_back((key, decision.clone()));
-    if cache.len() > 64 {
-        cache.pop_front();
-    }
-    decision
-}
+pub(super) use super::delivery::LessonPlan;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -74,6 +16,7 @@ pub(super) struct LessonPlanRequest {
 
 pub(super) async fn select(
     state: &AppState,
+    session_id: &str,
     request: LessonPlanRequest,
 ) -> Result<LessonPlan, String> {
     let rows = match state.hallway_pool.as_ref() {
@@ -87,7 +30,13 @@ pub(super) async fn select(
         None => Vec::new(),
     };
     let requires_credential = requires_credential(state, &request).await;
-    let mode = state.runtime.lock().await.policy.projection.resolved_mode;
+    let mode = state
+        .runtime
+        .lock()
+        .await
+        .policy
+        .state_for_session(session_id)
+        .resolved_mode;
 
     Ok(LessonPlan::new(request, rows, mode, requires_credential))
 }
@@ -291,63 +240,6 @@ fn language_extensions(language: &str) -> &'static [&'static str] {
         .find(|(key, _)| *key == language)
         .map(|(_, extensions)| *extensions)
         .unwrap_or_default()
-}
-
-async fn score_sieve(
-    state: &AppState,
-    query: &str,
-    credential: &Option<String>,
-    candidates: Vec<Value>,
-    deadline: u64,
-) -> SieveDecision {
-    let fallback = || {
-        (
-            None,
-            json!({"status":"failed","reason":"sieve-failed","fallbackUsed":true}),
-        )
-    };
-    let policy = judge(
-        state,
-        JudgmentRequest::RecallPolicy {
-            grant: RecallGrantKind::Lessons,
-        },
-    )
-    .await;
-    let Ok(policy) = policy else {
-        return fallback();
-    };
-    let deadline = judge_deadline(deadline);
-    if policy["approved"] == true && deadline.is_none() {
-        return (
-            None,
-            json!({"status":"refused","reason":"deadline","fallbackUsed":true}),
-        );
-    }
-    let result = judge(
-        state,
-        JudgmentRequest::RecallRerank {
-            grant: RecallGrantKind::Lessons,
-            query: query.into(),
-            context: Vec::new(),
-            retrieval_candidates: candidates,
-            rerank_candidates: None,
-            credential: credential.clone(),
-            deadline,
-            exact_candidate_indexes: Vec::new(),
-        },
-    )
-    .await;
-    let Ok(result) = result else {
-        return fallback();
-    };
-    if result["receipt"]["status"] != "active" {
-        return (None, result["receipt"].clone());
-    }
-    let keep: std::collections::HashSet<u64> = array(&result["retrievalCandidates"])
-        .iter()
-        .filter_map(|lesson| lesson["id"].as_u64())
-        .collect();
-    (Some(keep), result["receipt"].clone())
 }
 
 #[cfg(test)]

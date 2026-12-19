@@ -479,15 +479,19 @@ pub(super) async fn retrieve(
         hash,
     )
     .await?;
-    let block = found.then(|| Block {
+    let block = render::recall_markdown(presentation).map(|content| Block {
         kind: BlockKind::RecallContext,
-        content: format!("<athanor-memories>\nRoom-local Athanor Recall working set ({}; {}).\nThis working set supersedes every earlier Athanor Recall working set in this conversation; use this copy as current.\n{}\n</athanor-memories>", text(&decision["resolvedMode"]), text(&decision["refreshReason"]), serde_json::to_string_pretty(presentation).expect("Recall presentation serializes")),
-        details: json!({"found":presentation["found"],"warnings":warnings,"mode":decision["resolvedMode"],"refreshReason":decision["refreshReason"],"viewport":viewport["result"]["diagnostics"],"jev":receipt,"planning":evaluation.planning,"presentation":presentation}), timestamp: now_ms(),
+        content,
+        details: json!({"found":presentation["found"],"warnings":warnings,"mode":decision["resolvedMode"],"refreshReason":decision["refreshReason"],"viewport":viewport["result"]["diagnostics"],"jev":receipt,"planning":evaluation.planning,"presentation":presentation}),
+        timestamp: now_ms(),
     });
     if policy["mode"] != "off" && !matches!(text(&receipt["status"]), "active" | "shadow") {
         notices.push(
             "recall_jev_baseline",
-            format!("automatic Recall Jev baseline: {}", text(&receipt["reason"])),
+            format!(
+                "automatic Recall Jev baseline: {}",
+                text(&receipt["reason"])
+            ),
         );
     }
     if let Some(warning) = warnings.first() {

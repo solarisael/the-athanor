@@ -110,21 +110,32 @@ pub(super) fn operator_card(rows: Vec<OperatorCardRow>) -> Vec<Value> {
     card
 }
 
-pub(super) fn pulse(state: &AppState) -> Result<Option<Value>, String> {
+pub(super) fn read_pulse(state: &AppState) -> Result<Option<(String, String)>, String> {
     let body = match std::fs::read(state.config.room_dir.join("presence-pulse.md")) {
         Ok(body) => String::from_utf8_lossy(&body).trim().to_owned(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("Presence pulse unavailable: {error}")),
     };
+
     if body.is_empty() {
         return Ok(None);
     }
+
     let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
     let bounded = if body.encode_utf16().count() <= 4096 {
         body
     } else {
         format!("{}\n[truncated at 4096 characters]", clip(&body, 4096))
     };
+
+    Ok(Some((bounded, digest)))
+}
+
+pub(super) fn pulse(state: &AppState) -> Result<Option<Value>, String> {
+    let Some((bounded, digest)) = read_pulse(state)? else {
+        return Ok(None);
+    };
+
     Ok(Some(material(
         "relationship:presence-pulse".into(),
         json!({"kind":"identity","source":"presence-pulse.md","sha256":digest}),
@@ -136,9 +147,11 @@ pub(super) fn pulse(state: &AppState) -> Result<Option<Value>, String> {
 
 fn excerpt(body: &str, carrier: &str) -> String {
     let body = body.trim();
+
     if body.encode_utf16().count() <= 700 {
         return body.into();
     }
+
     let hard = clip(body, 700);
     let soft = hard
         .rfind(' ')
@@ -149,11 +162,22 @@ fn excerpt(body: &str, carrier: &str) -> String {
 }
 
 pub(super) fn boat(wake: &Value) -> Option<Value> {
-    let id = wake["id"].as_u64().filter(|id| *id > 0)?;
-    let body = excerpt(text(&wake["wake_context"]), "athanor-wake-context");
+    let id = wake["id"]
+        .as_i64()
+        .or_else(|| {
+            wake["id"]
+                .as_str()
+                .and_then(|value| value.trim().parse::<i64>().ok())
+        })
+        .filter(|id| *id > 0)?;
+    let source = first_text(wake, &["body", "wake_context"]);
+    let cleaned = render::strip_xml_wrappers(source);
+    let body = excerpt(&cleaned, "system appendix");
+
     if body.is_empty() {
         return None;
     }
+
     Some(material(
         format!("paper-boat:{id}"),
         json!({"kind":"paper_boat","memory_id":id}),
@@ -167,57 +191,14 @@ pub(super) fn counsel(content: &str) -> Vec<Value> {
     if content.trim().is_empty() {
         return Vec::new();
     }
+
     vec![material(
         "anamnesis:wake".into(),
         json!({"kind":"anamnesis","source":"anamnesis:wake"}),
         "counsel",
-        excerpt(content, "athanor-anamnesis-wake"),
+        excerpt(content, "system appendix"),
         800,
     )]
-}
-
-pub(super) fn lessons(
-    selected: lessons::Selection<'_>,
-    kept_ids: Option<&std::collections::HashSet<u64>>,
-    warnings: &mut AssemblyWarnings,
-) -> Result<Vec<Value>, String> {
-    // Reserve the active-spirit and response guard directives.
-    let capacity = summoning::presence::PRESENCE_MAX_DIRECTIVES - 2;
-
-    if selected.pinned.len() > capacity {
-        return Err(format!(
-            "{} pinned lessons exceed the {capacity}-lesson Presence limit",
-            selected.pinned.len()
-        ));
-    }
-
-    let contextual = selected
-        .contextual
-        .into_iter()
-        .enumerate()
-        .filter(|(index, _)| kept_ids.is_none_or(|ids| ids.contains(&(*index as u64))))
-        .map(|(_, lesson)| lesson);
-    let mut output = Vec::with_capacity(selected.pinned.len());
-
-    for lesson in selected.pinned.into_iter().chain(contextual) {
-        if output.len() == capacity {
-            warnings.push(
-                "lesson_capacity",
-                "Contextual lessons exceeded the remaining Presence slots".into(),
-            );
-            break;
-        }
-
-        output.push(material(
-            format!("lesson:{}:{}", lesson.family, lesson.id),
-            json!({"kind":"lesson","lesson_id":lesson.id,"version":"current"}),
-            "rule",
-            clip(lesson.body.trim(), 4096),
-            700,
-        ));
-    }
-
-    Ok(output)
 }
 
 pub(super) fn recalled(presentation: &Value) -> Vec<Value> {
@@ -310,141 +291,11 @@ pub(super) fn board(receipt: &Value) -> String {
     format!("## Quest board\n{}", lines.join("\n"))
 }
 
-pub(super) fn anamnesis(result: &Value) -> String {
-    if result["ok"] != true || array(&result["entries"]).is_empty() {
-        return String::new();
-    }
-    let mut lines: Vec<String> = [
-        "<athanor-memories>",
-        "Automatic Anamnesis counsel (not present-state truth).",
-        "The Cabinet is counsel, not present-state truth.",
-        "Pillars are standing places.",
-        "Active cycles are prior patterns to verify against the live turn.",
-        "Never assert a cycle is active merely because it loaded.",
-        "Fidelity: record=true-as-said; raw-material=true-as-reforged.",
-        "Source paths are citations.",
-        "",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    for entry in array(&result["entries"]) {
-        anamnesis_entry(entry, &mut lines);
-    }
-    let warnings: Vec<&str> = array(&result["warnings"])
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    if !warnings.is_empty() {
-        lines.push(format!("Warnings: {}", warnings.join(" | ")));
-    }
-    lines.push("</athanor-memories>".into());
-    let output = lines.join("\n");
-    if output.encode_utf16().count() <= 8000 {
-        return output;
-    }
-    let suffix = "\n...[anamnesis context clipped]\n</athanor-memories>";
-    format!(
-        "{}{}",
-        clip(&output, 8000 - suffix.len()).trim_end(),
-        suffix
-    )
-}
-
-fn anamnesis_entry(entry: &Value, lines: &mut Vec<String>) {
-    let kind = text(&entry["kind"]);
-    let title = text(&entry["title"]);
-    let mut tags = vec![if kind.is_empty() {
-        "entry".into()
-    } else {
-        kind.into()
-    }];
-    for key in ["fidelity", "activation"] {
-        if !text(&entry[key]).is_empty() {
-            tags.push(format!("{key}={}", text(&entry[key])));
-        }
-    }
-    tags.push(format!(
-        "state={}",
-        match entry["active"].as_bool() {
-            Some(true) => "active",
-            Some(false) => "inactive",
-            None => "unspecified",
-        }
-    ));
-    lines.push(format!(
-        "[{}] {}",
-        tags.join("; "),
-        if title.is_empty() {
-            "(untitled)"
-        } else {
-            title
-        }
-    ));
-    for (label, key) in [
-        ("Shape", "shape"),
-        ("Peak", "peak"),
-        ("Beginning", "beginning"),
-        ("Ramp", "ramp"),
-        ("Counsel", "counsel"),
-        ("Verify", "verify_note"),
-    ] {
-        if !text(&entry[key]).is_empty() {
-            lines.push(format!("{label}: {}", text(&entry[key])));
-        }
-    }
-    for (label, key) in [
-        ("Tags", "tags"),
-        ("Canon", "canon_links"),
-        ("Sources", "source_paths"),
-    ] {
-        let values: Vec<&str> = array(&entry[key])
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .collect();
-        if !values.is_empty() {
-            lines.push(format!("{label}: {}", values.join(", ")));
-        }
-    }
-    for rep in array(&entry["reps"]) {
-        let number = rep["rep_number"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| rep["rep_number"].as_u64().map(|value| value.to_string()))
-            .unwrap_or_else(|| "?".into());
-        let date = text(&rep["occurred_on"]);
-        lines.push(format!(
-            "Rep {number}{}: {}",
-            if date.is_empty() {
-                String::new()
-            } else {
-                format!(" ({date})")
-            },
-            text(&rep["how_it_went"])
-        ));
-        for (label, key) in [
-            ("Portal pull", "portal_pull"),
-            ("Lighter", "lighter"),
-            ("Rep source", "source_path"),
-        ] {
-            if !text(&rep[key]).is_empty() {
-                lines.push(format!("{label}: {}", text(&rep[key])));
-            }
-        }
-    }
-    lines.push(String::new());
-}
-
-pub(super) fn directives(spirit: &str, operator: &str, lessons: &[Value]) -> Vec<Value> {
-    let mut directives = vec![
+pub(super) fn directives(spirit: &str, operator: &str) -> Vec<Value> {
+    vec![
         json!({"id":"presence:active-spirit","kind":"enact","severity":"advisory","instruction":format!("Remain {spirit}; meet {operator} directly and preserve cited uncertainty."),"sourceIds":["identity:active-spirit"],"triggerScope":["text"]}),
         json!({"id":"presence:nonempty-response","kind":"guard","severity":"hard","instruction":"The response must contain text.","sourceIds":["identity:active-spirit"],"triggerScope":["text"]}),
-    ];
-    for lesson in lessons {
-        directives.push(json!({"id":format!("presence:{}",text(&lesson["id"])),"kind":"enact","severity":"advisory","instruction":clip(text(&lesson["body"]),1000),"sourceIds":[lesson["id"]],"triggerScope":["text"]}));
-    }
-    directives
+    ]
 }
 
 #[cfg(test)]
@@ -723,5 +574,37 @@ mod tests {
     #[test]
     fn operator_card_with_no_rows_emits_neither_material_nor_mark() {
         assert!(typed_card(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn previous_boat_parses_string_and_integer_ids_and_rejects_invalid_ids() {
+        for raw in [
+            json!({"id": "4471", "body": "carry this gently"}),
+            json!({"id": " 4471 ", "wake_context": "<athanor-memories>\ncarry this gently\n</athanor-memories>"}),
+            json!({"id": 4471, "body": "carry this gently"}),
+        ] {
+            let value = boat(&raw).expect("valid paper boat ID must parse");
+            let material: PresenceMaterial =
+                serde_json::from_value(value).expect("boat matches Presence wire shape");
+
+            assert_eq!(material.id, "paper-boat:4471");
+            assert_eq!(
+                material.authority,
+                PresenceAuthority::PaperBoat { memory_id: 4471 }
+            );
+            assert_eq!(material.role, PresenceMaterialRole::Continuity);
+            assert_eq!(material.body, "carry this gently");
+            assert!(!material.body.contains("<athanor-memories>"));
+        }
+
+        for invalid in [
+            json!({"id": "0", "body": "zero"}),
+            json!({"id": "-7", "body": "negative"}),
+            json!({"id": "not-an-id", "body": "bad"}),
+            json!({"id": "", "body": "empty"}),
+            json!({"id": "4471", "body": "   "}),
+        ] {
+            assert!(boat(&invalid).is_none(), "must reject {invalid}");
+        }
     }
 }

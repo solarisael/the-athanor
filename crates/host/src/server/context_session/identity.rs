@@ -98,7 +98,7 @@ pub(super) async fn synchronize(
     }
 
     // A boat or pulse edit rotates the frame while the identity stays the same.
-    // Clearing the sent turns here changed the provider prefix and cost the whole prompt cache.
+    // Only the active Presence block is retired; turns and Recall working set survive.
     let presence_only = (cache_failure.is_some() || pulse_changed)
         && !changed
         && !foreign_frame
@@ -107,18 +107,31 @@ pub(super) async fn synchronize(
 
     if presence_only {
         cache::retire_presence(saved);
+
+        if pulse_changed {
+            saved.system_prompt_appendix = None;
+        }
     } else if invalidation.is_some() {
         saved.recall_subject = None;
+        saved.system_prompt_appendix = None;
+        saved.last_turn_hash = None;
+        saved.last_turn_message = None;
+
+        if changed || foreign_frame {
+            saved.operator_card.clear();
+            saved.operator_card_loaded = false;
+            saved.last_mode = None;
+        }
+
         if format_changed && !changed && !foreign_frame && proven {
-            // Format cutovers discard incompatible blocks; ordinary refreshes only retire them.
             for turn in &mut saved.turns {
                 turn.blocks.retain(|block| !block.kind.dynamic());
             }
         } else {
             saved.turns.clear();
         }
+
         saved.retired_dynamic_through.clear();
-        context.sieves.clear();
         request.existing_block_kinds.clear();
     }
     if unlabelled
@@ -147,7 +160,6 @@ pub(super) async fn synchronize(
             old_frame,
             ledger,
             &saved.generation,
-            request,
             invalidation.unwrap_or("context-format-changed"),
         )
         .await?;
@@ -181,25 +193,10 @@ async fn rotate(
     frame: &summoning::presence::PresenceFrame,
     ledger: &PresenceLedger,
     generation: &str,
-    request: &ContextPrepareRequest,
     reason: &str,
 ) -> Result<(), String> {
-    let analysis = hearth::context::analyze_context(
-        &authentication.binding.room,
-        hearth::context::ContextAnalysisRequest {
-            prompt: request.prompt.clone(),
-            recognized_entities: Vec::new(),
-            context_characters: request.context_characters,
-            context_window_tokens: request.context_window_tokens,
-            compaction_threshold_tokens: request.compaction_threshold_tokens,
-            active_spirit: authentication.binding.spirit.clone(),
-            operator: authentication.binding.operator.clone(),
-            routing_mode_enabled: false,
-        },
-        0,
-    )
-    .map_err(|error| error.to_string())?;
-    let body = clip(&analysis.room_reminder, 4096);
+    let room_identity = state.room_store.identity(&state.config.spirit)?;
+    let body = clip(&render::room_summary(&room_identity), 4096);
     let identity = materials::material(
         "identity:active-spirit".into(),
         json!({"kind":"identity","source":"active_spirit.md","sha256":format!("{:x}",Sha256::digest(body.as_bytes()))}),
@@ -207,6 +204,7 @@ async fn rotate(
         body,
         1000,
     );
+
     let same_binding = frame.binding == authentication.binding;
     let mut continuity = frame
         .continuity
@@ -303,9 +301,7 @@ fn pulse_digest_from_frame(frame: &summoning::presence::PresenceFrame) -> Option
 }
 
 fn current_pulse_digest(state: &AppState) -> Result<Option<String>, String> {
-    Ok(materials::pulse(state)?.and_then(|material| {
-        material["authority"]["sha256"].as_str().map(str::to_owned)
-    }))
+    Ok(materials::read_pulse(state)?.map(|(_, digest)| digest))
 }
 
 fn fingerprint(root: &Value) -> Result<String, String> {

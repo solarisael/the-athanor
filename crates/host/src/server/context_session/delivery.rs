@@ -1,24 +1,11 @@
-use super::lessons::{LessonPlanRequest, normalized_project, rule};
+use super::lessons::{LessonPlanRequest, rule};
 use super::*;
 use protocol::RecallResolvedMode;
 
-pub(super) struct Lesson {
-    pub id: i64,
-    pub family: String,
-    pub body: String,
-}
-
 struct Entry {
+    family: String,
     modes: Vec<RecallResolvedMode>,
-    lesson: Option<Lesson>,
-    pinned: bool,
     guard: Option<Value>,
-}
-
-#[derive(Default)]
-pub(super) struct Selection<'a> {
-    pub pinned: Vec<&'a Lesson>,
-    pub contextual: Vec<&'a Lesson>,
 }
 
 #[derive(Clone)]
@@ -72,28 +59,6 @@ impl LessonPlan {
         })
     }
 
-    pub(super) fn for_mode(&self, mode: RecallResolvedMode) -> Selection<'_> {
-        let mut selected = Selection::default();
-
-        for entry in &*self.entries {
-            let Some(lesson) = &entry.lesson else {
-                continue;
-            };
-
-            if !entry.admits(mode, mode == RecallResolvedMode::Work) {
-                continue;
-            }
-
-            if entry.pinned {
-                selected.pinned.push(lesson);
-            } else {
-                selected.contextual.push(lesson);
-            }
-        }
-
-        selected
-    }
-
     // Workers stop after planning. A parent can resolve Auto differently during preparation.
     pub(super) fn corrected_rules(&self, mode: RecallResolvedMode) -> Option<Value> {
         (mode != self.mode).then(|| self.rules(mode))
@@ -103,11 +68,15 @@ impl LessonPlan {
         Value::Array(
             self.entries
                 .iter()
-                .filter(|entry| entry.admits(mode, true))
+                .filter(|entry| entry.admits_guard(mode))
                 .filter_map(|entry| entry.guard.clone())
                 .collect(),
         )
     }
+}
+
+fn is_engineering_family(family: &str) -> bool {
+    matches!(family, "coding" | "project" | "design")
 }
 
 impl Entry {
@@ -133,28 +102,28 @@ impl Entry {
         } else {
             None
         };
-        let in_project = row.project.as_deref().is_none_or(|key| {
-            project.is_some_and(|active| normalized_project(key) == normalized_project(active))
-        });
-        let proactive = row.always_on || row.tags.iter().any(|tag| tag == "contextual");
-        let lesson =
-            (request.capabilities.top_level && in_project && proactive).then_some(Lesson {
-                id: row.id,
-                family: row.family,
-                body: row.lesson,
-            });
 
         Ok(Self {
+            family: row.family,
             modes,
-            lesson,
-            pinned: row.always_on,
             guard,
         })
     }
 
-    fn admits(&self, mode: RecallResolvedMode, untagged: bool) -> bool {
+    fn admits_guard(&self, mode: RecallResolvedMode) -> bool {
+        let non_engineering_mode = matches!(
+            mode,
+            RecallResolvedMode::Conversation | RecallResolvedMode::Quiet
+        );
+
+        // Engineering TTSR triggers never fire during conversation or quiet modes,
+        // even if untagged or mislabeled.
+        if non_engineering_mode && is_engineering_family(&self.family) {
+            return false;
+        }
+
         if self.modes.is_empty() {
-            return untagged;
+            return !non_engineering_mode;
         }
 
         self.modes.contains(&mode)

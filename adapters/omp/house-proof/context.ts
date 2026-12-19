@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { HostUnavailable, hostCommand, sendHostCommand, type HostBinding } from "./host.ts";
 import { AUTOMATIC_CONTEXT_IO_TIMEOUT_MS } from "./constants.ts";
+import type { ResolvedRecallMode } from "./recall-policy.ts";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
+
+export const DEFAULT_TURN_CONTEXT_TYPE = "athanor-turn-context";
 
 export const CONTEXT_BLOCK_TYPES = {
   "room-context": "athanor-room-context",
@@ -25,6 +28,18 @@ export type NativeLessonPlan = {
   rules: Array<{ rule: Record<string, unknown>; block: boolean }>;
   warnings: string[];
 };
+export type SystemPromptAppendix = {
+  text: string;
+  hash: string;
+  mode: ResolvedRecallMode;
+};
+
+export type TurnContextMessage = {
+  text: string;
+  hash: string;
+  customType?: string;
+};
+
 export type PreparedContext = {
   turns: PreparedTurn[];
   replayed: boolean;
@@ -39,6 +54,8 @@ export type PreparedContext = {
   coverage?: Record<string, Record<string, unknown>>;
   presenceSettlement?: { contractId: string; directiveIds: string[]; nonemptyGuardId: string | null } | null;
   presenceSettledContractId?: string | null;
+  system_prompt_appendix?: SystemPromptAppendix | null;
+  turn_message?: TurnContextMessage | null;
 };
 export type ContextPrepareRequest = {
   turnId: string;
@@ -63,7 +80,9 @@ export type ContextPrepareRequest = {
   recallTelemetryOverride?: string;
   legacyRejection?: "unpaired-surrogate" | null;
   priorPresence: { frameId: string; frameRendered: string } | null;
+  deliverTurnMessage?: boolean;
 };
+
 
 type ThresholdFailure = "missing" | "threw";
 const warnedThresholdFailures = new Set<ThresholdFailure>();
@@ -197,6 +216,34 @@ export async function prepareContext(binding: HostBinding, request: ContextPrepa
   }
   if (result.lessonRules !== undefined && !Array.isArray(result.lessonRules)) {
     throw new HostUnavailable("Native context response carries invalid lesson rules");
+  }
+
+  if (result.system_prompt_appendix !== undefined && result.system_prompt_appendix !== null) {
+    const appendix = result.system_prompt_appendix as Record<string, unknown>;
+
+    if (
+      typeof appendix !== "object"
+      || Array.isArray(appendix)
+      || typeof appendix.text !== "string"
+      || typeof appendix.hash !== "string"
+      || typeof appendix.mode !== "string"
+    ) {
+      throw new HostUnavailable("Native context response carries an invalid system_prompt_appendix");
+    }
+  }
+
+  if (result.turn_message !== undefined && result.turn_message !== null) {
+    const turnMessage = result.turn_message as Record<string, unknown>;
+
+    if (
+      typeof turnMessage !== "object"
+      || Array.isArray(turnMessage)
+      || typeof turnMessage.text !== "string"
+      || typeof turnMessage.hash !== "string"
+      || (turnMessage.customType !== undefined && typeof turnMessage.customType !== "string")
+    ) {
+      throw new HostUnavailable("Native context response carries an invalid turn_message");
+    }
   }
 
   for (const turn of result.turns) {

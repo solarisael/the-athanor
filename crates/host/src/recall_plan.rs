@@ -1,9 +1,90 @@
 use hearth::context::{QueryRoute, classify_retrieval_query};
 use protocol::{RecallContextTurn, RecallPlanAction, RecallQueryPlan};
 
+fn normalize_ack_word(word: &str) -> String {
+    let folded: String = word
+        .to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            other => other,
+        })
+        .collect();
+    let mut collapsed = String::with_capacity(folded.len());
+    let mut prev: Option<char> = None;
+    let mut run = 0usize;
+    for ch in folded.chars() {
+        if Some(ch) == prev {
+            run += 1;
+        } else {
+            prev = Some(ch);
+            run = 1;
+        }
+        if run <= 2 {
+            collapsed.push(ch);
+        }
+    }
+    collapsed
+}
+
+fn is_acknowledgement(prompt: &str) -> bool {
+    let words: Vec<String> = prompt
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .map(normalize_ack_word)
+        .collect();
+    !words.is_empty()
+        && words.iter().all(|word| {
+            matches!(
+                word.as_str(),
+                "ok" | "okay"
+                    | "yes"
+                    | "yeah"
+                    | "yep"
+                    | "yup"
+                    | "no"
+                    | "nah"
+                    | "nope"
+                    | "thanks"
+                    | "thank"
+                    | "you"
+                    | "great"
+                    | "sure"
+                    | "alright"
+                    | "alrighty"
+                    | "understood"
+                    | "hello"
+                    | "hi"
+                    | "hey"
+                    | "good"
+                    | "morning"
+                    | "evening"
+                    | "night"
+                    | "owo"
+                    | "uwu"
+                    | "yipee"
+                    | "yippee"
+                    | "yay"
+                    | "inshallah"
+                    | "welp"
+                    | "nodders"
+                    | "sorry"
+                    | "lol"
+                    | "lmao"
+            )
+        })
+}
+
 /// Builds bounded alternatives from the current request and visible user subjects.
 /// Generated context and assistant assertions cannot establish a user subject.
-/// Each non-empty prompt gets a Search alternative for the plan judge.
+/// Substantive prompts get a Search alternative; pure acknowledgements stay Skip.
 pub(crate) fn candidates(
     prompt: &str,
     history: &[RecallContextTurn],
@@ -23,6 +104,7 @@ pub(crate) fn candidates(
     );
 
     if prompt.trim().is_empty()
+        || is_acknowledgement(prompt)
         || plans
             .iter()
             .any(|plan| plan.action == RecallPlanAction::Search)
@@ -35,7 +117,7 @@ pub(crate) fn candidates(
         prompt,
         &route.intent,
         Vec::new(),
-        "the message may benefit from remembered evidence",
+        "search memory for this turn",
     ));
 
     plans
@@ -54,32 +136,7 @@ fn alternatives(
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
         .collect();
-    let acknowledgement = !words.is_empty()
-        && words.iter().all(|word| {
-            matches!(
-                word.as_str(),
-                "ok" | "okay"
-                    | "yes"
-                    | "yeah"
-                    | "yep"
-                    | "no"
-                    | "thanks"
-                    | "thank"
-                    | "you"
-                    | "great"
-                    | "sure"
-                    | "understood"
-                    | "hello"
-                    | "hi"
-                    | "hey"
-                    | "good"
-                    | "morning"
-                    | "evening"
-                    | "night"
-                    | "owo"
-                    | "uwu"
-            )
-        });
+    let acknowledgement = is_acknowledgement(prompt);
     let search = matches!(
         route.intent.as_str(),
         "memory_lookup" | "entity_lookup" | "date_lookup" | "technical_project"
@@ -372,7 +429,7 @@ mod tests {
             .iter()
             .map(|plan| plan.action)
             .collect();
-        assert_eq!(actions, [RecallPlanAction::Skip, RecallPlanAction::Search]);
+        assert_eq!(actions, [RecallPlanAction::Skip]);
     }
 
     #[test]
@@ -463,20 +520,21 @@ mod tests {
     }
 
     #[test]
-    fn an_acknowledgement_offers_search_after_skip_without_history() {
+    fn pure_acknowledgements_and_playful_banter_skip_without_forcing_search() {
         let history = [turn("user", "u1", "Orchard database retrieval policy")];
-        let plans = candidates(
-            "thanks",
-            &history,
-            None,
-            Some("Orchard retrieval"),
-            None,
-            &[],
-        );
-        let actions: Vec<_> = plans.iter().map(|plan| plan.action).collect();
+        for prompt in ["thanks", "alright òwó yipeeeeeeeeeeeeee", "inshallah uwu"] {
+            let plans = candidates(
+                prompt,
+                &history,
+                None,
+                Some("Orchard retrieval"),
+                None,
+                &[],
+            );
+            let actions: Vec<_> = plans.iter().map(|plan| plan.action).collect();
 
-        assert_eq!(actions, [RecallPlanAction::Skip, RecallPlanAction::Search]);
-        assert_eq!(plans[1].query, "thanks");
-        assert!(plans.iter().all(|plan| plan.source_turn_ids.is_empty()));
+            assert_eq!(actions, [RecallPlanAction::Skip], "prompt={prompt:?}");
+            assert!(plans.iter().all(|plan| plan.source_turn_ids.is_empty()));
+        }
     }
 }

@@ -345,10 +345,10 @@ fn kind_criteria() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("none".into(), "No durable, source-grounded change is present.".into()),
         ("memory".into(), "A durable decision, commitment, consent boundary, preference, relationship meaning, or current-state change. Simple facts stay suggestions for later human review.".into()),
-        ("coding_lesson".into(), "A transferable engineering rule. The exact source must state a reusable rule and observed proof.".into()),
-        ("project_lesson".into(), "A stable rule bound to exactly one supplied project key. The exact source must state a reusable rule and observed proof.".into()),
-        ("correction".into(), "A direct correction of an earlier interpretation. The exact source must state the earlier reading and its source-grounded replacement.".into()),
-        ("supersession".into(), "An explicit older state, newer replacement, and replacement intent. The exact source must state all three.".into()),
+        ("coding_lesson".into(), "A transferable engineering rule stated in this source (supporting context or observed proof may appear in this source or nearby_turns).".into()),
+        ("project_lesson".into(), "A stable rule bound to the supplied project key stated in this source (supporting context or observed proof may appear in this source or nearby_turns).".into()),
+        ("correction".into(), "A direct correction of an earlier interpretation (the earlier reading may appear in nearby_turns or memory_context, while this source states the replacement).".into()),
+        ("supersession".into(), "An explicit replacement of an older state with a newer state (the older state may appear in nearby_turns or memory_context, while this source states the newer replacement and intent).".into()),
     ])
 }
 

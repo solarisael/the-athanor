@@ -68,8 +68,7 @@ impl LessonPlan {
         Value::Array(
             self.entries
                 .iter()
-                .filter(|entry| entry.admits_guard(mode))
-                .filter_map(|entry| entry.guard.clone())
+                .filter_map(|entry| entry.guard_for_mode(mode))
                 .collect(),
         )
     }
@@ -110,7 +109,7 @@ impl Entry {
         })
     }
 
-    fn admits_guard(&self, mode: RecallResolvedMode) -> bool {
+    fn guard_for_mode(&self, mode: RecallResolvedMode) -> Option<Value> {
         let non_engineering_mode = matches!(
             mode,
             RecallResolvedMode::Conversation | RecallResolvedMode::Quiet
@@ -119,13 +118,49 @@ impl Entry {
         // Engineering TTSR triggers never fire during conversation or quiet modes,
         // even if untagged or mislabeled.
         if non_engineering_mode && is_engineering_family(&self.family) {
-            return false;
+            return None;
         }
 
-        if self.modes.is_empty() {
-            return !non_engineering_mode;
+        let admitted = if self.modes.is_empty() {
+            !non_engineering_mode
+        } else {
+            self.modes.contains(&mode)
+        };
+        if !admitted {
+            return None;
         }
 
-        self.modes.contains(&mode)
+        let mut guard = self.guard.clone()?;
+
+        // In Mixed mode (including post-work conversation hysteresis), keep
+        // tool-scoped engineering guards active for real edits, but disarm
+        // prose-interrupting `text` triggers so conversation flows naturally.
+        if mode == RecallResolvedMode::Mixed && is_engineering_family(&self.family) {
+            let scopes = guard
+                .get("rule")
+                .and_then(|rule| rule.get("scope"))
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let tool_scopes: Vec<Value> = scopes
+                .into_iter()
+                .filter(|scope| scope == "tool" || scope.starts_with("tool:"))
+                .map(Value::String)
+                .collect();
+            if tool_scopes.is_empty() {
+                return None;
+            }
+            if let Some(rule_obj) = guard.get_mut("rule").and_then(Value::as_object_mut) {
+                rule_obj.insert("scope".into(), Value::Array(tool_scopes));
+            }
+        }
+
+        Some(guard)
     }
 }

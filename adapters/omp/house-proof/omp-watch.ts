@@ -80,12 +80,10 @@ export function redNotice(receipt: WatchReceipt): string {
   const failures = failedSmokeSummaries(receipt);
 
   return [
-    "<athanor-attention>",
     `The OMP compat watch on ${receipt.host} is red since ${receipt.redSince}. Its last run was at ${receipt.at}.`,
     `${ompName(receipt)} with the adapter at main ${receipt.main.slice(0, 7)} fails: ${failures.join("; ")}.`,
     receipt.quest ? `Quest: ${receipt.quest}` : "No quest is open for it: GitHub refused the watch.",
-    "This is a notice. It asks for no work in this room, and nobody typed it.",
-    "</athanor-attention>",
+    "Informational notice only — no action requested in this room.",
   ].join("\n");
 }
 

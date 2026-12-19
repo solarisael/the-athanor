@@ -339,19 +339,18 @@ fn assignment(
     }
 
     let objectives = if acceptance.is_empty() {
-        "- Return a receipt naming what was checked and what remains unknown. // 0%".into()
+        "- Return a receipt naming what was checked and what remains unknown.".into()
     } else {
         acceptance
             .iter()
-            .map(|line| format!("- {line} // 0%"))
+            .map(|line| format!("- {line}"))
             .collect::<Vec<_>>()
             .join("\n")
     };
 
     let mut lines = vec![
         "# Target".into(),
-        quest_target.into(),
-        format!("[Quest Received] [{worker_name}] [TARGET: {frame_target}]"),
+        format!("{quest_target} ({worker_name}; target: {frame_target})"),
     ];
     if target_lines.len() > 1 {
         lines.push(String::new());
@@ -359,17 +358,12 @@ fn assignment(
     }
     lines.extend([
         String::new(),
-        "# Change".into(),
-        "The House opens one bounded door for you:".into(),
+        "# Task".into(),
         task.into(),
-        "Keep your paws inside the named boundary. Read exact sources first and follow the written path; never invent a missing step.".into(),
-        "If the map and terrain disagree, halt at the seam and tell us what you found. Questions, limits, disagreement, and refusal are valid yields.".into(),
+        "Stay within the named boundary and read primary sources first. If reality disagrees with the brief, stop at the seam and report what you found; questions, limits, and honest refusals are valid results.".into(),
         String::new(),
         "# Acceptance".into(),
-        "**OBJECTIVES**".into(),
         objectives,
-        "[Touch nothing else.]".into(),
-        "[What will you do?]".into(),
     ]);
     lines.join("\n")
 }
@@ -379,31 +373,15 @@ fn shared_context(
     lane: WorkerLane,
     route: &DispatchRoute<'_>,
 ) -> String {
-    let peer_contract = if route.is_familiar {
-        "Treat this familiar as a capable peer. Authority remains bounded by the written quest."
-    } else {
-        "Treat this worker as a capable peer. Authority remains bounded by the written quest."
-    };
     let mut lines = vec![
-        "# Goal".into(),
-        format!(
-            "Help {} complete one exact quest whose result matters to the House.",
-            route.display_name
-        ),
-        "# Constraints".into(),
-        format!("Lane: {}", lane.name.as_str()),
-        format!("Configured agent: {}", route.omp_agent),
-        format!(
-            "Model role: {}; the agent definition selects the runtime model.",
-            route.model_role
-        ),
+        "# Role".into(),
+        format!("You are {}. Complete this bounded task directly and thoroughly.", route.display_name),
+        "# Scope".into(),
+        format!("Lane: {} ({})", lane.name.as_str(), lane.description),
         format!("Risk: {}", request.risk.as_str()),
-        peer_contract.into(),
-        "Do not infer operator intent beyond the quest. A halt with evidence is a successful result.".into(),
-        "# Contract".into(),
-        format!("{}: {}", lane.name.as_str(), lane.description),
+        "Stay within the written scope; a clear halt with evidence is a valid outcome.".into(),
         String::new(),
-        "Context fragments:".into(),
+        "Context:".into(),
         format_context(&request.context),
     ];
     lines.push(String::new());
@@ -412,7 +390,7 @@ fn shared_context(
     );
     if !request.lesson_bodies.is_empty() {
         lines.push(String::new());
-        lines.push("[Codex — supplied lessons ride free and do not expand quest scope]".into());
+        lines.push("Supplied lessons (apply to how you work without widening scope):".into());
         lines.push(format_lesson_bodies(&request.lesson_bodies));
     }
     lines.join("\n")

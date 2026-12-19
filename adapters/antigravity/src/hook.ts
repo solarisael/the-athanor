@@ -237,7 +237,12 @@ async function preInvocation(input: AntigravityHookInput, conversation: Conversa
 
   state.lastTurnId = turn.turnId;
 
-  return inject(conversation, state, prepared, opening);
+  // Mode-invariant appendix: re-inject only if opening or if the appendix hash
+  // genuinely changed (e.g. pulse edit or recovered paper boat).
+  const nextAppendixHash = prepared.system_prompt_appendix?.hash?.trim() ?? "";
+  const appendixChanged = Boolean(nextAppendixHash) && nextAppendixHash !== state.appendixHash;
+
+  return inject(conversation, state, prepared, opening || appendixChanged);
 }
 
 // The Host dedupes turns itself; the captured turn id spares it a resend when

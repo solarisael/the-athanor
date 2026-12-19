@@ -96,12 +96,10 @@ pub fn process_lesson_reminder(
         trigger: plan.trigger,
         lessons: lessons.len(),
         text: [
-            "<athanor-memories>",
-            "Solarisael process-shape lessons matched this user turn.",
-            "Use this as hidden reasoning context before advising on the matched process. Do not render this banner verbatim unless the operator asks.",
+            "## Process lessons",
+            "Relevant process lessons for this command shape:",
             "",
             banner.as_str(),
-            "</athanor-memories>",
         ]
         .join("\n"),
     })

@@ -34,12 +34,18 @@ pub(super) async fn ensure_appendix(
 ) -> Result<bool, String> {
     let pulse = materials::read_pulse(state)?;
     let pulse_sha256 = pulse.as_ref().map(|(_, digest)| digest.as_str());
+    // Keep the system prompt appendix strictly mode-invariant so automatic
+    // conversation/work transitions never bust the provider prompt cache.
     let reusable = saved.operator_card_loaded
-        && saved.system_prompt_appendix.as_ref().is_some_and(|cached| {
-            cached.appendix.mode == mode && cached.pulse_sha256.as_deref() == pulse_sha256
-        });
+        && saved
+            .system_prompt_appendix
+            .as_ref()
+            .is_some_and(|cached| cached.pulse_sha256.as_deref() == pulse_sha256);
 
     if reusable {
+        if let Some(cached) = saved.system_prompt_appendix.as_mut() {
+            cached.appendix.mode = mode;
+        }
         return Ok(false);
     }
 

@@ -315,13 +315,11 @@ export function registerRestartDoor(pi: any, deps: RestartDoorDeps): void {
     return {
       customType: CONTINUATION_TYPE,
       content: [
-        "<athanor-attention>",
         `You restarted yourself (mode ${mode}, intent ${intentId}); the keeper relaunched this session and the House verified it.`,
         why,
         mode === "fresh"
-          ? "Your paper boat is the letter from the session that restarted; orient from it, then continue what the reason names."
-          : "Your history is intact; continue what the reason names. Nobody typed this turn.",
-        "</athanor-attention>",
+          ? "Orient from your paper boat, then continue what the reason names."
+          : "Your history is intact; continue what the reason names.",
       ].join("\n"),
       display: true,
       attribution: "agent",

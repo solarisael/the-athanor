@@ -547,12 +547,10 @@ function wrappingNotice(): string {
 }
 
 function handoffNotice(remaining: number): string {
+  const turnLabel = remaining === 1 ? "1 turn remaining (this one)" : `${remaining} turns remaining (including this one)`;
   return [
-    "Athanor worker lifecycle: HANDOFF-ONLY. This worker has used at least 60% of its context window.",
-    "Every investigation, edit, and spawn tool is now refused. Do not call them.",
-    `Call yield now with one terminal report (omit type, or a string type) carrying ${HANDOFF_CONTENTS}.`,
-    "Keep the caller's output schema: put the handoff inside the data it already requires.",
-    `Model requests left before this worker retires with an incomplete handoff (a request about to be sent counts): ${remaining}.`,
+    `Worker context reached 60% (${turnLabel}). Investigation, edit, and spawn tools are paused for handoff.`,
+    `Submit your final \`yield\` now with ${HANDOFF_CONTENTS}, placed inside the caller's expected output structure.`,
   ].join("\n");
 }
 
@@ -603,14 +601,20 @@ function familiarLessonsText(delivered: FamiliarLessons): string {
 function wakeMessage(opened: Record<string, any>): string {
   const pending = Array.isArray(opened.pendingOperations) ? opened.pendingOperations : [];
   const wake = opened.wake ?? {};
+  const wakeText = text(wake.text);
+  const hasRustHeader = wakeText.startsWith("Worker notebook ");
+  const header = hasRustHeader
+    ? ""
+    : `Athanor worker wake (${text(wake.kind)}): book ${opened.bookId}, instance ${opened.instanceId}, state ${opened.state}.`;
+  const pendingLine = pending.length && !wakeText.includes("Operations started without")
+    ? `Operations recorded as started without an end (verify their effects before repeating them):\n${pending.map((operation: unknown) => `- ${boundedExcerpt(operation, 400).text}`).join("\n")}`
+    : "";
   return [
-    `Athanor worker wake (${text(wake.kind)}): book ${opened.bookId}, instance ${opened.instanceId}, state ${opened.state}.`,
-    text(wake.text),
-    pending.length
-      ? `Operations recorded as started without an end (verify their effects before repeating them):\n${pending.map((operation: unknown) => `- ${boundedExcerpt(operation, 400).text}`).join("\n")}`
-      : "",
-    "Lifecycle: at 40% context you will be asked to wrap up; at 60% only one terminal yield carrying your handoff is allowed, then this instance retires.",
-    "worker_notebook reads and appends this task book only. Room continuity (wake, Anamnesis, Hallway, Presence) is not yours.",
+    header,
+    wakeText,
+    pendingLine,
+    "Lifecycle: at 40% context wrap up; at 60% submit one final handoff via `yield`.",
+    "Use `worker_notebook` for this task book; ask your parent for room continuity or memory context.",
   ].filter(Boolean).join("\n\n");
 }
 

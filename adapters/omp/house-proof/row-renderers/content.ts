@@ -47,12 +47,22 @@ export function extractAttentionParts(content: unknown): { attention: string; bo
   const raw = rawMessageText(content);
   const match = raw.match(/<athanor-attention>([\s\S]*?)<\/athanor-attention>\s*([\s\S]*)/i);
 
-  if (!match) return { attention: "", body: stripAttentionTags(raw) };
+  if (match) {
+    return {
+      attention: match[1]!.trim(),
+      body: match[2]!.trim(),
+    };
+  }
 
-  return {
-    attention: match[1]!.trim(),
-    body: match[2]!.trim(),
-  };
+  const chatHeader = raw.match(/^(\[Chat from [^\],]+, say [^\]\s]+\])\r?\n([\s\S]*)$/);
+  if (chatHeader) {
+    return {
+      attention: chatHeader[1]!.trim(),
+      body: chatHeader[2]!.trim(),
+    };
+  }
+
+  return { attention: "", body: stripAttentionTags(raw) };
 }
 
 /** Shorten an ISO-8601 UTC timestamp to `YYYY-MM-DD HH:MM UTC` for card headers. */

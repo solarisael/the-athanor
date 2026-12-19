@@ -44,7 +44,7 @@ PostgreSQL owns the lesson bodies.
 Apply each lesson when its trigger matches the task.
 Retrieval does not activate parked projects or authorize additional work.
 Read `docs/LESSONS.md` for unavailable references and the query contract.
-Read `docs/roadmap.md`, `docs/ARCHITECTURE.md`, and `docs/EVIDENCE.md` before implementation.
+Read `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, and `docs/EVIDENCE.md` before implementation.
 Use current owning documentation when historical notes disagree.
 
 Query the registry for additional task-specific lessons when needed.

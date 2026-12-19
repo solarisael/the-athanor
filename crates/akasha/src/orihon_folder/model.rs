@@ -233,37 +233,18 @@ fn prompt_bytes(system: &str, conversation: &[Value]) -> usize {
         .fold(system.len(), usize::saturating_add)
 }
 
-struct ByteCount(usize);
-
-impl std::io::Write for ByteCount {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Serialized size of the tool definitions, counted without building them.
-fn json_bytes(value: &impl Serialize) -> usize {
-    let mut count = ByteCount(0);
-    let _ = serde_json::to_writer(&mut count, value);
-    count.0
-}
-
 /// One local chat call. Admission counts one token per content byte, so Ollama never silently
 /// truncates a prompt that does not fit `num_ctx`; such a prompt refuses before any request.
+/// Local compactor calls omit `tools`: local Ollama has no Anthropic tool-prefix cache to match,
+/// and advertising tools both bloats `num_ctx` and induces disallowed tool-call replies.
 pub(super) async fn local_chat(
     config: &FolderConfig,
     url: &Url,
     system: &str,
-    tools: &[Tool],
+    _tools: &[Tool],
     conversation: &[Value],
 ) -> Result<LocalReply, LocalFailure> {
     let required = prompt_bytes(system, conversation)
-        .saturating_add(json_bytes(&Functions(tools)))
         .saturating_add(TEMPLATE_RESERVE + NUM_PREDICT);
     if required > config.num_ctx as usize {
         return Err(LocalFailure::unsent(format!(
@@ -284,7 +265,7 @@ pub(super) async fn local_chat(
                 system,
                 conversation,
             },
-            tools: Functions(tools),
+            tools: Functions(&[]),
             stream: false,
             think: false,
             options: ChatOptions {

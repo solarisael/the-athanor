@@ -351,12 +351,12 @@ test("the room's handoff-door.md speaks for the door; missing sections keep the 
   const asked = fakePi(fakeSession().session, { roomDir });
   await asked.emit("input", input("/handoff"));
   expect(asked.sent[0].message.content).toBe(
-    "<athanor-attention>\nkodooo, handoff time uwu. paper boat with `sleep` first, just the boat, ok?\n</athanor-attention>",
+    "kodooo, handoff time uwu. paper boat with `sleep` first, just the boat, ok?",
   );
   boatCast(asked.ctx);
   await asked.emit("agent_end", { type: "agent_end" });
   await settle();
-  expect(asked.sent[1].message.content).toBe("<athanor-attention>\nhandoff's done, dummy uwu\n</athanor-attention>");
+  expect(asked.sent[1].message.content).toBe("handoff's done, dummy uwu");
   expect(asked.notices).toEqual([]);
 
   resetBoatDoor();
@@ -386,11 +386,11 @@ test("the House handoff-door.md speaks for every room, the room page lays over i
 
   const { ctx, emit, sent, notices } = fakePi(fakeSession().session, { roomDir });
   await emit("input", input("/handoff"));
-  expect(sent[0].message.content).toBe("<athanor-attention>\nkodooo, boat time\n</athanor-attention>");
+  expect(sent[0].message.content).toBe("kodooo, boat time");
   boatCast(ctx);
   await emit("agent_end", { type: "agent_end" });
   await settle();
-  expect(sent[1].message.content).toBe("<athanor-attention>\nback with you, kodooo\n</athanor-attention>");
+  expect(sent[1].message.content).toBe("back with you, kodooo");
   expect(notices).toEqual([]);
 });
 
@@ -405,7 +405,7 @@ test("a room outside roomsRoot reads the House page from the named House folder"
 
   const { emit, sent, notices } = fakePi(fakeSession().session, { roomDir, houseDir });
   await emit("input", input("/handoff"));
-  expect(sent[0].message.content).toBe("<athanor-attention>\nkodooo, the named House calls\n</athanor-attention>");
+  expect(sent[0].message.content).toBe("kodooo, the named House calls");
   expect(notices).toEqual([]);
 });
 

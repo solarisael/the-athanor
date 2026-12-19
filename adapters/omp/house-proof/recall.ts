@@ -16,15 +16,12 @@ export function parentContextRequest(ctx: AgentContext): string | null {
   if (ctx.agent?.kind !== "sub" || ctx.agent.name === "memory-research") return null;
   const destination = ctx.agent.parentId ? `agent://${ctx.agent.parentId}` : null;
   return [
-    "Ask Parent protocol (Ask Mama / Ask Daddy): use your task packet and supplied lessons.",
-    "For missing intent, historical decisions, or memory context, ask your spawning parent a specific question.",
+    "Ask Parent protocol: work from your task packet, supplied lessons, and direct repository inspection.",
+    "When you need missing intent, historical decisions, or room memory context, ask your spawning parent a specific question instead of calling `recall` directly.",
     destination
-      ? `Send the question with write to ${destination}. Include what you need and which decision it blocks.`
-      : "No parent address is available. Return the missing-context question as a blocker.",
-    "Inspect repository facts yourself when the task requires it. Never invent a missing decision or work merely to stay busy.",
-    "Continue only independent parts of the assigned task. If none remain, yield a blocked-context report; the parent can resume you by message.",
-    "If messaging is unavailable, return the question as a blocker. Do not call wait solely to await a parent reply.",
-    "Do not call Recall directly. Your parent retrieves and supplies the relevant evidence.",
+      ? `Send the question with \`write\` to ${destination}, stating what you need and what it blocks.`
+      : "No parent address is available; return the missing-context question as a blocker.",
+    "Finish any independent parts of the task first; if blocked, yield a blocked-context report rather than waiting idly or inventing a missing decision.",
   ].join("\n");
 }
 

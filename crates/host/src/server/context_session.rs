@@ -724,13 +724,57 @@ fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 fn clip(text: &str, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
     let mut units = 0;
-    text.chars()
-        .take_while(|character| {
-            units += character.len_utf16();
-            units <= limit
-        })
-        .collect()
+    let mut cut_byte = None;
+    for (byte, character) in text.char_indices() {
+        let next = units + character.len_utf16();
+        if next > limit {
+            cut_byte = Some(byte);
+            break;
+        }
+        units = next;
+    }
+    let Some(byte) = cut_byte else {
+        return text.to_owned();
+    };
+    if limit < 16 {
+        return text[..byte].to_owned();
+    }
+    let head = text[..byte].trim_end();
+    let head_chars = head.chars().count();
+    let snapped = if head_chars >= 24 {
+        let min_word = (head_chars * 3) / 4;
+        let word_cut = head
+            .char_indices()
+            .enumerate()
+            .filter(|(idx, (_, ch))| *idx >= min_word && ch.is_whitespace())
+            .map(|(_, (b, _))| b)
+            .last();
+        match word_cut {
+            Some(w) if w > 0 => head[..w].trim_end(),
+            _ => head,
+        }
+    } else {
+        head
+    };
+    if snapped.ends_with('…') {
+        return snapped.to_owned();
+    }
+    let mut out = String::new();
+    let mut out_units = 0;
+    let budget = limit.saturating_sub(1);
+    for ch in snapped.chars() {
+        if out_units + ch.len_utf16() > budget {
+            break;
+        }
+        out.push(ch);
+        out_units += ch.len_utf16();
+    }
+    out.push('…');
+    out
 }
 
 #[cfg(test)]

@@ -369,13 +369,11 @@ function queueRestartContinuation(pi: any, ctx: any, successor: any): void {
   pi.sendMessage({
     customType: CONTINUATION_TYPE,
     content: [
-      "<athanor-attention>",
       `You restarted yourself (restart ${restartId}, mode ${mode}); the Host relaunched you in a new Tern tab and verified it.`,
       reason ? `Reason given: ${reason}` : "No reason was recorded.",
       mode === "fresh"
-        ? "This is a new conversation. Your paper boat is the letter from the session that restarted; orient from it, then continue what the reason names. Nobody typed this turn."
-        : "Your history is intact; continue what the reason names. Nobody typed this turn.",
-      "</athanor-attention>",
+        ? "This is a new conversation. Orient from your paper boat, then continue what the reason names."
+        : "Your history is intact; continue what the reason names.",
     ].join("\n"),
     display: true,
     attribution: "agent",

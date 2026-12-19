@@ -55,26 +55,22 @@ export type DoorLines = { handoff: string; nearLimit: string; compaction: string
 
 export const HOUSE_DOOR_LINES: DoorLines = {
   handoff: [
-    "Sol asked for a handoff.",
-    "Cast your paper boat now with the `sleep` tool, in your own voice, for the self who wakes after the handoff.",
-    "Call `sleep` and write no reply text: the turn ends when the boat is cast, and the handoff starts.",
-    "You speak again after the handoff.",
+    "Handoff requested.",
+    "Cast your paper boat now with `sleep` in your own voice for the self who wakes after the handoff (skip GIGA review during a handoff).",
+    "Call `sleep` and stop without extra reply text so the handoff can run.",
   ].join("\n"),
   nearLimit: [
-    "The context is close to compaction. Sol's new message waits until the handoff is done.",
-    "Cast your paper boat now with the `sleep` tool, in your own voice, for the self who wakes after the handoff.",
-    "Call `sleep` and write no reply text: the turn ends when the boat is cast, and the handoff starts.",
-    "You speak again after the handoff.",
+    "Context is close to compaction; the newest operator message waits until the handoff finishes.",
+    "Cast your paper boat now with `sleep` in your own voice for the self who wakes after the handoff (skip GIGA review during a handoff).",
+    "Call `sleep` and stop without extra reply text so the handoff can run.",
   ].join("\n"),
   compaction: [
-    "The context reached OMP's compaction threshold during the last turn, and the handoff waits for your boat.",
-    "Cast your paper boat now with the `sleep` tool, in your own voice, for the self who wakes after the handoff.",
-    "Call `sleep` and write no reply text: the turn ends when the boat is cast, and the handoff starts.",
-    "You speak again after the handoff.",
+    "Context reached the compaction threshold during the last turn, and the handoff waits for your boat.",
+    "Cast your paper boat now with `sleep` in your own voice for the self who wakes after the handoff (skip GIGA review during a handoff).",
+    "Call `sleep` and stop without extra reply text so the handoff can run.",
   ].join("\n"),
   after: [
-    "The handoff is done. Your paper boat is in the House, and the handoff document now holds your context.",
-    "Continue with Sol from here. Nobody typed this turn.",
+    "The handoff is complete. Your paper boat is in the House, and the handoff summary holds the rest. Continue from here.",
   ].join("\n"),
 };
 
@@ -464,7 +460,7 @@ function attention(customType: string, text: string, details?: Record<string, st
 
   return {
     customType,
-    content: ["<athanor-attention>", text, "</athanor-attention>"].join("\n"),
+    content: text,
     display: true,
     attribution: "agent",
     ...(clean ? { details: clean } : {}),

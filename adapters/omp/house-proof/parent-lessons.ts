@@ -80,7 +80,7 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
       if (!b) return;
       const initialGeneration = generation;
       const files = destinations(e.toolName, e.input);
-      if (!files.length) return { block: true, reason: "Cannot resolve this parent edit destination for project lessons." };
+      if (!files.length) return { block: true, reason: "Could not determine the target file path for this edit; pass an explicit path." };
       const roots = new Set<string>();
       for (const file of files) {
         const root = targetRoot(file, ctx.cwd, required);
@@ -102,12 +102,12 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
           throw error;
         }
         if (generation !== initialGeneration || pending.get(root) !== entry) {
-          return { block: true, reason: "Parent project lesson binding changed. Retry the proposal." };
+          return { block: true, reason: "Project lesson state refreshed; retry the edit." };
         }
       }
 
       if (!responseCalls.has(e.toolCallId) || [...roots].some(root => !pending.get(root)?.onWire)) {
-        return { block: true, reason: "No files changed. The next model request must carry the complete project lessons. Read them, then retry the edit or write." };
+        return { block: true, reason: "No files changed yet — this one-time pause lets the harness attach this project's stage lessons to the next turn. Read the attached project lessons, adjust if needed, and retry your edit." };
       }
       for (const root of roots) {
         completed.add(root);

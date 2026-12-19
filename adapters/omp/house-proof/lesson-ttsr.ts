@@ -384,5 +384,5 @@ export async function blockLessonRefusal(
   }
 
   const reasons = [...hits.values()].map((rule) => `${rule.path}\n${rule.content}`);
-  return { block: true, reason: `Refused by The Athanor block lesson:\n\n${reasons.join("\n\n")}` };
+  return { block: true, reason: `Edit held by Athanor lesson — update the edit to satisfy this rule and retry:\n\n${reasons.join("\n\n")}` };
 }

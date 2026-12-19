@@ -48,11 +48,17 @@ const SERVER_NAME = "athanor-house";
 export const OMP_ONLY_TOOLS: Readonly<Record<string, string>> = Object.freeze({
   // childLogPage and the image branch read OMP transcript files through
   // ctx.sessionManager.getSessionFile() (house-proof/tools.ts); the `id+n`
-  // lines zoom opens are OMP's live <chat> view.
+  // lines zoom/date/unfold open belong to OMP's live <chat> view.
   zoom: "reads OMP transcript files through ctx.sessionManager",
+  date: "reads timestamps for OMP's live <chat> view ids",
+  unfold: "expands OMP's live <chat> view entries",
   // Resolves the selector with ctx.models.resolve and applies it with
   // pi.setModel (house-proof/tools.ts).
   house_model_default: "needs the OMP model registry and pi.setModel",
+  // Worker dispatch packets target OMP's task tool and worker enrollment hooks.
+  house_dispatch: "builds OMP task-tool packets and relies on OMP worker enrollment",
+  familiar_dispatch: "builds OMP familiar task-tool packets",
+  house_routing_mode: "controls OMP per-turn worker-routing injection",
   // kittenLineageDiagnostics() counts this OMP process's task events
   // (kitten-lineage.ts).
   kitten_lineage_status: "reports in-process OMP diagnostics",

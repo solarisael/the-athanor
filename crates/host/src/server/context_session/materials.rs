@@ -5,7 +5,7 @@ const CARD_MAX_ROWS: usize = 40;
 const CARD_MAX_CHARS: usize = 4096;
 const CARD_ROW_MAX_CHARS: usize = 200;
 const CARD_CUT_MARK: &str =
-    "\n[operator card cut: more weighty facts exist; list them with canon_read and the subject]";
+    "\nMore standing facts are in canon (use `canon_read` with the subject).";
 
 pub(super) fn material(
     id: String,
@@ -54,7 +54,23 @@ fn operator_card_line(row: &OperatorCardRow) -> String {
     let mut line: String = characters.by_ref().take(CARD_ROW_MAX_CHARS).collect();
 
     if characters.next().is_some() {
-        line.pop();
+        let trimmed = line.trim_end();
+        let count = trimmed.chars().count();
+        let min_word = (count * 3) / 4;
+        let word_cut = trimmed
+            .char_indices()
+            .enumerate()
+            .filter(|(idx, (_, ch))| *idx >= min_word && ch.is_whitespace())
+            .map(|(_, (b, _))| b)
+            .last();
+        line = match word_cut {
+            Some(byte) if byte > 0 => trimmed[..byte].trim_end().to_owned(),
+            _ => {
+                let mut shortened = trimmed.to_owned();
+                shortened.pop();
+                shortened
+            }
+        };
         line.push('…');
     }
 
@@ -398,7 +414,7 @@ mod tests {
             assert_eq!(card[39].id, "operator-card:40");
             assert_eq!(
                 card.iter()
-                    .filter(|material| material.body.contains("[operator card cut:"))
+                    .filter(|material| material.body.contains("More standing facts are in canon"))
                     .count(),
                 usize::from(count == 41),
                 "only an omitted row earns a cut mark"
@@ -411,7 +427,7 @@ mod tests {
                         .lines()
                         .last()
                         .unwrap()
-                        .starts_with("[operator card cut:")
+                        .starts_with("More standing facts are in canon")
                 );
             }
         }
@@ -443,7 +459,7 @@ mod tests {
 
         assert_eq!(
             card.iter()
-                .filter(|material| material.body.contains("[operator card cut:"))
+                .filter(|material| material.body.contains("More standing facts are in canon"))
                 .count(),
             1
         );
@@ -454,7 +470,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .starts_with("[operator card cut:")
+                .starts_with("More standing facts are in canon")
         );
     }
 
@@ -477,12 +493,12 @@ mod tests {
                 );
                 assert!(
                     card.iter()
-                        .all(|material| !material.body.contains("[operator card cut:"))
+                        .all(|material| !material.body.contains("More standing facts are in canon"))
                 );
             } else {
                 assert_eq!(card.len(), 20);
                 assert!(
-                    card[19].body.contains("[operator card cut:"),
+                    card[19].body.contains("More standing facts are in canon"),
                     "one character over must be visible as a cut"
                 );
                 assert!(

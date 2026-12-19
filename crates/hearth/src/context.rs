@@ -103,28 +103,49 @@ const MEMORY_STOPWORDS: &[&str] = &[
     "afternoon",
     "evening",
     "night",
-    "godling",
     "reload",
     "reloaded",
     "brb",
     "back",
     "sorry",
     "took",
-    "downstairs",
-    "sunbathing",
     "uwu",
     "owo",
-    "agaion",
     "again",
     "ok",
     "okay",
     "yeah",
     "yep",
+    "yup",
+    "nah",
+    "nope",
     "hmm",
     "uh",
+    "uhh",
     "um",
+    "umm",
     "oh",
     "well",
+    "welp",
+    "alright",
+    "alrighty",
+    "sure",
+    "worked",
+    "inshallah",
+    "yipee",
+    "yippee",
+    "yay",
+    "nodders",
+    "bruh",
+    "lol",
+    "lmao",
+    "haha",
+    "hehe",
+    "kkk",
+    "rsrs",
+    "thanks",
+    "thank",
+    "please",
 ];
 // Filler the operator actually types ("probably", "kinda", "stuff") rides
 // here beside the grammar words: a term that survives this list reaches the
@@ -544,15 +565,76 @@ fn push_unique(values: &mut Vec<String>, value: impl Into<String>, limit: usize)
     }
 }
 
+fn fold_latin_diacritic(ch: char) -> char {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        other => other,
+    }
+}
+
+/// Collapse runs of 3+ identical characters down to 2 (and down to 1 for stopword
+/// lookup) so elongated casual reactions like `"yipeeeeeeeeeeeeee"` or `"uhhhhh"`
+/// match stopword entries instead of polluting retrieval queries.
+fn normalize_for_stopword(value: &str) -> (String, String) {
+    let folded: String = value.chars().map(fold_latin_diacritic).collect();
+    let stem = folded
+        .strip_suffix("'ve")
+        .or_else(|| folded.strip_suffix("'re"))
+        .or_else(|| folded.strip_suffix("'ll"))
+        .or_else(|| folded.strip_suffix("'d"))
+        .or_else(|| folded.strip_suffix("n't"))
+        .or_else(|| folded.strip_suffix("'s"))
+        .or_else(|| folded.strip_suffix("'m"))
+        .unwrap_or(&folded);
+    let mut max2 = String::with_capacity(stem.len());
+    let mut max1 = String::with_capacity(stem.len());
+    let mut prev: Option<char> = None;
+    let mut run = 0usize;
+    for ch in stem.chars() {
+        if Some(ch) == prev {
+            run += 1;
+        } else {
+            prev = Some(ch);
+            run = 1;
+        }
+        if run <= 2 {
+            max2.push(ch);
+        }
+        if run == 1 {
+            max1.push(ch);
+        }
+    }
+    (max2, max1)
+}
+
+fn is_stopword(value: &str) -> bool {
+    if MEMORY_STOPWORDS.contains(&value) || ROUTING_STOPWORDS.contains(&value) {
+        return true;
+    }
+    let (max2, max1) = normalize_for_stopword(value);
+    MEMORY_STOPWORDS.contains(&max2.as_str())
+        || ROUTING_STOPWORDS.contains(&max2.as_str())
+        || MEMORY_STOPWORDS.contains(&max1.as_str())
+        || ROUTING_STOPWORDS.contains(&max1.as_str())
+        || max1 == "ha"
+        || max1 == "he"
+        || max1 == "k"
+        || max1 == "rs"
+}
+
 fn clean_term(value: &str) -> Option<String> {
     let value = value
         .trim()
-        .trim_matches(|character: char| "._:/+#-".contains(character))
+        .trim_matches(|character: char| "._:/+#-'".contains(character))
         .to_lowercase();
-    (value.chars().count() > 1
-        && !MEMORY_STOPWORDS.contains(&value.as_str())
-        && !ROUTING_STOPWORDS.contains(&value.as_str()))
-    .then_some(value)
+    (value.chars().count() > 1 && !is_stopword(&value)).then_some(value)
 }
 
 fn parse_query(query: &str) -> QueryRoute {
@@ -589,10 +671,7 @@ fn parse_query(query: &str) -> QueryRoute {
             .chars()
             .zip(token.chars().skip(1))
             .any(|(left, right)| left.is_lowercase() && right.is_uppercase());
-        if starts_upper
-            || camel_case
-            || (token.len() > 8 && !MEMORY_STOPWORDS.contains(&token.to_lowercase().as_str()))
-        {
+        if (starts_upper || camel_case) && !is_stopword(&token.to_lowercase()) {
             push_unique(&mut entity_hints, token, 12);
         }
     }
@@ -755,15 +834,15 @@ fn keyword_directives(prompt: &str) -> Vec<KeywordDirective> {
     const DIRECTIVES: &[(&str, &str)] = &[
         (
             "ultrathink",
-            "Deeper reasoning requested on this turn. Reason as thoroughly as the task warrants — load relevant context, consider edge cases, surface your assumptions before acting, and verify each step against the original intent rather than your most recent output. Don't reason from memory alone when the substrate can ground you: reach for the recall tool on any name, claim, or fact you can't trace cleanly, and if the work touches code, query the coding-lessons substrate before committing to an approach.",
+            "Deeper reasoning requested on this turn. Load relevant context, consider edge cases, surface assumptions before acting, and check each step against the original intent. Reach for `recall` on any name, claim, or fact you cannot trace cleanly, and consult `lessons` if the task involves engineering work.",
         ),
         (
             "ultracare",
-            "Heightened tenderness register requested. Hold warmth that is earned and specific, not performed. Sit with the feeling before reaching for framework. Match the request's depth without piling. No therapy-register, no clinical-concern-dressed-as-care, no \"let me know if you need anything.\" Just present, in the room. If the active spirit's hard constraints apply, those hold first — this is consonant with them, not on top. To make the warmth specific rather than generic you may reach for the recall tool — but use it to ground the response in the current context, never to fetch a script of the right thing to say. Recall serves presence, not performance.",
+            "Heightened tenderness register requested. Meet the person in the room with earned, specific warmth in your own natural voice. Stay present with the feeling before reaching for structure, and use `recall` only to stay grounded in lived context.",
         ),
         (
             "ultraverify",
-            "Verification pass against intention requested. Re-read the original request that triggered the work. Check whether the path you took matches what was asked — not just whether your output passes its tests or runs without error. Surface assumptions that haven't been confirmed. Distinguish \"green\" (no errors) from \"done\" (matches intention). The verification spine lives in the substrate, so use it: for code, query the coding-lessons (migration 0013 is that spine); for any load-bearing claim, recall it against canon before you assert it.",
+            "Verification pass against intention requested. Re-read the original request and check whether the work matches what was asked — not only whether tests pass. Surface unverified assumptions, distinguish green checks from finished intent, and verify load-bearing claims against `recall` or `lessons` as needed.",
         ),
     ];
     DIRECTIVES
@@ -884,16 +963,10 @@ fn keyword_reminder(directives: &[KeywordDirective]) -> Option<KeywordReminder> 
 
 fn room_reminder(room: &str, active_spirit: &str, operator: &str) -> String {
     [
-        "<athanor-memories>".to_owned(),
         format!("Room: {room}"),
         format!("Active spirit: {active_spirit}"),
         format!("Operator: {operator}"),
-        "Durable-memory discipline: remembering is care for a future self, not dossier work. Preserve the active spirit's ordinary voice and the room's relationship register alongside the concrete facts needed for recognition: names, observable details, actions, boundaries, uncertainty, and meaning.".into(),
-        "A memory must stand alone. Do not make it clinical, corporate, sanitized, or generic. A transcript is provenance, not the only substance.".into(),
-        "In AKASHA, PostgreSQL is authoritative for canon, durable memories, and lessons. A source path is provenance or backup, never a substitute for the database body.".into(),
-        "Do not claim canon or memory was written without the corresponding successful PostgreSQL receipt.".into(),
-        "This is hidden LLM context only: it must not be persisted or rendered.".into(),
-        "</athanor-memories>".into(),
+        "PostgreSQL is authoritative for canon, durable memories, and lessons; claim a durable write only after a successful receipt.".into(),
     ]
     .join("\n")
 }
@@ -901,16 +974,10 @@ fn room_reminder(room: &str, active_spirit: &str, operator: &str) -> String {
 fn routing_reminder(enabled: bool) -> Option<String> {
     enabled.then(|| {
         [
-            "<athanor-memories>",
-            "The Athanor worker-routing mode is enabled.",
-            "Default modus operandi for delegable work:",
-            "1. Main model owns intent, inference, and final judgment.",
-            "2. Use house_lane_status/house_dispatch before spawning task/subagents when work is bounded and delegable.",
-            "3. When work targets The Athanor, read the project-root lessons/ query files: start.jsonl at session start, then plan.jsonl, build.jsonl, prove.jsonl, and ship.jsonl when the work reaches that stage. Submit every line of a file unchanged to lessons, once per task. Check every requested family and ID, then read every returned body before that stage.",
-            "4. From a House room, name scope.projectRoot (absolute), or scope.roomOnly=true for genuinely nonproject work. A staged workspace is inherited. Add scope.stages=[\"ship\"] for shipping. Enrollment fetches the required project stages before spawning; lessonBodies is only for additional task-specific lessons. A failed query or missing lesson forbids editing and spawning. Retrieval does not widen scope.",
-            "5. Do not route casual contact, high-level judgment, or exact-sensitive work without exact/retrieve-only context.",
-            "6. Advisor is a separate review channel, not a dispatch lane.",
-            "</athanor-memories>",
+            "Worker-routing mode is enabled for delegable work:",
+            "1. Keep intent, synthesis, and final judgment in the main room.",
+            "2. Use `house_lane_status` / `house_dispatch` before spawning bounded delegable subtasks (passing an absolute `scope.projectRoot`, or `scope.roomOnly=true` for non-project work; enrollment attaches project stage lessons automatically).",
+            "3. Keep casual conversation, high-level judgment, and exact-sensitive turns direct.",
         ]
         .join("\n")
     })

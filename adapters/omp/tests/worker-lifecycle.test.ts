@@ -871,7 +871,7 @@ describe("child wake and request gate", () => {
     expect([...host.books.values()][0].entries.at(-1)).toMatchObject({ kind: "tool-start", operationId: "op-1" });
 
     const latched = await request(child, 650);
-    expect(latched.messages.at(-1).content).toContain("HANDOFF-ONLY");
+    expect(latched.messages.at(-1).content).toContain("paused for handoff");
     for (const toolName of ["bash", "edit", "task", "read"]) {
       expect((await child.emit("tool_call", { toolName, toolCallId: `late-${toolName}`, input: {} })).block).toBe(true);
     }

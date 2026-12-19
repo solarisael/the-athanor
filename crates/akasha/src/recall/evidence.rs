@@ -93,13 +93,44 @@ pub(crate) fn exceeds_excerpt(body: &str) -> bool {
     body.chars().count() > EXCERPT_MAX_CHARS
 }
 
-pub(crate) fn bounded_excerpt(body: &str) -> String {
-    let excerpt: String = body.chars().take(EXCERPT_MAX_CHARS).collect();
-    if exceeds_excerpt(body) {
-        format!("{excerpt}…")
-    } else {
-        excerpt
+fn snap_end_boundary(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    let total_chars = trimmed.chars().count();
+    if total_chars < 24 {
+        return trimmed;
     }
+    let min_sentence = (total_chars * 4) / 5;
+    let min_word = (total_chars * 3) / 4;
+    let mut sentence_cut: Option<usize> = None;
+    let mut word_cut: Option<usize> = None;
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    for (idx, (byte, ch)) in chars.iter().enumerate() {
+        if idx >= min_sentence
+            && matches!(ch, '.' | '!' | '?')
+            && chars
+                .get(idx + 1)
+                .is_none_or(|(_, next)| next.is_whitespace())
+        {
+            sentence_cut = Some(byte + ch.len_utf8());
+        }
+        if idx >= min_word && ch.is_whitespace() {
+            word_cut = Some(*byte);
+        }
+    }
+    let cut = sentence_cut.or(word_cut);
+    match cut {
+        Some(byte) if byte > 0 => trimmed[..byte].trim_end(),
+        _ => trimmed,
+    }
+}
+
+pub(crate) fn bounded_excerpt(body: &str) -> String {
+    if !exceeds_excerpt(body) {
+        return body.to_owned();
+    }
+    let raw: String = body.chars().take(EXCERPT_MAX_CHARS).collect();
+    let snapped = snap_end_boundary(&raw);
+    format!("{snapped}…")
 }
 
 pub(super) fn source_passage(
@@ -208,7 +239,47 @@ pub(super) fn source_passage(
             }
         }
     }
-    let excerpt: String = body[start_byte..].chars().take(WINDOW).collect();
+    // Snap start forward off a split word when starting mid-body so excerpts
+    // never open mid-word like `"er said"`.
+    if start > 0 {
+        let slice = &body[start_byte..];
+        let prev_char = body[..start_byte].chars().next_back();
+        let starts_mid_word = prev_char.is_some_and(|c| !c.is_whitespace())
+            && slice.chars().next().is_some_and(|c| !c.is_whitespace());
+        if starts_mid_word {
+            if let Some((ws_byte, ws_ch)) = slice
+                .char_indices()
+                .take(48)
+                .find(|(_, c)| c.is_whitespace())
+            {
+                let after_ws = &slice[ws_byte + ws_ch.len_utf8()..];
+                let skip_ws = after_ws
+                    .char_indices()
+                    .find(|(_, c)| !c.is_whitespace())
+                    .map(|(b, _)| b)
+                    .unwrap_or(0);
+                let advance_bytes = ws_byte + ws_ch.len_utf8() + skip_ws;
+                let advance_chars = slice[..advance_bytes].chars().count();
+                if advance_chars < WINDOW / 2 {
+                    start += advance_chars;
+                    start_byte += advance_bytes;
+                }
+            }
+        }
+    }
+
+    let raw_slice = &body[start_byte..];
+    let mut raw_chars = raw_slice.chars();
+    let taken: String = raw_chars.by_ref().take(WINDOW).collect();
+    let has_more = raw_chars.next().is_some();
+    // Keep `excerpt` an exact substring of `body[char_start..char_end]` (preserving
+    // RecallPassage offset provenance and <= WINDOW length), while snapping end
+    // off a split word when whitespace exists near the boundary.
+    let excerpt = if has_more {
+        snap_end_boundary(&taken).to_owned()
+    } else {
+        taken
+    };
     let end = start + excerpt.chars().count();
 
     (

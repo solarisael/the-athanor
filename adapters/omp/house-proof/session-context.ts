@@ -221,23 +221,36 @@ export type ParsedDoorPrompt = {
   turnId: string;
 };
 
+const APPENDIX_MARKER = "## Room identity\n- Room:";
+
+function replaceOrAppendString(base: string, appendixText: string): string | undefined {
+  if (base.includes(appendixText)) return undefined;
+  const markerIndex = base.indexOf(APPENDIX_MARKER);
+  if (markerIndex !== -1) {
+    const prefix = base.slice(0, markerIndex).trimEnd();
+    return prefix.length > 0 ? `${prefix}\n\n${appendixText}` : appendixText;
+  }
+  return base.length > 0 ? `${base}\n\n${appendixText}` : appendixText;
+}
+
 /**
- * Recognize a House door prompt (`<athanor-attention>`) when OMP drains it
- * through `before_agent_start`, so it never gains native-user authority and
- * keeps its door turn identity.
+ * Recognize a House door prompt (plain or legacy `<athanor-attention>`) when
+ * OMP drains it through `before_agent_start`, so it never gains native-user
+ * authority and keeps its door turn identity.
  */
 export function parseDoorPrompt(prompt: string): ParsedDoorPrompt | null {
-  if (!prompt.startsWith("<athanor-attention>\n")) return null;
+  const normalized = prompt.startsWith("<athanor-attention>\n")
+    ? prompt.slice("<athanor-attention>\n".length)
+    : prompt;
 
-  const chatMatch = /(?:^|\n)Chat surface message from [^\n]+ \(say ([^)\s]+)\)\./.exec(prompt);
+  const chatMatch = /^(?:\[Chat from [^\],]+, say ([^\]\s]+)\]|Chat surface message from [^\n]+ \(say ([^)\s]+)\)\.)/.exec(normalized);
+  const chatId = chatMatch?.[1] ?? chatMatch?.[2];
 
-  if (chatMatch?.[1]) {
-    const id = chatMatch[1];
-
-    return { customType: "athanor-chat-say", field: "sayId", id, turnId: `athanor-chat-say:${id}` };
+  if (chatId) {
+    return { customType: "athanor-chat-say", field: "sayId", id: chatId, turnId: `athanor-chat-say:${chatId}` };
   }
 
-  const knockMatch = /(?:^|\n)- knock:\s*(\S+)/.exec(prompt);
+  const knockMatch = /^Hallway Knock[^\n]*\n[\s\S]*?(?:^|\n)- knock:\s*(\S+)/.exec(normalized);
 
   if (knockMatch?.[1]) {
     const id = knockMatch[1];
@@ -245,7 +258,7 @@ export function parseDoorPrompt(prompt: string): ParsedDoorPrompt | null {
     return { customType: "athanor-hallway-knock", field: "knockId", id, turnId: `athanor-hallway-knock:${id}` };
   }
 
-  const restartMatch = /(?:^|\n)You restarted yourself \([^)]*(?:intent|restart) ([^)\s,]+)/.exec(prompt);
+  const restartMatch = /^You restarted yourself \([^)]*(?:intent|restart) ([^)\s,]+)/.exec(normalized);
 
   if (restartMatch?.[1]) {
     const id = restartMatch[1];
@@ -257,10 +270,10 @@ export function parseDoorPrompt(prompt: string): ParsedDoorPrompt | null {
 }
 
 /**
- * Append `appendixText` trailing after OMP's `<project-context>` segment.
- * Preserves OMP's `string[]` segment array (protecting Anthropic's head cache
- * breakpoint before `<project-context>`) and also handles plain string callers.
- * Returns `undefined` when already present or empty.
+ * Append or replace `appendixText` trailing after OMP's `<project-context>`
+ * segment. Preserves OMP's `string[]` segment array (protecting Anthropic's
+ * head cache breakpoint before `<project-context>`) and never duplicates an
+ * earlier appendix version.
  */
 export function appendSystemPromptAppendix(
   systemPrompt: string[] | string | undefined | null,
@@ -269,15 +282,22 @@ export function appendSystemPromptAppendix(
   if (!appendixText.trim()) return undefined;
 
   if (Array.isArray(systemPrompt)) {
-    const present = systemPrompt.some((part) => typeof part === "string" && part.includes(appendixText));
-
-    return present ? undefined : [...systemPrompt, appendixText];
+    if (systemPrompt.some((part) => typeof part === "string" && part.includes(appendixText))) {
+      return undefined;
+    }
+    const existingIndex = systemPrompt.findIndex((part) => typeof part === "string" && part.includes(APPENDIX_MARKER));
+    if (existingIndex !== -1) {
+      const replaced = replaceOrAppendString(systemPrompt[existingIndex], appendixText);
+      if (replaced === undefined) return undefined;
+      const next = [...systemPrompt];
+      next[existingIndex] = replaced;
+      return next;
+    }
+    return [...systemPrompt, appendixText];
   }
 
   if (typeof systemPrompt === "string") {
-    if (systemPrompt.includes(appendixText)) return undefined;
-
-    return systemPrompt.length > 0 ? `${systemPrompt}\n\n${appendixText}` : appendixText;
+    return replaceOrAppendString(systemPrompt, appendixText);
   }
 
   return [appendixText];
@@ -299,12 +319,20 @@ function patchAnthropicSystem(wire: Record<string, any>, api: string | undefined
     if (wire.system.some((block: any) => typeof block?.text === "string" && block.text.includes(appendixText))) {
       return undefined;
     }
+    const existingIndex = wire.system.findIndex((block: any) => typeof block?.text === "string" && block.text.includes(APPENDIX_MARKER));
+    if (existingIndex !== -1) {
+      const replaced = replaceOrAppendString(wire.system[existingIndex].text, appendixText);
+      if (replaced === undefined) return undefined;
+      const nextSystem = [...wire.system];
+      nextSystem[existingIndex] = { ...wire.system[existingIndex], text: replaced };
+      return { ...wire, system: nextSystem };
+    }
     return { ...wire, system: [...wire.system, { type: "text", text: appendixText }] };
   }
 
   if (typeof wire.system === "string") {
-    if (wire.system.includes(appendixText)) return undefined;
-    return { ...wire, system: wire.system.length > 0 ? `${wire.system}\n\n${appendixText}` : appendixText };
+    const replaced = replaceOrAppendString(wire.system, appendixText);
+    return replaced === undefined ? undefined : { ...wire, system: replaced };
   }
 
   if (api === "anthropic-messages") {
@@ -322,11 +350,18 @@ function patchResponsesPayload(wire: Record<string, any>, api: string | undefine
     return undefined;
   }
 
-  if (typeof wire.instructions === "string" && wire.instructions.includes(appendixText)) return undefined;
+  if (typeof wire.instructions === "string") {
+    if (wire.instructions.includes(appendixText)) return undefined;
+    if (wire.instructions.includes(APPENDIX_MARKER)) {
+      const replaced = replaceOrAppendString(wire.instructions, appendixText);
+      return replaced === undefined ? undefined : { ...wire, instructions: replaced };
+    }
+  }
 
   const input = Array.isArray(wire.input) ? wire.input : null;
   let prefixEnd = 0;
   let lastDeveloper: Record<string, any> | null = null;
+  let existingIndex = -1;
 
   if (input) {
     while (prefixEnd < input.length) {
@@ -336,9 +371,27 @@ function patchResponsesPayload(wire: Record<string, any>, api: string | undefine
 
       if (!isSystemRole && !isLeadingTools) break;
       if (isSystemRole && contentIncludes(item.content, appendixText)) return undefined;
+      if (isSystemRole && contentIncludes(item.content, APPENDIX_MARKER)) existingIndex = prefixEnd;
       if (isSystemRole) lastDeveloper = item;
       prefixEnd += 1;
     }
+  }
+
+  if (input && existingIndex !== -1) {
+    const target = input[existingIndex];
+    const nextItem = Array.isArray(target.content)
+      ? {
+          ...target,
+          content: target.content.map((part: any) =>
+            typeof part?.text === "string" && part.text.includes(APPENDIX_MARKER)
+              ? { ...part, text: replaceOrAppendString(part.text, appendixText) ?? part.text }
+              : part,
+          ),
+        }
+      : { ...target, content: replaceOrAppendString(String(target.content ?? ""), appendixText) ?? appendixText };
+    const nextInput = [...input];
+    nextInput[existingIndex] = nextItem;
+    return { ...wire, input: nextInput };
   }
 
   if (input && lastDeveloper) {
@@ -370,8 +423,8 @@ function patchResponsesPayload(wire: Record<string, any>, api: string | undefine
 
 function patchGoogleInstructionField(instruction: unknown, appendixText: string): { changed: boolean; value: unknown } {
   if (typeof instruction === "string") {
-    if (instruction.includes(appendixText)) return { changed: false, value: instruction };
-    return { changed: true, value: instruction.length > 0 ? `${instruction}\n\n${appendixText}` : appendixText };
+    const replaced = replaceOrAppendString(instruction, appendixText);
+    return replaced === undefined ? { changed: false, value: instruction } : { changed: true, value: replaced };
   }
 
   if (instruction && typeof instruction === "object" && Array.isArray((instruction as any).parts)) {
@@ -379,6 +432,15 @@ function patchGoogleInstructionField(instruction: unknown, appendixText: string)
 
     if (parts.some((part) => typeof part?.text === "string" && part.text.includes(appendixText))) {
       return { changed: false, value: instruction };
+    }
+
+    const existingIndex = parts.findIndex((part) => typeof part?.text === "string" && part.text.includes(APPENDIX_MARKER));
+    if (existingIndex !== -1) {
+      const replaced = replaceOrAppendString(parts[existingIndex].text, appendixText);
+      if (replaced === undefined) return { changed: false, value: instruction };
+      const nextParts = [...parts];
+      nextParts[existingIndex] = { ...parts[existingIndex], text: replaced };
+      return { changed: true, value: { ...(instruction as Record<string, unknown>), parts: nextParts } };
     }
 
     return { changed: true, value: { ...(instruction as Record<string, unknown>), parts: [...parts, { text: appendixText }] } };
@@ -389,11 +451,9 @@ function patchGoogleInstructionField(instruction: unknown, appendixText: string)
 
 function patchGooglePayload(wire: Record<string, any>, api: string | undefined, appendixText: string): Record<string, any> | undefined {
   if (api === "google-interactions" || typeof wire.system_instruction === "string") {
-    if (typeof wire.system_instruction === "string" && wire.system_instruction.includes(appendixText)) {
-      return undefined;
-    }
     const existing = typeof wire.system_instruction === "string" ? wire.system_instruction : "";
-    return { ...wire, system_instruction: existing.length > 0 ? `${existing}\n\n${appendixText}` : appendixText };
+    const replaced = replaceOrAppendString(existing, appendixText);
+    return replaced === undefined ? undefined : { ...wire, system_instruction: replaced };
   }
 
   if (wire.config && typeof wire.config === "object" && !Array.isArray(wire.config)) {
@@ -426,15 +486,34 @@ function patchCompletionsMessages(wire: Record<string, any>, api: string | undef
 
   let prefixEnd = 0;
   let role: "system" | "developer" = "system";
+  let existingIndex = -1;
 
   while (prefixEnd < wire.messages.length) {
     const message = wire.messages[prefixEnd];
 
     if (message?.role !== "system" && message?.role !== "developer") break;
     if (contentIncludes(message.content, appendixText)) return undefined;
+    if (contentIncludes(message.content, APPENDIX_MARKER)) existingIndex = prefixEnd;
 
     role = message.role;
     prefixEnd += 1;
+  }
+
+  if (existingIndex !== -1) {
+    const target = wire.messages[existingIndex];
+    const nextMessage = Array.isArray(target.content)
+      ? {
+          ...target,
+          content: target.content.map((part: any) =>
+            typeof part?.text === "string" && part.text.includes(APPENDIX_MARKER)
+              ? { ...part, text: replaceOrAppendString(part.text, appendixText) ?? part.text }
+              : part,
+          ),
+        }
+      : { ...target, content: replaceOrAppendString(String(target.content ?? ""), appendixText) ?? appendixText };
+    const nextMessages = [...wire.messages];
+    nextMessages[existingIndex] = nextMessage;
+    return { ...wire, messages: nextMessages };
   }
 
   if (prefixEnd === 0 && api !== "openai-completions") return undefined;

@@ -145,7 +145,49 @@ impl ViewportSession {
 }
 
 fn bounded(value: &str, limit: usize) -> String {
-    value.chars().take(limit).collect()
+    if limit == 0 {
+        return String::new();
+    }
+    let mut chars = value.chars();
+    let taken: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_none() {
+        return taken;
+    }
+    let trimmed = taken.trim_end();
+    let count = trimmed.chars().count();
+    let snapped = if count >= 24 {
+        let min_sentence = (count * 4) / 5;
+        let min_word = (count * 3) / 4;
+        let indexed: Vec<(usize, char)> = trimmed.char_indices().collect();
+        let mut sentence_cut = None;
+        let mut word_cut = None;
+        for (idx, (byte, ch)) in indexed.iter().enumerate() {
+            if idx >= min_sentence
+                && matches!(ch, '.' | '!' | '?')
+                && indexed
+                    .get(idx + 1)
+                    .is_none_or(|(_, next)| next.is_whitespace())
+            {
+                sentence_cut = Some(byte + ch.len_utf8());
+            }
+            if idx >= min_word && ch.is_whitespace() {
+                word_cut = Some(*byte);
+            }
+        }
+        match sentence_cut.or(word_cut) {
+            Some(byte) if byte > 0 => trimmed[..byte].trim_end(),
+            _ => trimmed,
+        }
+    } else {
+        trimmed
+    };
+    if snapped.ends_with('…') {
+        snapped.to_owned()
+    } else {
+        let mut out: String = snapped.chars().take(limit.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn key(value: &str) -> String {
@@ -1006,7 +1048,8 @@ mod tests {
                 .is_some_and(|value| value.ends_with(&body[body.len() - 40..])),
             "the tail past 1200 characters survives"
         );
-        assert_eq!(card.excerpt.chars().count(), MAX_CANDIDATE_EXCERPT_CHARS);
+        assert!(card.excerpt.chars().count() <= MAX_CANDIDATE_EXCERPT_CHARS);
+        assert!(card.excerpt.ends_with('…'));
         assert_eq!(
             manual.presentation.projection,
             Some(RecallProjection::Manual)
@@ -1028,7 +1071,8 @@ mod tests {
             card.body, None,
             "an automatic working set stays excerpt-bounded"
         );
-        assert_eq!(card.excerpt.chars().count(), MAX_CANDIDATE_EXCERPT_CHARS);
+        assert!(card.excerpt.chars().count() <= MAX_CANDIDATE_EXCERPT_CHARS);
+        assert!(card.excerpt.ends_with('…'));
         let rendered = serde_json::to_string(&auto.presentation).expect("presentation serializes");
         assert!(
             !rendered.contains("\"body\":"),

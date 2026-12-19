@@ -130,13 +130,7 @@ function warnRefused(refusal: HostRefused, consequence: string): void {
 function sayMessage(line: ChatLine): Record<string, unknown> {
   return {
     customType: SAY,
-    content: [
-      "<athanor-attention>",
-      `Chat surface message from ${line.authorName} (say ${line.turnId}).`,
-      "Answer as the room's normal turn; the chat surface renders your final response text.",
-      "</athanor-attention>",
-      line.text,
-    ].join("\n"),
+    content: `[Chat from ${line.authorName}, say ${line.turnId}]\n${line.text}`,
     display: true,
     attribution: "agent",
     details: { sayId: line.turnId, sequence: line.sequence, authorName: line.authorName },

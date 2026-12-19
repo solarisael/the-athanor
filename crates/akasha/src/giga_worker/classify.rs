@@ -164,9 +164,9 @@ pub(super) async fn classify_event(
             continue;
         }
         let kind = GigaCandidateKind::parse(&judgment.kind).map_err(|_| domain_failure())?;
-        if kind == GigaCandidateKind::ProjectLesson && event.project_keys().len() != 1
-            || kind == GigaCandidateKind::CodingLesson && !event.project_keys().is_empty()
-        {
+        // Project lessons require exactly one supplied project key; transferable
+        // coding lessons are valid both inside project work and outside it.
+        if kind == GigaCandidateKind::ProjectLesson && event.project_keys().len() != 1 {
             continue;
         }
         candidates.push(target_candidate(

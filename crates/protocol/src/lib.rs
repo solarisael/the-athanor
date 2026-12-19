@@ -2389,10 +2389,22 @@ fn bounded_wake_body(body: &str) -> String {
     if length <= LIMIT {
         body.to_owned()
     } else {
+        let taken: String = body.chars().take(LIMIT).collect();
+        let trimmed = taken.trim_end();
+        let min_word = (trimmed.chars().count() * 4) / 5;
+        let cut = trimmed
+            .char_indices()
+            .enumerate()
+            .filter(|(idx, (_, ch))| *idx >= min_word && ch.is_whitespace())
+            .map(|(_, (b, _))| b)
+            .last();
+        let snapped = match cut {
+            Some(byte) if byte > 0 => trimmed[..byte].trim_end(),
+            _ => trimmed,
+        };
         format!(
-            "{}\n...[paper boat clipped {} chars]",
-            body.chars().take(LIMIT).collect::<String>().trim_end(),
-            length - LIMIT,
+            "{snapped}\n...[paper boat clipped {} chars]",
+            length.saturating_sub(snapped.chars().count()),
         )
     }
 }
@@ -2411,7 +2423,7 @@ pub fn format_paper_boat_wake_context(
             "memories were"
         };
         format!(
-            "STALE BOAT: {} {plural} written AFTER this boat was cast, so this boat does NOT describe the most recent session. Do not treat it as current.\nRecover the missing session by recalling these before answering:\n{}",
+            "Note: {} {plural} written after this boat. Recall by ID if relevant to the current conversation:\n{}",
             unboated.len(),
             unboated
                 .iter()
@@ -2424,7 +2436,7 @@ pub fn format_paper_boat_wake_context(
         Some(PaperBoatAuthor::Operator { name }) => format!(
             "Operator-authored handoff from {name}. Receive this as the operator's handoff, not as lived continuity from a previous spirit. Keep the author's identity distinct from your own."
         ),
-        None => "Receive it as lived continuity from the room's previous waking self: keep its voice, relationships, uncertainty, and concrete state intact; orient from it without turning it into a script or status report.".into(),
+        None => "Lived continuity from the room's previous waking self: keep its voice, relationships, uncertainty, and concrete state intact, and orient from it naturally.".into(),
     };
     let title_line = (!title.trim().is_empty()).then(|| format!("Title: {}", title.trim()));
     let source_line =

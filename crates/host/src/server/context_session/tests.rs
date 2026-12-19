@@ -1912,10 +1912,7 @@ async fn quiet_prepare_retires_recall_without_empty_working_set_supersession_not
     assert!(!serialized.contains("supersedes every earlier Athanor Recall working set"));
     assert!(!serialized.contains("<athanor-memories>"));
     assert!(!serialized.contains("Retired topical evidence"));
-    assert_eq!(
-        result["turn_message"]["text"],
-        "Mode changed from conversation to quiet."
-    );
+    assert!(result["turn_message"].is_null());
 
     let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
     assert!(cache::latest(&saved, BlockKind::RecallContext).is_none());
@@ -2259,7 +2256,8 @@ async fn system_prompt_appendix_forbids_red_team_boilerplate_and_isolates_work_m
     );
     assert!(steady["turn_message"].is_null());
 
-    // Switching to work mode refreshes the appendix with a concise lessons pointer (not 37 pasted lessons).
+    // Switching to work mode keeps the system_prompt_appendix hash frozen
+    // (zero prompt-cache bust) and delivers the concise lessons pointer once via Channel 2.
     let base_version = fixture.state.runtime.lock().await.policy.cursor.version;
     command(
         &fixture.state,
@@ -2280,16 +2278,13 @@ async fn system_prompt_appendix_forbids_red_team_boilerplate_and_isolates_work_m
     let work_text = text(&work["system_prompt_appendix"]["text"]);
 
     assert_eq!(work["system_prompt_appendix"]["mode"], "work");
-    assert_ne!(
+    assert_eq!(
         work["system_prompt_appendix"]["hash"],
         conv_appendix["hash"]
     );
-    assert!(work_text.contains("## Work mode"));
-    assert!(work_text.contains("`lessons`"));
-    assert_eq!(
-        work["turn_message"]["text"],
-        "Mode changed from conversation to work."
-    );
+    assert!(!work_text.contains("## Work mode"));
+    assert!(text(&work["turn_message"]["text"]).contains("Work mode active"));
+    assert!(text(&work["turn_message"]["text"]).contains("`lessons`"));
     assert_eq!(work["turn_message"]["customType"], "athanor-turn-context");
 
     for phrase in FORBIDDEN {
@@ -2299,7 +2294,7 @@ async fn system_prompt_appendix_forbids_red_team_boilerplate_and_isolates_work_m
         );
     }
 
-    // Switching to mixed or quiet removes the work-mode lesson pointer.
+    // Switching to mixed or quiet keeps the frozen appendix invariant and omits work-mode pointers.
     for (turn, requested, expected_mode) in [
         ("t4", protocol::RecallRequestedMode::Mixed, "mixed"),
         ("t5", protocol::RecallRequestedMode::Quiet, "quiet"),
@@ -2565,15 +2560,20 @@ fn coding_and_design_ttsr_triggers_are_suppressed_in_conversation_and_quiet_mode
         paths(&plan.corrected_rules(Quiet).unwrap()),
         Vec::<String>::new()
     );
-    // Work and Mixed admit untagged coding, design, project, and writing guards.
-    for mode in [Work, Mixed] {
-        let admitted = paths(&plan.corrected_rules(mode).unwrap());
-        assert!(admitted.contains(&"athanor://lessons/coding/1".to_owned()));
-        assert!(admitted.contains(&"athanor://lessons/design/3".to_owned()));
-        assert!(admitted.contains(&"athanor://lessons/project/4".to_owned()));
-        assert!(admitted.contains(&"athanor://lessons/writing/5".to_owned()));
-        assert!(!admitted.contains(&"athanor://lessons/writing/6".to_owned()));
-    }
+    // Work admits untagged coding, design, project, and writing guards.
+    let work_admitted = paths(&plan.corrected_rules(Work).unwrap());
+    assert!(work_admitted.contains(&"athanor://lessons/coding/1".to_owned()));
+    assert!(work_admitted.contains(&"athanor://lessons/design/3".to_owned()));
+    assert!(work_admitted.contains(&"athanor://lessons/project/4".to_owned()));
+    assert!(work_admitted.contains(&"athanor://lessons/writing/5".to_owned()));
+    assert!(!work_admitted.contains(&"athanor://lessons/writing/6".to_owned()));
+
+    // Mixed admits writing guards and tool-scoped engineering guards, while disarming
+    // prose-interrupting text-only engineering guards.
+    let mixed_admitted = paths(&plan.corrected_rules(Mixed).unwrap());
+    assert!(mixed_admitted.contains(&"athanor://lessons/writing/5".to_owned()));
+    assert!(!mixed_admitted.contains(&"athanor://lessons/writing/6".to_owned()));
+    assert!(!mixed_admitted.contains(&"athanor://lessons/coding/1".to_owned()));
 }
 
 #[test]
@@ -2842,8 +2842,9 @@ fn paper_boat_markdown_uses_protocol_wake_context_with_orientation() {
     }))
     .expect("renders via protocol::format_paper_boat_wake_context");
     assert!(from_body.starts_with("## Paper boat\n"));
-    assert!(from_body.contains("Receive it as lived continuity"));
-    assert!(from_body.contains("STALE BOAT: 1 memory was written AFTER this boat was cast"));
+    assert!(from_body.contains("Lived continuity from the room's previous waking self"));
+    assert!(from_body.contains("Note: 1 memory was written after this boat."));
+    assert!(!from_body.contains("STALE BOAT"));
     assert!(from_body.contains("[4472] After midnight"));
     assert!(from_body.contains("Keep the table warm."));
 

@@ -853,10 +853,18 @@ fn mode_packet(
     let operator_reply = clipped(js_trim(operator_reply), REPLY_CHARS);
     let mut state = Map::new();
     state.insert("schemaVersion".into(), json!("jev-mode.v1"));
-    state.insert(
-        "assistantTurn".into(),
-        json!(clipped_tail(js_trim(assistant_turn), ASSISTANT_TAIL_CHARS)),
-    );
+    let trimmed_assistant = js_trim(assistant_turn);
+    let assistant_excerpt = if trimmed_assistant.chars().count() <= ASSISTANT_TAIL_CHARS {
+        trimmed_assistant.to_owned()
+    } else {
+        let half = ASSISTANT_TAIL_CHARS / 2;
+        format!(
+            "{} … {}",
+            clipped(trimmed_assistant, half),
+            clipped_tail(trimmed_assistant, half)
+        )
+    };
+    state.insert("assistantTurn".into(), json!(assistant_excerpt));
     if !operator_message.is_empty() {
         state.insert("operatorMessage".into(), json!(operator_message));
     }
@@ -864,11 +872,11 @@ fn mode_packet(
         state.insert("operatorReply".into(), json!(operator_reply));
     }
     let criteria = json!({
-        "conversation": "The exchange is about the operator, their people, their history, feelings, or the room's shared life",
+        "conversation": "The exchange is about the operator, their people, their history, feelings, casual banter/reactions, or the room's shared life",
         "work": "The exchange is about a project, code, files, a build, a deploy, or a technical decision",
-        "mixed": "Both at once, or neither clearly",
+        "mixed": "Explicitly combines both personal/room life and active technical work in the same exchange",
     });
-    let mut packet = json!({ "state": Value::Object(state), "questions": { "mode": { "type": "choice", "instructions": "A memory system chooses which retrieval mode to use for the operator's newest message. Judge the exchange below, weighing that newest message most, and pick the mode that would surface the right memories.", "criteria": criteria } } });
+    let mut packet = json!({ "state": Value::Object(state), "questions": { "mode": { "type": "choice", "instructions": "A memory system chooses which retrieval mode to use for the operator's newest message. Weigh the newest message most: casual reactions, exclamations, slang, or banter without technical substance belong in conversation, not work or mixed.", "criteria": criteria } } });
     if provider == "typesafe" {
         packet["model"] = json!(TYPESAFE_MODEL);
     }
@@ -894,10 +902,18 @@ fn verdict_packet(
     );
     let mut state = Map::new();
     state.insert("schemaVersion".into(), json!("jev-verdict.v2"));
-    state.insert(
-        "assistantTurn".into(),
-        json!(clipped_tail(js_trim(assistant_turn), ASSISTANT_TAIL_CHARS)),
-    );
+    let trimmed_assistant = js_trim(assistant_turn);
+    let assistant_excerpt = if trimmed_assistant.chars().count() <= ASSISTANT_TAIL_CHARS {
+        trimmed_assistant.to_owned()
+    } else {
+        let half = ASSISTANT_TAIL_CHARS / 2;
+        format!(
+            "{} … {}",
+            clipped(trimmed_assistant, half),
+            clipped_tail(trimmed_assistant, half)
+        )
+    };
+    state.insert("assistantTurn".into(), json!(assistant_excerpt));
     state.insert(
         "operatorReply".into(),
         json!(clipped(js_trim(operator_reply), REPLY_CHARS)),
@@ -910,8 +926,8 @@ fn verdict_packet(
         state.insert("recalledMemories".into(), json!(recall_list));
     }
     let turn_criteria = json!({
-        "corrected": "The operator corrects the assistant's answer, approach, tone, or assumptions",
-        "continued": "The operator continues the same line of thought without correcting it",
+        "corrected": "The operator explicitly corrects the assistant's facts, approach, tone, or assumptions (not mere playful teasing or banter)",
+        "continued": "The operator continues the exchange, chats/banters, or moves to the next step without correcting the assistant",
         "gold": "The operator signals that the answer fully solved the need or was especially valuable",
     });
     let fit_criteria = json!({

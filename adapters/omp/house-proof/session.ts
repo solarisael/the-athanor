@@ -23,7 +23,7 @@ import { capturedAgentSession } from "./lesson-ttsr.ts";
 
 export const SELECTION_ENTRY = "athanor-home-selection";
 const HOME_CONTEXT_TYPE = "athanor-home-identity";
-const CONTINUATION_TYPE = "athanor-restart-continuation";
+export const CONTINUATION_TYPE = "athanor-restart-continuation";
 const POLL_MS = 1_000;
 const WARNING_COOLDOWN_MS = 60_000;
 const KEEPER_INSTANCE_ENV = "ATHANOR_KEEPER_INSTANCE_ID";
@@ -381,7 +381,7 @@ function queueRestartContinuation(pi: any, ctx: any, successor: any): void {
     attribution: "agent",
     details: { restartId, reason, mode, predecessorInstanceId: text(successor?.predecessorInstanceId) || null },
   }, { deliverAs: "nextTurn", triggerTurn: true });
-  ctx?.ui?.notify?.("Athanor restart continuation queued for the next turn.", "info");
+  ctx?.ui?.notify?.("The Athanor · Restart: continuation queued for the next turn. No action needed.", "info");
 }
 
 type Runtime = {
@@ -431,7 +431,7 @@ async function recoverLease(runtime: Runtime, attachment: Attachment, error: Por
     retireInstance(attachment.room, attachment.instanceId);
     retiredByHost.add(attachment.room);
     stopTimers(runtime);
-    runtime.ctx?.ui?.notify?.(`Athanor home ${attachment.room}: ${attachment.error}.`, "error");
+    runtime.ctx?.ui?.notify?.(`The Athanor · Home ${attachment.room}: ${attachment.error}. Run /spirit ${attachment.room} to attach again.`, "error");
     return;
   }
   // A 401 means the Host credential changed under this process, as after a
@@ -446,7 +446,7 @@ async function recoverLease(runtime: Runtime, attachment: Attachment, error: Por
         attachment.status = "failed";
         attachment.error = reattach.message;
         stopTimers(runtime);
-        runtime.ctx?.ui?.notify?.(`Athanor home ${attachment.room} stays disconnected: ${reattach.message}.`, "error");
+        runtime.ctx?.ui?.notify?.(`The Athanor · Home ${attachment.room}: stays disconnected — ${reattach.message}.`, "error");
         return;
       }
       warn(runtime, `re-attach to ${attachment.room} failed: ${message(reattach)}`);
@@ -592,7 +592,7 @@ async function commitExit(runtime: Runtime, exit: PendingExit): Promise<void> {
   if (!live || live.instanceId !== exit.instanceId || live.conversationId !== exit.conversationId) {
     // The conversation changed underneath an unpreventable switch. Exiting
     // now would terminate a conversation that never asked to exit.
-    runtime.ctx?.ui?.notify?.(`Athanor ${exit.kind} ${exit.commandId} was acknowledged for conversation ${exit.conversationId}, but this session now holds another conversation; it stays running and the restart outcome is unknown.`, "error");
+    runtime.ctx?.ui?.notify?.(`The Athanor · Session ${exit.kind} ${exit.commandId}: acknowledged for conversation ${exit.conversationId}, but this session now holds another conversation; it stays running and the outcome is unknown. Switch back or handle the exit manually.`, "error");
     return;
   }
   live.exiting = true;
@@ -618,7 +618,7 @@ const RPC_EXIT_WAIT_MS = 120_000;
 // own graceful shutdown; this path is RPC-only.
 async function finishIdleRpcExit(runtime: Runtime, exit: PendingExit): Promise<void> {
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  const fail = (detail: string) => runtime.ctx?.ui?.notify?.(`Athanor ${exit.kind} ${exit.commandId}: ${detail}; the Host sees no exit and will fail the outcome by its deadline.`, "error");
+  const fail = (detail: string) => runtime.ctx?.ui?.notify?.(`The Athanor · Session ${exit.kind} ${exit.commandId}: ${detail}; the Host sees no exit and will fail the outcome by its deadline. Close or restart this session manually.`, "error");
   const until = Date.now() + RPC_EXIT_WAIT_MS;
   await sleep(RPC_EXIT_GRACE_MS);
   while (Date.now() < until) {
@@ -788,7 +788,7 @@ async function restore(runtime: Runtime, ctx: any): Promise<void> {
   if (room && retiredByHost.has(room)) {
     const source: Attachment["source"] = selection ? "selected" : "home";
     failedAttachment(ctx, room, source, `the Host retired this process's ${room} instance; run /spirit ${room} to attach as a new instance`);
-    ctx?.ui?.notify?.(`Athanor home ${room}: the Host retired this process's instance (a successor or a detach replaced it). Run /spirit ${room} to attach again.`, "warning");
+    ctx?.ui?.notify?.(`The Athanor · Home ${room}: the Host retired this process's instance (a successor or a detach replaced it). Run /spirit ${room} to attach again.`, "warning");
     return;
   }
   const existing = attachments.get(key);
@@ -820,16 +820,17 @@ async function restore(runtime: Runtime, ctx: any): Promise<void> {
       } catch {
         // Without status the notice still names the conflict.
       }
-      ctx?.ui?.notify?.(`Athanor home ${room} attached; room chat stays with ${owner}.`, "info");
+      ctx?.ui?.notify?.(`The Athanor · Home ${room}: attached; room chat stays with ${owner}. Run /spirit chat on to claim room chat here.`, "info");
     }
   } catch (error) {
     const failed = failedAttachment(ctx, room, source, error);
+
     if (source === "selected") {
-      ctx?.ui?.notify?.(`Athanor home ${room} could not attach: ${failed.error}. Execution stays refused until /spirit ${room} succeeds or /spirit off detaches.`, "error");
+      ctx?.ui?.notify?.(`The Athanor · Home ${room}: could not attach (${failed.error}). Execution stays refused until /spirit ${room} succeeds or /spirit off detaches.`, "error");
     } else if (hostIdentityRequired(failed)) {
-      ctx?.ui?.notify?.(`Athanor home ${room} was projected into this folder but could not attach: ${failed.error}. Its identity is not loaded here, so execution stays refused.`, "error");
+      ctx?.ui?.notify?.(`The Athanor · Home ${room}: projected into this folder but could not attach (${failed.error}). Its identity is not loaded here, so execution stays refused; start the Host or open OMP inside the room.`, "error");
     } else {
-      ctx?.ui?.notify?.(`Athanor Host session registration for ${room} is unavailable: ${failed.error}. The home launch continues without Host session controls.`, "warning");
+      ctx?.ui?.notify?.(`The Athanor · Home ${room}: Host session registration is unavailable (${failed.error}). The home launch continues without Host session controls; start the Host to restore them.`, "warning");
     }
   }
 }
@@ -964,7 +965,7 @@ export function installPortableSession(pi: any, release?: ReleaseRoster & { reco
     if (isSubagent(ctx)) return undefined;
     const reason = exitBlocksSwitch(runtime);
     if (!reason) return undefined;
-    ctx?.ui?.notify?.(`Athanor blocked the conversation change: ${reason}.`, "error");
+    ctx?.ui?.notify?.(`The Athanor · Session: blocked the conversation change (${reason}). Wait for the pending exit to finish.`, "error");
     return { cancel: true };
   };
   pi.on("session_before_switch", blockSwitch);
@@ -1074,42 +1075,48 @@ export function installPortableSession(pi: any, release?: ReleaseRoster & { reco
       const verb = (words[0] ?? "status").toLowerCase();
       const blocked = exitBlocksSwitch(runtime);
       if (blocked && verb !== "status") {
-        ctx.ui.notify(`/spirit ${verb} refused: ${blocked}.`, "error");
+        ctx.ui.notify(`The Athanor · /spirit ${verb} refused: ${blocked}. Wait for the pending exit or run /spirit status.`, "error");
         return;
       }
       const switched = bindRuntime(runtime, ctx);
+
       if (switched) await detachAttachment(switched, "conversation switched");
       if (verb === "status") {
-        ctx.ui.notify([...attachmentLines(ctx), homesLine(await roster())].join("\n"), "info");
+        ctx.ui.notify(`The Athanor · /spirit status:\n${[...attachmentLines(ctx), homesLine(await roster())].join("\n")}`, "info");
         return;
       }
       if (verb === "chat") {
         const attachment = sessionAttachment(ctx);
+
         if (attachment?.status !== "attached") {
-          ctx.ui.notify("Room chat delivery needs an attached home.", "error");
+          ctx.ui.notify("The Athanor · /spirit chat: room chat delivery needs an attached home. Run /spirit <room> first.", "error");
           return;
         }
         const claim = (words[1] ?? "").toLowerCase() === "on";
         try {
           const result = await sessionRequest(attachment.room, { action: "chatDelivery", ...identity(attachment), claim });
           attachment.chatDelivery = result.chatDelivery === true;
-          ctx.ui.notify(`Room chat for ${attachment.room} is ${attachment.chatDelivery ? "delivered here" : `delivered by ${text(result.owner) || "no instance"}`}.`, "info");
+          ctx.ui.notify(
+            `The Athanor · /spirit chat: room chat for ${attachment.room} is ${attachment.chatDelivery ? "delivered here. Run /spirit chat off to release it" : `delivered by ${text(result.owner) || "no instance"}. Run /spirit chat on to claim it here`}.`,
+            "info",
+          );
         } catch (error) {
-          ctx.ui.notify(`Room chat delivery change refused: ${message(error)}`, "error");
+          ctx.ui.notify(`The Athanor · /spirit chat: delivery change refused (${message(error)}). Check /spirit status and retry.`, "error");
         }
         return;
       }
       if (verb === "off" || verb === "none") {
         const attachment = sessionAttachment(ctx);
+
         if (attachment) await detachAttachment(attachment, "operator detached");
         pi.appendEntry(SELECTION_ENTRY, { room: null });
         await restore(runtime, ctx);
         await announceChange(pi, ctx);
-        ctx.ui.notify(attachmentLines(ctx)[0], "info");
+        ctx.ui.notify(`The Athanor · /spirit off: ${attachmentLines(ctx)[0]} Run /spirit <room> to attach again.`, "info");
         return;
       }
       if (!isValidRoomKey(verb)) {
-        ctx.ui.notify(`"${verb}" is not a room key. ${homesLine(await roster())}`, "error");
+        ctx.ui.notify(`The Athanor · /spirit: "${verb}" is not a room key. ${homesLine(await roster())}`, "error");
         return;
       }
       const previous = sessionAttachment(ctx);
@@ -1135,9 +1142,9 @@ export function installPortableSession(pi: any, release?: ReleaseRoster & { reco
         if (selectedKey) homeOff.delete(selectedKey);
         startTimers(runtime, attachment);
         await announceChange(pi, ctx);
-        ctx.ui.notify(`Attached to ${attachment.room} as ${attachment.spirit}. The workspace stays ${attachment.workspace}.${existsSync(attachment.sessionFile) ? "" : " The selection is saved with this conversation once OMP saves its first turn."}`, "info");
+        ctx.ui.notify(`The Athanor · /spirit: attached to ${attachment.room} as ${attachment.spirit}. The workspace stays ${attachment.workspace}.${existsSync(attachment.sessionFile) ? "" : " The selection is saved with this conversation once OMP saves its first turn."} Run /spirit off to detach.`, "info");
       } catch (error) {
-        ctx.ui.notify(`Athanor home ${verb} refused attachment: ${message(error)}${previous ? `; this conversation stays attached to ${previous.room}` : ""}.`, "error");
+        ctx.ui.notify(`The Athanor · /spirit: home ${verb} refused attachment (${message(error)})${previous ? `; this conversation stays attached to ${previous.room}` : ""}. Check that the Host is running or run /spirit status.`, "error");
       }
     },
   });

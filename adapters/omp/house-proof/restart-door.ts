@@ -19,7 +19,7 @@ import { roomBinding } from "./room.ts";
 import { type HostBinding } from "./host.ts";
 import type { OrganOperation } from "./organ.ts";
 import { topLevelSession } from "./top-level-session-fence.ts";
-import { issueSessionCommand, requireAttached, type Attachment } from "./session.ts";
+import { CONTINUATION_TYPE, issueSessionCommand, requireAttached, type Attachment } from "./session.ts";
 import { PortableSessionError } from "./session-transport.ts";
 import { confirmPaperBoat } from "./exit-guards.ts";
 
@@ -213,34 +213,38 @@ export function registerRestartDoor(pi: any, deps: RestartDoorDeps): void {
     try {
       resolved = roomBinding(ctx);
     } catch (error) {
-      successorNotice(ctx, `Athanor restart successor could not verify: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      successorNotice(ctx, `The Athanor · Restart: successor could not verify (${error instanceof Error ? error.message : String(error)}). Run /spirit to check home attachment.`, "warning");
       return;
     }
+
     if (!resolved) {
-      successorNotice(ctx, "Athanor restart successor could not verify: this conversation holds no home.", "warning");
+      successorNotice(ctx, "The Athanor · Restart: successor could not verify because this conversation holds no home. Run /spirit <room> to attach.", "warning");
       return;
     }
     const { binding, context } = resolved;
+
     if (!isEmbodied(binding.room, binding.session)) {
       if (ctx?.mode !== "tui") {
-        successorNotice(ctx, "Athanor restart successor verification skipped: this session is not the room's embodied session.", "warning");
+        successorNotice(ctx, "The Athanor · Restart: successor verification skipped because this session is not the room's embodied session. No action needed here.", "warning");
       }
       return;
     }
     const successorProof = text(resolveRestartSuccessorProof());
+
     if (!successorProof) {
       successorNotice(
         ctx,
-        "Athanor restart successor could not verify: the keeper supplied no successor proof.",
+        "The Athanor · Restart: successor could not verify because the keeper supplied no successor proof. Check the keeper logs or continue manually.",
         "warning",
       );
       return;
     }
     const capability = text(resolveVerifyCapability(context.effectiveRoomDir));
+
     if (!capability) {
       successorNotice(
         ctx,
-        "Athanor restart successor could not verify: this room holds no restart_verify capability.",
+        "The Athanor · Restart: successor could not verify because this room holds no restart_verify capability. Restore the capability or continue manually.",
         "warning",
       );
       return;
@@ -252,19 +256,20 @@ export function registerRestartDoor(pi: any, deps: RestartDoorDeps): void {
         successorProof,
         capability,
       }, undefined, true);
+
       if (receipt?.ok === false || text(receipt?.state) !== "verified") {
         const code = text(receipt?.code) || "not_verified";
-        successorNotice(ctx, `Athanor restart successor verification failed (${code}).`, "warning");
+        successorNotice(ctx, `The Athanor · Restart: successor verification failed (${code}). Continue manually or inspect restart_status.`, "warning");
         return;
       }
       verifiedIntent = intentId;
       delete process.env[RESTART_INTENT_ENV];
       delete process.env[RESTART_SUCCESSOR_PROOF_ENV];
-      successorNotice(ctx, "Athanor restart successor verified.", "info");
+      successorNotice(ctx, "The Athanor · Restart: successor verified. Continuation will queue automatically.", "info");
       await continueAfterRestart(ctx, binding, intentId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      successorNotice(ctx, `Athanor restart successor verification failed: ${message}`, "warning");
+      successorNotice(ctx, `The Athanor · Restart: successor verification failed (${message}). Check that the Host is running or continue manually.`, "warning");
     } finally {
       verifyingIntent = "";
     }
@@ -282,22 +287,24 @@ export function registerRestartDoor(pi: any, deps: RestartDoorDeps): void {
       intent = pendingIntent(status);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      successorNotice(ctx, `Athanor restart continuation skipped: ${message}`, "warning");
+      successorNotice(ctx, `The Athanor · Restart: continuation skipped (${message}). Prompt the spirit directly to continue.`, "warning");
       return;
     }
+
     if (!intent) {
-      successorNotice(ctx, "Athanor restart continuation skipped: the House returned no pending intent.", "warning");
+      successorNotice(ctx, "The Athanor · Restart: continuation skipped because the House returned no pending intent. Prompt the spirit directly to continue.", "warning");
       return;
     }
     const mode = text(intent.mode) || "resume";
     const reason = text(intent.reason);
+
     if (typeof pi.sendMessage !== "function") {
-      successorNotice(ctx, "Athanor restart continuation skipped: OMP cannot enqueue a next turn.", "warning");
+      successorNotice(ctx, "The Athanor · Restart: continuation skipped because OMP cannot enqueue a next turn. Prompt the spirit directly to continue.", "warning");
       return;
     }
     pi.sendMessage(continuationMessage(intentId, mode, reason), { deliverAs: "nextTurn", triggerTurn: true });
     if (ctx?.mode !== "tui") {
-      successorNotice(ctx, "Athanor restart continuation queued for the next turn.", "info");
+      successorNotice(ctx, "The Athanor · Restart: continuation queued for the next turn. No action needed.", "info");
     }
   };
 
@@ -306,7 +313,7 @@ export function registerRestartDoor(pi: any, deps: RestartDoorDeps): void {
   function continuationMessage(intentId: string, mode: string, reason: string): Record<string, unknown> {
     const why = reason ? `Reason given: ${reason}` : "No reason was recorded.";
     return {
-      customType: "athanor-restart-continuation",
+      customType: CONTINUATION_TYPE,
       content: [
         "<athanor-attention>",
         `You restarted yourself (mode ${mode}, intent ${intentId}); the keeper relaunched this session and the House verified it.`,

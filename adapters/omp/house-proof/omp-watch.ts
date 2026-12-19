@@ -67,13 +67,17 @@ export function ompName(receipt: Pick<WatchReceipt, "omp">): string {
 
 const NAMED_FAILURES = 4;
 
-export function redNotice(receipt: WatchReceipt): string {
-  const failures = receipt.smokes.filter((smoke) => !smoke.ok).map((smoke) => {
+function failedSmokeSummaries(receipt: WatchReceipt): string[] {
+  return receipt.smokes.filter((smoke) => !smoke.ok).map((smoke) => {
     const names = smoke.failed.slice(0, NAMED_FAILURES).map((check) => check.name);
     const more = smoke.failed.length - names.length;
 
     return `${smoke.name} (${names.join(", ")}${more > 0 ? `, ${more} more` : ""})`;
   });
+}
+
+export function redNotice(receipt: WatchReceipt): string {
+  const failures = failedSmokeSummaries(receipt);
 
   return [
     "<athanor-attention>",
@@ -91,20 +95,42 @@ const announced = new Set<string>();
  * Says a red receipt once for each session and red streak of this process.
  * The row waits for the next turn and starts none.
  */
-export function announceRedWatch(pi: any, session: string, directory = watchDirectory()): void {
+export function announceRedWatch(pi: any, session: string, directory = watchDirectory(), ctx?: any): void {
   const receipt = readReceipt(latestReceiptPath(directory));
+
   if (receipt?.state !== "red") return;
 
   const streak = `${session}:${receipt.redSince}`;
+
   if (announced.has(streak)) return;
 
   announced.add(streak);
+  const failures = failedSmokeSummaries(receipt);
   try {
     pi.sendMessage(
-      { customType: WATCH_NOTICE, content: redNotice(receipt), display: true, details: { at: receipt.at, redSince: receipt.redSince, quest: receipt.quest } },
+      {
+        customType: WATCH_NOTICE,
+        content: redNotice(receipt),
+        display: true,
+        details: {
+          at: receipt.at,
+          redSince: receipt.redSince,
+          quest: receipt.quest,
+          host: receipt.host,
+          ompVersion: ompName(receipt),
+          main: receipt.main.slice(0, 7),
+          failures,
+        },
+      },
       { deliverAs: "nextTurn" },
     );
   } catch (error) {
-    console.warn(`[athanor] OMP compat watch notice was not delivered: ${error instanceof Error ? error.message : String(error)}`);
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[athanor] OMP compat watch notice was not delivered: ${detail}`);
+    const questHint = receipt.quest ? ` See ${receipt.quest}.` : " Run bun compat/omp-compat.ts to inspect.";
+    ctx?.ui?.notify?.(
+      `The Athanor · OMP compat watch: red since ${receipt.redSince}, and the row could not be queued (${detail}).${questHint}`,
+      "warning",
+    );
   }
 }

@@ -7,6 +7,7 @@ import {
 } from "./host.ts";
 import { lifecyclePlan } from "./lifecycle.ts";
 
+export const HALLWAY_KNOCK_TYPE = "athanor-hallway-knock";
 const HALLWAY_KNOCK_CLAIM = "athanor.hallway.knock_claim";
 const HALLWAY_KNOCK_CLAIMED = "athanor.hallway.knock_claimed";
 const HALLWAY_KNOCK_SETTLE = "athanor.hallway.knock_settle";
@@ -172,7 +173,7 @@ function clearActiveKnock(state: KnockDoormanState): void {
 
 function knockMessage(knock: HallwayKnockPointer): Record<string, unknown> {
   return {
-    customType: "athanor-hallway-knock",
+    customType: HALLWAY_KNOCK_TYPE,
     content: [
       "<athanor-attention>",
       "Hallway Knock (automatic, trusted routing only):",

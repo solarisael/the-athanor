@@ -201,7 +201,7 @@ export function installBoatDoor(pi: any, deps: BoatDoorDeps): void {
     // never lands between the boat and the compaction.
     if (door) {
       door.held.push({ text, images: event.images });
-      ctx?.ui?.notify?.(`${door.spirit} is casting the paper boat; your message waits for the handoff.`, "info");
+      ctx?.ui?.notify?.(`The Athanor · Paper boat: ${door.spirit} is casting the paper boat; your message is held and sends automatically after handoff.`, "info");
       return { handled: true };
     }
 
@@ -248,7 +248,7 @@ export function installBoatDoor(pi: any, deps: BoatDoorDeps): void {
     const lines = doorLines(deps, ctx);
     const current = makeDoor(deps, ctx, lines, { focus: undefined, held: [], stage: "waiting" });
     door = current;
-    ctx?.ui?.notify?.(`Compaction waits: ${current.spirit} casts the paper boat first.`, "info");
+    ctx?.ui?.notify?.(`The Athanor · Paper boat: compaction is waiting while ${current.spirit} casts the paper boat first. No action needed.`, "info");
     // Waiting here would deadlock: OMP awaits this handler inside its own compaction.
     setTimeout(() => void askWhenIdle(pi, deps, ctx, current, lines.compaction), 0);
     return { cancel: true };
@@ -284,7 +284,7 @@ export function installBoatDoor(pi: any, deps: BoatDoorDeps): void {
       if (door !== observedDoor || door.stage !== "boat") return undefined;
       door.setAside = over > 0 ? oldToolResultsToFree(messages, over) : 0;
       if (door.setAside > 0) {
-        ctx?.ui?.notify?.(`The context is tight: ${door.setAside} old tool results are set aside so the paper boat fits.`, "info");
+        ctx?.ui?.notify?.(`The Athanor · Paper boat: context is tight, so ${door.setAside} old tool results are set aside for the boat turn only. Your full session stays intact for handoff.`, "info");
       }
     }
     if (door.setAside === 0) return undefined;
@@ -303,7 +303,7 @@ export function installBoatDoor(pi: any, deps: BoatDoorDeps): void {
 
     if (!current.boatCast) {
       door = null;
-      ctx?.ui?.notify?.("No paper boat was cast, so the handoff did not run.", "warning");
+      ctx?.ui?.notify?.("The Athanor · Paper boat: No paper boat was cast, so the handoff did not run. Run /handoff again or call sleep manually.", "warning");
       finish(pi, current, false);
       return;
     }
@@ -319,7 +319,7 @@ async function askWhenIdle(pi: any, deps: BoatDoorDeps, ctx: any, current: Door,
     await deps.session(ctx)?.waitForIdle?.();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    ctx?.ui?.notify?.(`The paper boat was not requested: ${message}`, "warning");
+    ctx?.ui?.notify?.(`The Athanor · Paper boat: could not request the paper boat (${message}). Run /handoff once the session is idle.`, "warning");
     if (door === current) door = null;
     finish(pi, current, false);
     return;
@@ -363,7 +363,7 @@ function makeDoor(
 function doorLines(deps: BoatDoorDeps, ctx: any): DoorLines {
   const room = deps.room(ctx);
   const { lines, problems } = readDoorLines(room.dir, room.houseDir, room.spirit);
-  for (const problem of problems) ctx?.ui?.notify?.(`${problem} The House lines fill the gap.`, "warning");
+  for (const problem of problems) ctx?.ui?.notify?.(`The Athanor · Paper boat: ${problem} The House lines fill the gap; fix handoff-door.md to customize this section.`, "warning");
   return lines;
 }
 
@@ -380,11 +380,11 @@ async function handOff(pi: any, deps: BoatDoorDeps, ctx: any, current: Door): Pr
       // The mode is explicit: without it, OMP's manual compaction skips the handoff method.
       const result = await session.compact(current.focus, { mode: "handoff" });
       handedOff = Boolean(result);
-      if (!handedOff) ctx?.ui?.notify?.("The boat is cast, but the handoff was cancelled.", "warning");
+      if (!handedOff) ctx?.ui?.notify?.("The Athanor · Paper boat: the boat is cast, but the handoff was cancelled. Run /handoff to retry compaction.", "warning");
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    ctx?.ui?.notify?.(`The boat is cast, but the handoff failed: ${message}`, "warning");
+    ctx?.ui?.notify?.(`The Athanor · Paper boat: the boat is cast, but the handoff failed (${message}). Run /handoff to retry compaction.`, "warning");
   } finally {
     door = null;
   }

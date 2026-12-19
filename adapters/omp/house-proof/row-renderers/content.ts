@@ -267,21 +267,3 @@ export function parseWorkerNotice(message: any): WorkerNoticeView {
   };
 }
 
-export type ModeDoorView = {
-  from: string | null;
-  to: string;
-  lines: string[];
-};
-
-export function parseModeDoor(message: any): ModeDoorView {
-  const details = asRecord(message?.details);
-  const plain = stripAttentionTags(message?.content);
-  const lines = plain.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const inferred = lines[0]?.match(/^(Work|Mixed|Conversation|Quiet) mode\./i)?.[1]?.toLowerCase() ?? "";
-
-  return {
-    from: cleanText(details.from) || null,
-    to: cleanText(details.to) || inferred || "active",
-    lines,
-  };
-}

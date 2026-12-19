@@ -8,7 +8,6 @@
 import { AFTER_HANDOFF, BOAT_REQUEST } from "../boat-door.ts";
 import { CHAT_SAY_TYPE } from "../chat.ts";
 import { HALLWAY_KNOCK_TYPE } from "../knock.ts";
-import { MODE_DOOR_TYPE } from "../mode-door.ts";
 import { WATCH_NOTICE } from "../omp-watch.ts";
 import { CONTINUATION_TYPE } from "../session.ts";
 import { WORKER_NOTICE_MESSAGE } from "../worker-lifecycle.ts";
@@ -17,7 +16,6 @@ import {
   parseBoatDoorNotice,
   parseChatSay,
   parseHallwayKnock,
-  parseModeDoor,
   parseRestartContinuation,
   parseWatchNotice,
   parseWorkerNotice,
@@ -59,7 +57,6 @@ export const DISPLAYED_ROW_TYPES = [
   HALLWAY_KNOCK_TYPE,
   CONTINUATION_TYPE,
   WORKER_NOTICE_MESSAGE,
-  MODE_DOOR_TYPE,
 ] as const;
 
 export type DisplayedRowType = typeof DISPLAYED_ROW_TYPES[number];
@@ -356,21 +353,6 @@ function workerNoticeSpec(message: any, expanded: boolean): CardSpec {
   };
 }
 
-function modeDoorSpec(message: any, expanded: boolean): CardSpec {
-  const view = parseModeDoor(message);
-  const meta = view.from ? `from ${view.from}` : "session start";
-
-  return {
-    icon: "compass",
-    tone: view.to === "quiet" ? "muted" : "info",
-    head: [{ t: `The Athanor · Recall mode: ${view.to}`, s: "strong" }],
-    meta: [{ t: meta, s: "muted" }],
-    collapsible: true,
-    collapsed: !expanded,
-    body: [{ kind: "text", spans: view.lines.join("\n") || `Recall mode is ${view.to}.` }],
-  };
-}
-
 export const ROW_RENDERERS: Readonly<Record<DisplayedRowType, MessageRenderer>> = {
   [WATCH_NOTICE]: (message, options, theme) => renderCard(watchCardSpec(message, options?.expanded === true), theme),
   [BOAT_REQUEST]: (message, options, theme) => renderCard(boatBeforeHandoffSpec(message, options?.expanded === true), theme),
@@ -379,7 +361,6 @@ export const ROW_RENDERERS: Readonly<Record<DisplayedRowType, MessageRenderer>> 
   [HALLWAY_KNOCK_TYPE]: (message, options, theme) => renderCard(hallwayKnockSpec(message, options?.expanded === true), theme),
   [CONTINUATION_TYPE]: (message, options, theme) => renderCard(restartContinuationSpec(message, options?.expanded === true), theme),
   [WORKER_NOTICE_MESSAGE]: (message, options, theme) => renderCard(workerNoticeSpec(message, options?.expanded === true), theme),
-  [MODE_DOOR_TYPE]: (message, options, theme) => renderCard(modeDoorSpec(message, options?.expanded === true), theme),
 };
 
 export function rowRendererFor(customType: string): MessageRenderer | undefined {

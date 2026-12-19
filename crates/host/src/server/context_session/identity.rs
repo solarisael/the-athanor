@@ -55,10 +55,17 @@ pub(super) async fn synchronize(
     let foreign_frame = frame
         .as_ref()
         .is_some_and(|(frame, _)| frame.binding != authentication.binding);
+    let current_pulse = current_pulse_digest(state)?;
+    let pulse_changed = request.capabilities.top_level
+        && frame
+            .as_ref()
+            .is_some_and(|(frame, _)| pulse_digest_from_frame(frame) != current_pulse.as_deref());
     let cache_failure =
         cached_presence_failure(&runtime, saved, &request.turn_id, &authentication.binding);
     let invalidation = if changed || foreign_frame {
         Some("identity-epoch-changed")
+    } else if pulse_changed {
+        Some("presence-pulse-changed")
     } else if cache_failure.is_some() {
         cache_failure
     } else if unlabelled && request.legacy_rejection.is_some() {
@@ -90,10 +97,13 @@ pub(super) async fn synchronize(
         });
     }
 
-    // A boat closes the frame while the identity stays the same. Clearing the
-    // sent turns here changed the provider prefix and cost the whole prompt cache.
-    let presence_only =
-        cache_failure.is_some() && !changed && !foreign_frame && !unlabelled && !format_changed;
+    // A boat or pulse edit rotates the frame while the identity stays the same.
+    // Clearing the sent turns here changed the provider prefix and cost the whole prompt cache.
+    let presence_only = (cache_failure.is_some() || pulse_changed)
+        && !changed
+        && !foreign_frame
+        && !unlabelled
+        && !format_changed;
 
     if presence_only {
         cache::retire_presence(saved);
@@ -111,14 +121,23 @@ pub(super) async fn synchronize(
         context.sieves.clear();
         request.existing_block_kinds.clear();
     }
-    if unlabelled || changed || displaced || format_changed || saved.generation.is_empty() {
+    if unlabelled
+        || changed
+        || displaced
+        || format_changed
+        || pulse_changed
+        || saved.generation.is_empty()
+    {
         saved.identity_epoch = Some(epoch);
         saved.generation = new_id();
         cache::commit(state, &meta.sender_session, saved)
             .map_err(|error| format!("context identity journal failed: {error}"))?;
         context.saved = Some(saved.clone());
     }
-    if (foreign_frame || format_changed) && frame.is_some() && request.capabilities.top_level {
+    if (foreign_frame || format_changed || pulse_changed)
+        && frame.is_some()
+        && request.capabilities.top_level
+    {
         let (old_frame, ledger) = frame.as_ref().expect("prior frame exists");
         rotate(
             state,
@@ -205,7 +224,14 @@ async fn rotate(
     continuity.extend(materials::fetch_operator_card(state, &authentication.binding.room).await);
 
     let relationship = if same_binding {
-        serde_json::to_value(&frame.relationship).map_err(|error| error.to_string())?
+        let mut kept = frame
+            .relationship
+            .iter()
+            .filter(|material| material.id != "relationship:presence-pulse")
+            .map(|material| json!(material))
+            .collect::<Vec<_>>();
+        kept.extend(materials::pulse(state)?);
+        Value::Array(kept)
     } else {
         json!(materials::pulse(state)?.into_iter().collect::<Vec<_>>())
     };
@@ -258,6 +284,28 @@ async fn rotate(
     .await;
     presence_point(state, "presence_identity_reopen", outcome, None);
     Ok(())
+}
+
+fn pulse_digest_from_frame(frame: &summoning::presence::PresenceFrame) -> Option<&str> {
+    frame.relationship.iter().find_map(|material| {
+        if material.id != "relationship:presence-pulse" {
+            return None;
+        }
+        match &material.authority {
+            summoning::presence::PresenceAuthority::Identity { source, sha256 }
+                if source == "presence-pulse.md" =>
+            {
+                Some(sha256.as_str())
+            }
+            _ => None,
+        }
+    })
+}
+
+fn current_pulse_digest(state: &AppState) -> Result<Option<String>, String> {
+    Ok(materials::pulse(state)?.and_then(|material| {
+        material["authority"]["sha256"].as_str().map(str::to_owned)
+    }))
 }
 
 fn fingerprint(root: &Value) -> Result<String, String> {
@@ -333,10 +381,14 @@ pub(super) async fn replay_eligible(
     adopt_presence_from_store(state, &mut runtime, &meta.sender_session)
         .await
         .map_err(|error| error.to_string())?;
+    let current_pulse = current_pulse_digest(state)?;
     let frame_matches = runtime
         .presence
         .session_state(&meta.sender_session)
-        .is_none_or(|(frame, _)| frame.binding == authentication.binding);
+        .is_none_or(|(frame, _)| {
+            frame.binding == authentication.binding
+                && pulse_digest_from_frame(frame) == current_pulse.as_deref()
+        });
     Ok(frame_matches
         && cached_presence_failure(&runtime, saved, turn, &authentication.binding).is_none())
 }

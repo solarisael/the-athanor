@@ -252,7 +252,13 @@ async fn finish_replay(
             *before,
             "FAILED must not publish a partial commit"
         );
-        assert_eq!(first.state.as_ref(), Some(&before.projection));
+        let expected_state = command["sender_session"]
+            .as_str()
+            .and_then(|session| before.sessions.get(session))
+            .map(RecallPolicySession::state)
+            .unwrap_or_else(|| before.projection.clone());
+
+        assert_eq!(first.state.as_ref(), Some(&expected_state));
         assert_eq!(first.version, before.cursor.version);
         assert_eq!(first.meta.sequence, before.cursor.sequence);
         assert_eq!(first.meta.state_hash, before.cursor.state_hash);
@@ -899,4 +905,144 @@ async fn hardening_recall_room_reads_crossing_journal_repair_keep_the_committed_
     let mut fresh = raw.clone();
     runtime.overlay_room_policy(&mut fresh, settled);
     assert_eq!(fresh, raw, "a new inspection outside the transition still reports the file");
+}
+
+#[tokio::test]
+async fn session_recall_policy_modes_stay_isolated_and_fallback_to_room_default() {
+    let fixture = Fixture::new();
+    let host = fixture.open();
+
+    let subscribe = |key: &str, session: &str| {
+        fixture
+            .command(protocol::RECALL_POLICY_SUBSCRIBE, key, session, json!({}))
+            .to_string()
+    };
+    let set_mode = |key: &str, session: &str, base_version: u64, mode: &str| {
+        fixture
+            .command(
+                protocol::RECALL_POLICY_SET_REQUESTED_MODE,
+                key,
+                session,
+                json!({
+                    "base_version": base_version,
+                    "mutations": [{
+                        "mutation_type": "field_update",
+                        "field": "requested_mode",
+                        "value": mode
+                    }]
+                }),
+            )
+            .to_string()
+    };
+    let evaluate = |key: &str, session: &str, intent: &str, tool_evidence: bool| {
+        fixture
+            .command(
+                protocol::RECALL_POLICY_EVALUATE,
+                key,
+                session,
+                json!({
+                    "facts": {
+                        "query_route": {
+                            "intent": intent,
+                            "terms": ["cargo", "build"],
+                            "required_terms": [],
+                            "recognized_entities": []
+                        },
+                        "active_project": "the-athanor",
+                        "conversation_tokens": 500,
+                        "working_set_present": false,
+                        "tool_evidence": tool_evidence
+                    }
+                }),
+            )
+            .to_string()
+    };
+
+    let initial: SnapshotEvent =
+        serde_json::from_str(&process_text(&host.state, &subscribe("sub-init", "bard")).await.direct[0])
+            .unwrap();
+    assert_eq!(initial.state.requested_mode, protocol::RecallRequestedMode::Auto);
+
+    let bard_set = outcome_event(
+        &process_text(&host.state, &set_mode("set-bard", "bard", initial.version, "conversation")).await,
+    );
+    assert_eq!(bard_set.meta.command_or_event_type, RECALL_POLICY_COMMAND_ACCEPTED);
+    assert_eq!(
+        bard_set.state.as_ref().unwrap().requested_mode,
+        protocol::RecallRequestedMode::Conversation
+    );
+    assert_eq!(
+        bard_set.state.as_ref().unwrap().resolved_mode,
+        protocol::RecallResolvedMode::Conversation
+    );
+
+    let work_set = outcome_event(
+        &process_text(&host.state, &set_mode("set-work", "work", bard_set.version, "work")).await,
+    );
+    assert_eq!(work_set.meta.command_or_event_type, RECALL_POLICY_COMMAND_ACCEPTED);
+    assert_eq!(
+        work_set.state.as_ref().unwrap().requested_mode,
+        protocol::RecallRequestedMode::Work
+    );
+    assert_eq!(
+        work_set.state.as_ref().unwrap().resolved_mode,
+        protocol::RecallResolvedMode::Work
+    );
+
+    // Bard keeps Conversation even after Work pinned its own session.
+    let bard_snap: SnapshotEvent =
+        serde_json::from_str(&process_text(&host.state, &subscribe("sub-bard", "bard")).await.direct[0])
+            .unwrap();
+    assert_eq!(bard_snap.state.requested_mode, protocol::RecallRequestedMode::Conversation);
+    assert_eq!(bard_snap.state.resolved_mode, protocol::RecallResolvedMode::Conversation);
+
+    // Evaluating Bard with technical_project + tool_evidence still stays in Conversation.
+    let bard_eval = outcome_event(
+        &process_text(&host.state, &evaluate("eval-bard", "bard", "technical_project", true)).await,
+    );
+    assert_eq!(bard_eval.meta.command_or_event_type, RECALL_POLICY_COMMAND_ACCEPTED);
+    assert_eq!(
+        bard_eval.decision.as_ref().unwrap().resolved_mode,
+        protocol::RecallResolvedMode::Conversation
+    );
+    assert_eq!(
+        bard_eval.state.as_ref().unwrap().requested_mode,
+        protocol::RecallRequestedMode::Conversation
+    );
+
+    // Evaluating Work with a casual prompt still stays in Work.
+    let work_eval = outcome_event(
+        &process_text(&host.state, &evaluate("eval-work", "work", "general", false)).await,
+    );
+    assert_eq!(work_eval.meta.command_or_event_type, RECALL_POLICY_COMMAND_ACCEPTED);
+    assert_eq!(
+        work_eval.decision.as_ref().unwrap().resolved_mode,
+        protocol::RecallResolvedMode::Work
+    );
+
+    // A fresh session with no override falls back to the room default (auto), not Work or Bard.
+    let fresh_snap: SnapshotEvent =
+        serde_json::from_str(&process_text(&host.state, &subscribe("sub-fresh", "fresh")).await.direct[0])
+            .unwrap();
+    assert_eq!(fresh_snap.state.requested_mode, protocol::RecallRequestedMode::Auto);
+    assert_eq!(
+        host.state.room_store.load().unwrap().requested_mode,
+        protocol::RecallRequestedMode::Auto
+    );
+
+    // Session modes survive Host restart.
+    drop(host);
+    let reopened = fixture.open();
+    let bard_after: SnapshotEvent =
+        serde_json::from_str(&process_text(&reopened.state, &subscribe("sub-bard-2", "bard")).await.direct[0])
+            .unwrap();
+    let work_after: SnapshotEvent =
+        serde_json::from_str(&process_text(&reopened.state, &subscribe("sub-work-2", "work")).await.direct[0])
+            .unwrap();
+    let fresh_after: SnapshotEvent =
+        serde_json::from_str(&process_text(&reopened.state, &subscribe("sub-fresh-2", "fresh")).await.direct[0])
+            .unwrap();
+    assert_eq!(bard_after.state.requested_mode, protocol::RecallRequestedMode::Conversation);
+    assert_eq!(work_after.state.requested_mode, protocol::RecallRequestedMode::Work);
+    assert_eq!(fresh_after.state.requested_mode, protocol::RecallRequestedMode::Auto);
 }

@@ -2151,3 +2151,63 @@ async fn pruning_newest_dynamic_turns_does_not_reactivate_superseded_evidence() 
     assert!(restored.retired_dynamic_through.contains_key("first"));
     assert!(!cache::prune(&mut restored, &["first".into()]));
 }
+
+#[tokio::test]
+async fn presence_pulse_reloads_mid_session_when_edited_or_removed() {
+    let fixture = Fixture::new();
+    let pulse_path = fixture.state.config.room_dir.join("presence-pulse.md");
+    std::fs::write(&pulse_path, "First pulse: warm table.\n").unwrap();
+
+    let first = prepare_inner(&fixture.state, &fixture.meta, fixture.request("first").await)
+        .await
+        .unwrap();
+    let first_bytes = serde_json::to_vec(&first["turns"][0]).unwrap();
+    let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+    let first_presence = cache::latest_for_turn(&saved, "first", BlockKind::PresenceContext).unwrap();
+    let first_frame_id = first_presence.details["frameId"].as_str().unwrap().to_owned();
+
+    assert!(first_presence.content.contains("First pulse: warm table."));
+
+    // Edit presence-pulse.md mid-session; next turn must reload it without wiping sent turns.
+    std::fs::write(&pulse_path, "Second pulse: quiet focus.\n").unwrap();
+    let mut second_request = fixture.request("second").await;
+    second_request["visibleTurnIds"] = json!(["first", "second"]);
+    let second = prepare_inner(&fixture.state, &fixture.meta, second_request)
+        .await
+        .unwrap();
+    let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+    let second_presence = cache::latest_for_turn(&saved, "second", BlockKind::PresenceContext).unwrap();
+    let second_frame_id = second_presence.details["frameId"].as_str().unwrap().to_owned();
+
+    assert_eq!(second["invalidationReason"], "presence-pulse-changed");
+    assert_ne!(second_frame_id, first_frame_id);
+    assert_eq!(serde_json::to_vec(&second["turns"][0]).unwrap(), first_bytes);
+    assert!(second_presence.content.contains("Second pulse: quiet focus."));
+    assert!(!second_presence.content.contains("First pulse: warm table."));
+
+    // Unchanged pulse on the next turn must not rotate again.
+    let mut third_request = fixture.request("third").await;
+    third_request["visibleTurnIds"] = json!(["first", "second", "third"]);
+    let third = prepare_inner(&fixture.state, &fixture.meta, third_request)
+        .await
+        .unwrap();
+    let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+    let third_presence = cache::latest_for_turn(&saved, "third", BlockKind::PresenceContext).unwrap();
+
+    assert!(third["invalidationReason"].is_null());
+    assert_eq!(third_presence.details["frameId"], second_frame_id);
+    assert!(third_presence.content.contains("Second pulse: quiet focus."));
+
+    // Removing presence-pulse.md mid-session drops the old pulse on the next turn.
+    std::fs::remove_file(&pulse_path).unwrap();
+    let mut fourth_request = fixture.request("fourth").await;
+    fourth_request["visibleTurnIds"] = json!(["first", "second", "third", "fourth"]);
+    let fourth = prepare_inner(&fixture.state, &fixture.meta, fourth_request)
+        .await
+        .unwrap();
+    let saved = cache::load(&fixture.state, &fixture.meta.sender_session, None, &[]).unwrap();
+    let fourth_presence = cache::latest_for_turn(&saved, "fourth", BlockKind::PresenceContext).unwrap();
+
+    assert_eq!(fourth["invalidationReason"], "presence-pulse-changed");
+    assert!(!fourth_presence.content.contains("Second pulse: quiet focus."));
+}

@@ -45,12 +45,15 @@ pub(super) async fn assemble(
         crate::room_state::RoomStateRequest::Read,
     )
     .map_err(|failure| failure.message)?;
-    state
-        .runtime
-        .lock()
-        .await
-        .overlay_room_policy(&mut room, started_at);
-    let mut lesson_mode = text(&room["recallPolicy"]["resolvedMode"]).to_owned();
+    let session_policy = {
+        let runtime = state.runtime.lock().await;
+        runtime.overlay_room_policy(&mut room, started_at);
+        runtime.policy.state_for_session(&meta.sender_session)
+    };
+    let mut lesson_mode = serde_json::to_value(session_policy.resolved_mode)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| text(&room["recallPolicy"]["resolvedMode"]).to_owned());
     let mut evaluation = None;
     if request.capabilities.automatic_recall {
         if let Ok(analysis) = analysis.clone() {

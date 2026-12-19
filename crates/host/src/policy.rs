@@ -34,6 +34,8 @@ pub struct RecallPolicySession {
     last_refresh_reason: Option<String>,
     last_refresh_at: Option<String>,
     degraded: Option<String>,
+    updated_at: Option<String>,
+    mode_change_pending: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +57,10 @@ struct LegacyRecallPolicySession {
     last_refresh_reason: Option<String>,
     last_refresh_at: Option<String>,
     degraded: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    mode_change_pending: bool,
 }
 
 impl<'de> Deserialize<'de> for RecallPolicySession {
@@ -81,6 +87,8 @@ impl<'de> Deserialize<'de> for RecallPolicySession {
             last_refresh_reason: legacy.last_refresh_reason,
             last_refresh_at: legacy.last_refresh_at,
             degraded: legacy.degraded,
+            updated_at: legacy.updated_at,
+            mode_change_pending: legacy.mode_change_pending,
         })
     }
 }
@@ -104,6 +112,8 @@ impl Serialize for RecallPolicySession {
             last_refresh_reason: &'a Option<String>,
             last_refresh_at: &'a Option<String>,
             degraded: &'a Option<String>,
+            updated_at: &'a Option<String>,
+            mode_change_pending: bool,
         }
         Legacy {
             requested_mode: self.requested_mode,
@@ -121,6 +131,8 @@ impl Serialize for RecallPolicySession {
             last_refresh_reason: &self.last_refresh_reason,
             last_refresh_at: &self.last_refresh_at,
             degraded: &self.degraded,
+            updated_at: &self.updated_at,
+            mode_change_pending: self.mode_change_pending,
         }
         .serialize(serializer)
     }
@@ -143,6 +155,8 @@ impl RecallPolicySession {
             last_refresh_reason: projection.last_refresh_reason.clone(),
             last_refresh_at: projection.last_refresh_at.clone(),
             degraded: projection.degraded.clone(),
+            updated_at: projection.updated_at.clone(),
+            mode_change_pending: false,
         }
     }
 
@@ -167,7 +181,29 @@ impl RecallPolicySession {
             last_refresh_reason: None,
             last_refresh_at: None,
             degraded: None,
+            updated_at: projection.updated_at.clone(),
+            mode_change_pending: false,
         }
+    }
+
+    pub fn requested_mode(&self) -> RecallRequestedMode {
+        self.requested_mode
+    }
+
+    pub fn set_requested_mode(&mut self, requested_mode: RecallRequestedMode, now: String) {
+        let changed = self.requested_mode != requested_mode;
+        self.requested_mode = requested_mode;
+        if requested_mode == RecallRequestedMode::Auto {
+            self.resolution_reason = "awaiting-auto-resolution".to_owned();
+        } else {
+            self.resolved_mode = requested_mode.resolved();
+            self.resolution_reason = "explicit-override".to_owned();
+        }
+        if changed {
+            self.working_set = None;
+            self.mode_change_pending = true;
+        }
+        self.updated_at = Some(now);
     }
 
     pub fn evaluate(
@@ -199,7 +235,8 @@ impl RecallPolicySession {
         let active_project = facts.active_project.and_then(|value| normalized(&value));
         let previous_mode = self.resolved_mode;
         let previous_project = self.active_project.clone();
-        let requested_changed = requested_mode != self.requested_mode;
+        let requested_changed = requested_mode != self.requested_mode || self.mode_change_pending;
+        self.mode_change_pending = false;
 
         let (resolved_mode, resolution_reason, conversation_streak) =
             if requested_mode == RecallRequestedMode::Auto {
@@ -355,7 +392,8 @@ impl RecallPolicySession {
         self.last_refresh_conversation_tokens = self.observed_conversation_tokens;
         self.recovery_state = RecoveryState::Idle;
         self.last_refresh_reason = Some(input.refresh_reason);
-        self.last_refresh_at = Some(now);
+        self.last_refresh_at = Some(now.clone());
+        self.updated_at = Some(now);
         self.degraded = input.warning.and_then(|value| bounded(&value, 240));
         self.working_set = input.has_working_set.then(|| RecallWorkingSet {
             query_terms: unique_terms(input.query_terms, 16),
@@ -368,7 +406,8 @@ impl RecallPolicySession {
     pub fn fail_refresh(&mut self, reason: &str, now: String) {
         self.working_set = None;
         self.last_refresh_reason = Some("failed".to_owned());
-        self.last_refresh_at = Some(now);
+        self.last_refresh_at = Some(now.clone());
+        self.updated_at = Some(now);
         self.degraded = bounded(reason, 240).or_else(|| Some("recall unavailable".to_owned()));
     }
 
@@ -389,7 +428,7 @@ impl RecallPolicySession {
         self.judged_mode = Some(mode);
     }
 
-    pub fn projection(&self, updated_at: String) -> RecallPolicyState {
+    pub fn state(&self) -> RecallPolicyState {
         RecallPolicyState {
             requested_mode: self.requested_mode,
             resolved_mode: self.resolved_mode,
@@ -404,8 +443,14 @@ impl RecallPolicySession {
                 .unwrap_or(0),
             recovery_state: self.recovery_state.clone(),
             degraded: self.degraded.clone(),
-            updated_at: Some(updated_at),
+            updated_at: self.updated_at.clone(),
         }
+    }
+
+    pub fn projection(&self, updated_at: String) -> RecallPolicyState {
+        let mut state = self.state();
+        state.updated_at = Some(updated_at);
+        state
     }
 }
 

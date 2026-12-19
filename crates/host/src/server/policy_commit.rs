@@ -111,8 +111,20 @@ pub(super) async fn set_requested_mode(
             return Ok(serialize(&refusal));
         }
 
-        let next = apply_requested_mode(&current.projection, requested, timestamp());
-        writer.commit(next, current.sessions.clone(), hash, None, false)
+        let now = timestamp();
+        if writer.meta.sender_session.trim().is_empty() {
+            let previous = current.projection.clone();
+            let next = apply_requested_mode(&current.projection, requested, now);
+            return writer.commit(next.clone(), previous, next, current.sessions.clone(), hash, None, false);
+        }
+
+        let previous = current.state_for_session(&writer.meta.sender_session);
+        let room_projection = current.projection.clone();
+        let mut sessions = current.sessions.clone();
+        let session = writer.session(&mut sessions);
+        session.set_requested_mode(requested, now);
+        let session_state = session.state();
+        writer.commit(room_projection, previous, session_state, sessions, hash, None, false)
     }).await
 }
 
@@ -149,11 +161,20 @@ pub(super) async fn change_session(
                 .map_err(|message| Failure::new(FailureClass::Configuration, "context_cache_failed", message))?;
         }
 
+        let previous = writer.current.state_for_session(&writer.meta.sender_session);
         let mut sessions = writer.current.sessions.clone();
         let session = writer.session(&mut sessions);
-        let decision = change(session, writer.current.projection.requested_mode);
-        let next = session.projection(timestamp());
-        writer.commit(next, sessions, hash, decision, compacted.is_some())
+        let decision = change(session, session.requested_mode());
+        let session_state = session.projection(timestamp());
+        let mut room_projection = session_state.clone();
+        if !writer.meta.sender_session.trim().is_empty()
+            && session_state.requested_mode != writer.current.projection.requested_mode
+        {
+            room_projection.requested_mode = writer.current.projection.requested_mode;
+            room_projection.resolved_mode = writer.current.projection.resolved_mode;
+            room_projection.resolution_reason = writer.current.projection.resolution_reason.clone();
+        }
+        writer.commit(room_projection, previous, session_state, sessions, hash, decision, compacted.is_some())
     }).await
 }
 
@@ -246,15 +267,17 @@ impl Write<'_> {
 
     fn commit(
         &mut self,
-        next: RecallPolicyState,
+        room_projection: RecallPolicyState,
+        previous_state: RecallPolicyState,
+        session_state: RecallPolicyState,
         sessions: HashMap<String, RecallPolicySession>,
         hash: String,
         decision: Option<RecallPolicyDecision>,
         clear_viewport: bool,
     ) -> Result<String, Failure> {
         let base_version = self.current.cursor.version;
-        let mutations = RecallPolicyMutation::between(&self.current.projection, &next);
-        let next_hash = state_hash(&next).map_err(cursor_failed)?;
+        let mutations = RecallPolicyMutation::between(&previous_state, &session_state);
+        let next_hash = state_hash(&room_projection).map_err(cursor_failed)?;
         let cursor = self.current.cursor.advance(next_hash.clone()).map_err(cursor_failed)?;
         let next_version = cursor.version;
         let next_sequence = cursor.sequence;
@@ -268,10 +291,10 @@ impl Write<'_> {
             meta: meta(RECALL_POLICY_COMMAND_ACCEPTED, next_hash.clone()),
             failure: None,
             version: next_version,
-            state: Some(next.clone()),
+            state: Some(session_state),
             decision,
         };
-        let checkpoint = PolicyCheckpoint { projection: next, cursor, sessions };
+        let checkpoint = PolicyCheckpoint { projection: room_projection, cursor, sessions };
         let receipt = self.receipt(hash, accepted.clone());
         self.finish_pending()?;
         self.persist(checkpoint, Some(receipt), clear_viewport)?;

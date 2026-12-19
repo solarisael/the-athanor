@@ -142,6 +142,7 @@ type SlotRecord = {
   reservation: Reservation;
   started: boolean;
   settled: boolean;
+  requestSent: boolean;
   agentId?: string;
   sessionFile?: string;
   deliver: (toolCallId: string, text: string) => void;
@@ -459,7 +460,8 @@ function restore(state: SessionState, ctx: any, owner: SlotOwner): void {
           const index = Number(slot?.index);
           if (reservation?.instanceId && Number.isInteger(index)) {
             if (slot.admission) reservation.admission = slot.admission;
-            registerSlot({ key: `${toolCallId}:${index}`, toolCallId, index, reservation, started: false, settled: false, ...owner });
+            // Fail closed on cold revive: a request may have left before restart.
+            registerSlot({ key: `${toolCallId}:${index}`, toolCallId, index, reservation, started: false, settled: false, requestSent: true, ...owner });
           }
         }
         break;
@@ -616,8 +618,11 @@ function retirementNotice(record: SlotRecord, status: string, settled: { state: 
   const { bookId, instanceId } = record.reservation;
   const who = `Worker ${agentId || record.reservation.agentName} (book ${bookId}, instance ${instanceId})`;
   if (settled.handoffComplete) {
+    const beforeRequest = (status === "failed" || status === "aborted") && !record.requestSent
+      ? " (no request sent, no tool call)"
+      : "";
     return [
-      `${who} retired with a complete handoff (native status ${status}).`,
+      `${who} retired with a complete handoff (native status ${status}${beforeRequest}).`,
       "Retirement does not mean the assignment is finished: read its report before deciding.",
       `To continue, call worker_notebook ${JSON.stringify({ action: "successor", bookId, instanceId })} and pass the returned packet to task. Nothing is spawned or reserved until you do.`,
     ].join("\n");
@@ -929,7 +934,7 @@ export function installWorkerLifecycle(pi: any): void {
       plan.reservation.admission = plan.admission;
       registerSlot({
         key: `${toolCallId}:${plan.index}`, toolCallId, index: plan.index, reservation: plan.reservation,
-        started: false, settled: false, deliver, persist: persistSoft,
+        started: false, settled: false, requestSent: false, deliver, persist: persistSoft,
       });
     }
     return { input: batch ? { ...input, tasks: nextSlots } : nextSlots[0] };
@@ -947,11 +952,13 @@ export function installWorkerLifecycle(pi: any): void {
   async function settleSlot(record: SlotRecord, status: string, agentId: string, sessionFile: string): Promise<void> {
     const reservation = record.reservation;
     try {
+      const beforeFirstRequest = (status === "failed" || status === "aborted") && !record.requestSent;
       const settled = await lifecycleRequest(reservation.binding, "settle", {
         requestId: lifecycleRequestId("settle", reservation.instanceId!, status, randomUUID()),
         bookId: reservation.bookId,
         instanceId: reservation.instanceId,
         outcome: status,
+        ...(beforeFirstRequest ? { beforeFirstRequest: true } : {}),
         ...(sessionFile ? { transcriptPath: sessionFile } : {}),
       });
       const result = { state: lifecycleState("settle", settled.state), handoffComplete: settled.handoffComplete === true };
@@ -1336,6 +1343,9 @@ export function installWorkerLifecycle(pi: any): void {
       }
       if (await providerGate(ctx, state)) {
         state.packetDelivered = true;
+        const slotKey = slotsByToken.get(sha256(state.worker.token));
+        const slot = slotKey ? slotRegistry.get(slotKey) : undefined;
+        if (slot) slot.requestSent = true;
         if (payload !== event.payload) return payload;
       } else ctx.abort();
     } catch (error) {

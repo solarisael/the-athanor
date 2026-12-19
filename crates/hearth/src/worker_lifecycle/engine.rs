@@ -1213,15 +1213,46 @@ fn settle_instance(
     if record.state != InstanceState::Retired {
         match settle.outcome {
             SettleOutcome::Failed | SettleOutcome::Aborted => {
+                let has_unresolved = writer.state.books[book]
+                    .operations
+                    .iter()
+                    .any(|operation| operation.instance_id == record.instance_id);
+                let stopped_before_first_request = settle.before_first_request == Some(true)
+                    && record.own_entries == 0
+                    && record.checkpoint_sequence.is_none()
+                    && record.handoff_requests == 0
+                    && !has_unresolved;
+                let auto_report = stopped_before_first_request.then(|| match &settle.report {
+                    Some(Value::Object(map)) => {
+                        let mut merged = map.clone();
+                        merged
+                            .entry("summary".to_owned())
+                            .or_insert_with(|| Value::String("no request sent, no tool call".to_owned()));
+                        Value::Object(merged)
+                    }
+                    Some(other) => json!({
+                        "summary": "no request sent, no tool call",
+                        "detail": other,
+                    }),
+                    None => json!({
+                        "summary": "no request sent, no tool call",
+                    }),
+                });
+                let report = auto_report.as_ref().or(settle.report.as_ref());
+                let handoff_author = if stopped_before_first_request {
+                    EntryAuthor::Lifecycle
+                } else {
+                    author
+                };
                 retire(
                     &mut writer,
                     book,
                     index,
-                    false,
+                    stopped_before_first_request,
                     settle.outcome.as_str(),
-                    settle.report.as_ref(),
+                    report,
                     settle.transcript_path.as_ref(),
-                    author,
+                    handoff_author,
                 );
                 writer.state.books[book].instances[index].settled_outcome =
                     Some(settle.outcome.as_str().to_owned());

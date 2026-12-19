@@ -737,16 +737,36 @@ export function reconnectGate(
   };
 }
 
+// OMP rewrites static literal imports inside the loader entry, not across
+// dynamic `import(modules.index)`. Acquire bundled pi-tui here so row
+// renderers work identically under installed-loader and direct-entry loads.
+async function loadInstalledPiTui(): Promise<unknown> {
+  try {
+    return await import("@oh-my-pi/pi-tui");
+  } catch {
+    // Expected outside the compiled OMP binary (e.g. unit tests without node_modules).
+    return null;
+  }
+}
+
 export default async function installedAthanor(pi: unknown, options: LoaderOptions = {}) {
   const modules = configureInstalledAthanor(options);
   const absent = !await (options.healthProbe ?? defaultHealthProbe)(modules.healthEndpoint, modules.hostApi);
+
   if (absent) {
     console.warn(`Athanor Host is not running at ${modules.healthEndpoint}. Start the Athanor.`);
   }
-  const [athanor, hygiene] = await Promise.all([import(modules.index), import(modules.hygiene)]);
+
+  const [athanor, hygiene, tui] = await Promise.all([
+    import(modules.index),
+    import(modules.hygiene),
+    loadInstalledPiTui(),
+  ]);
+
   if (typeof athanor.default !== "function" || typeof hygiene.default !== "function") {
     throw new Error("installed Athanor extensions do not export OMP entrypoints");
   }
+
   // Pass-through, not new state: the entry receives the release this loader
   // resolved so the adapter never re-reads the pointer to name itself.
   await athanor.default(pi, {
@@ -757,6 +777,7 @@ export default async function installedAthanor(pi: unknown, options: LoaderOptio
     defaultRoom: modules.defaultRoom,
     clientRooms: modules.clientRooms,
     reconnectGate: reconnectGate(modules, options),
+    ...(tui ? { tui } : {}),
   });
   await hygiene.default(pi);
   watchScopedHost(modules.healthEndpoint, modules.hostApi, options, absent);

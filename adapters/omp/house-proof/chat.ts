@@ -36,7 +36,8 @@ const CHAT_SUBSCRIBE = "athanor.chat.subscribe";
 const CHAT_SNAPSHOT = new Set(["athanor.chat.snapshot"]);
 const CHAT_TURN = "athanor.chat.turn";
 const CHAT_DRAFT = "athanor.chat.draft";
-const SAY = "athanor-chat-say";
+export const CHAT_SAY_TYPE = "athanor-chat-say";
+const SAY = CHAT_SAY_TYPE;
 // A say's turn can start from the say itself or from a boat door it opened.
 const SAY_ORIGINS = new Set([SAY, BOAT_REQUEST, AFTER_HANDOFF]);
 // The turns that can answer a say: the say, or the turn after a `/handoff` say.
@@ -138,7 +139,7 @@ function sayMessage(line: ChatLine): Record<string, unknown> {
     ].join("\n"),
     display: true,
     attribution: "agent",
-    details: { sayId: line.turnId, sequence: line.sequence },
+    details: { sayId: line.turnId, sequence: line.sequence, authorName: line.authorName },
   };
 }
 
@@ -221,6 +222,10 @@ function refuseTick(state: ChatDoormanState, refusal: HostRefused): void {
   if (FINAL_REFUSALS.has(refusal.failure.class)) {
     stopChatDoorman(state.binding);
     warnRefused(refusal, "stopped until the next turn");
+    state.ctx?.ui?.notify?.(
+      `The Athanor · Chat doorman: stopped until the next turn because the Host refused (${refusal.code}: ${refusal.message}). Run /spirit status or start a new turn to retry.`,
+      "warning",
+    );
     return;
   }
   if (state.lastRefusal === refusal.code) return;
@@ -368,6 +373,10 @@ function retireReply(state: ChatDoormanState, report: SettledChatReport, refusal
   state.draft = null;
   state.settledReport = null;
   warnRefused(refusal, `retired the reply to say ${sayId}`);
+  state.ctx?.ui?.notify?.(
+    `The Athanor · Chat doorman: retired the reply to say ${sayId} because the Host refused (${refusal.code}: ${refusal.message}). Check the Chat surface or re-send from the room.`,
+    "warning",
+  );
 }
 
 // Native selection stays the owner gate and the ordinary path. A retired say is

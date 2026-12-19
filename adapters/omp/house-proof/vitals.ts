@@ -402,7 +402,7 @@ export async function showInsulaCockpit(args: unknown, ctx: CockpitContext): Pro
   const range = parseInsulaVitalsRange(args);
   if (!range) {
     ctx?.ui?.notify?.(
-      `Athanor /insula takes one optional range: ${INSULA_VITALS_RANGES.join(", ")}.`,
+      `The Athanor · /insula: unknown range. Pass one optional range: ${INSULA_VITALS_RANGES.join(", ")}.`,
       "warning",
     );
     return;
@@ -411,7 +411,7 @@ export async function showInsulaCockpit(args: unknown, ctx: CockpitContext): Pro
   try {
     room = requireRoomContext(ctx).room;
   } catch (error) {
-    ctx?.ui?.notify?.(`Athanor /insula is unavailable: ${error instanceof Error ? error.message : String(error)}`, "warning");
+    ctx?.ui?.notify?.(`The Athanor · /insula: unavailable (${error instanceof Error ? error.message : String(error)}). Run /spirit <room> to attach a home.`, "warning");
     return;
   }
   let lines: string[];
@@ -430,5 +430,5 @@ export async function showInsulaCockpit(args: unknown, ctx: CockpitContext): Pro
     );
     return;
   }
-  ctx?.ui?.notify?.(`${header} · ${lines.join(" · ")}`, level);
+  ctx?.ui?.notify?.(`The Athanor · ${header} · ${lines.join(" · ")}`, level);
 }

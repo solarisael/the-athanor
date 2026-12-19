@@ -145,7 +145,7 @@ type SlotRecord = {
   requestSent: boolean;
   agentId?: string;
   sessionFile?: string;
-  deliver: (toolCallId: string, text: string) => void;
+  deliver: (toolCallId: string, text: string, details?: Record<string, unknown>) => void;
   persist: (data: Record<string, unknown>) => void;
 };
 
@@ -688,7 +688,7 @@ export function childRoomToolRefusal(event: any, ctx: any): ToolCallBlock | unde
 // ---------------------------------------------------------------------------
 
 export function installWorkerLifecycle(pi: any): void {
-  const deliver: SlotRecord["deliver"] = (toolCallId, notice) => {
+  const deliver: SlotRecord["deliver"] = (toolCallId, notice, details) => {
     if (awaitingResult.has(toolCallId)) {
       const queued = pendingNotices.get(toolCallId) ?? [];
       queued.push(notice);
@@ -697,7 +697,10 @@ export function installWorkerLifecycle(pi: any): void {
       return;
     }
     try {
-      pi.sendMessage({ customType: WORKER_NOTICE_MESSAGE, content: notice, display: true }, { deliverAs: "aside" });
+      pi.sendMessage(
+        { customType: WORKER_NOTICE_MESSAGE, content: notice, display: true, ...(details ? { details } : {}) },
+        { deliverAs: "aside" },
+      );
     } catch (error) {
       console.warn(`[athanor] worker retirement notice was not delivered: ${error instanceof Error ? error.message : String(error)}\n${notice}`);
     }
@@ -965,13 +968,28 @@ export function installWorkerLifecycle(pi: any): void {
       if (result.state === "retired" && !record.settled) {
         record.settled = true;
         record.persist({ stage: "slot-settled", toolCallId: record.toolCallId, index: record.index });
-        record.deliver(record.toolCallId, retirementNotice(record, status, result, agentId));
+        record.deliver(record.toolCallId, retirementNotice(record, status, result, agentId), {
+          kind: result.handoffComplete ? "retired_complete" : "retired_incomplete",
+          agent: agentId || reservation.agentName,
+          bookId: reservation.bookId,
+          instanceId: reservation.instanceId,
+          nativeStatus: status,
+          handoffComplete: result.handoffComplete,
+        });
       }
     } catch (error) {
+      const detail = errorText(error);
       record.deliver(record.toolCallId, [
-        `Worker lifecycle settlement for book ${reservation.bookId}, instance ${reservation.instanceId} (native status ${status}) failed: ${errorText(error)}.`,
+        `Worker lifecycle settlement for book ${reservation.bookId}, instance ${reservation.instanceId} (native status ${status}) failed: ${detail}.`,
         `Its lifecycle state is unconfirmed. Run worker_notebook ${JSON.stringify({ action: "inspect", bookId: reservation.bookId })} before relying on or continuing it.`,
-      ].join("\n"));
+      ].join("\n"), {
+        kind: "settlement_failed",
+        agent: agentId || reservation.agentName,
+        bookId: reservation.bookId,
+        instanceId: reservation.instanceId,
+        nativeStatus: status,
+        error: detail,
+      });
     }
   }
 
@@ -1304,7 +1322,7 @@ export function installWorkerLifecycle(pi: any): void {
           state.workerFailure = reason;
           ctx.abort();
           console.warn(`[athanor] ${reason}`);
-          ctx.ui?.notify?.(reason, "error");
+          ctx.ui?.notify?.(`The Athanor · Worker lifecycle: ${reason}. The request was aborted; reconcile or respawn from the parent.`, "error");
           return { messages: [customMessage(WORKER_NOTICE_MESSAGE, reason)] };
         }
       }
@@ -1318,7 +1336,9 @@ export function installWorkerLifecycle(pi: any): void {
       return { messages: gate.notice ? [...scrubbed, customMessage(WORKER_NOTICE_MESSAGE, gate.notice)] : scrubbed };
     } catch (error) {
       // A gate that cannot decide must not let the request through.
-      console.warn(`[athanor] worker lifecycle gate failed closed: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(`[athanor] worker lifecycle gate failed closed: ${reason}`);
+      ctx?.ui?.notify?.(`The Athanor · Worker lifecycle: gate failed closed and aborted the request (${reason}). Check the Host and inspect worker_notebook.`, "error");
       ctx?.abort?.();
       return { messages: [customMessage(WORKER_NOTICE_MESSAGE, "Athanor worker lifecycle gate failed; this request was aborted.")] };
     }
@@ -1352,7 +1372,7 @@ export function installWorkerLifecycle(pi: any): void {
       ctx.abort();
       state.workerFailure = `worker provider request refused: ${errorText(error)}`;
       console.warn(`[athanor] ${state.workerFailure}`);
-      ctx.ui?.notify?.(state.workerFailure, "error");
+      ctx.ui?.notify?.(`The Athanor · Worker lifecycle: ${state.workerFailure}. The request was aborted; check the Host or respawn from the parent.`, "error");
     }
     return undefined;
   });

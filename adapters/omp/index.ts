@@ -117,6 +117,7 @@ import {
   type InsulaSpan,
 } from "./house-proof/insula.ts";
 import { showInsulaCockpit } from "./house-proof/vitals.ts";
+import { registerRowRenderers } from "./house-proof/row-renderers/index.ts";
 
 
 type AutomaticContextBudgetResult<T> =
@@ -355,6 +356,7 @@ const adoptedContextSessions = new Set<string>();
 // report loadedRelease as derived state instead of re-resolving the pointer.
 export default function solarisaelHouseProof(pi, release) {
   pi.setLabel("The Athanor");
+  void registerRowRenderers(pi, release?.tui);
   // First, so every later session hook resolves the conversation's restored
   // home instead of racing its attachment.
   installPortableSession(pi, release);
@@ -367,21 +369,33 @@ export default function solarisaelHouseProof(pi, release) {
   pi.registerCommand?.("jev-shadow", {
     description: "Show local Jev shadow coverage for this session",
     handler: (_args, ctx) => {
-      ctx.ui.notify(JSON.stringify(semanticJudgmentShadow.getCoverage(), null, 2), "info");
+      ctx.ui.notify(`The Athanor · Jev shadow coverage (read-only session stats):\n${JSON.stringify(semanticJudgmentShadow.getCoverage(), null, 2)}`, "info");
     },
   });
   pi.registerCommand?.("jev-recall", {
     description: "Show the last observed completed Jev Recall calls for this native room and Host lifetime",
     handler: (_args, ctx) => {
       const { binding } = requireRoomBinding(ctx);
-      ctx.ui.notify(JSON.stringify(contextReceipts.get(`${binding.room}:${binding.session}:recall`) ?? null, null, 2), "info");
+      const receipt = contextReceipts.get(`${binding.room}:${binding.session}:recall`) ?? null;
+      ctx.ui.notify(
+        receipt
+          ? `The Athanor · Jev Recall receipt (latest completed call):\n${JSON.stringify(receipt, null, 2)}`
+          : "The Athanor · Jev Recall: no completed Recall receipt in this session yet. Send a turn to observe one.",
+        "info",
+      );
     },
   });
   pi.registerCommand?.("jev-lessons", {
     description: "Show the last observed completed Jev lesson calls for this native room and Host lifetime",
     handler: (_args, ctx) => {
       const { binding } = requireRoomBinding(ctx);
-      ctx.ui.notify(JSON.stringify(contextReceipts.get(`${binding.room}:${binding.session}:lessons`) ?? null, null, 2), "info");
+      const receipt = contextReceipts.get(`${binding.room}:${binding.session}:lessons`) ?? null;
+      ctx.ui.notify(
+        receipt
+          ? `The Athanor · Jev lessons receipt (latest completed call):\n${JSON.stringify(receipt, null, 2)}`
+          : "The Athanor · Jev lessons: no completed lesson receipt in this session yet. Send a turn to observe one.",
+        "info",
+      );
     },
   });
   pi.registerCommand?.("insula", {
@@ -395,9 +409,10 @@ export default function solarisaelHouseProof(pi, release) {
         const { binding } = requireRoomBinding(ctx);
         try {
           await new RecallPolicyHostClient(binding).setRequestedMode(mode, `${Date.now()}:command:${word}`);
-          ctx.ui.notify(`${word}: Recall mode ${mode}`, "info");
+          const next = mode === "auto" ? "Mode resolves automatically each turn." : "Run /warrior to hand mode choice back to auto.";
+          ctx.ui.notify(`The Athanor · Recall: /${word} set mode to ${mode} for this session. ${next}`, "info");
         } catch (error) {
-          ctx.ui.notify(`${word} not applied: ${error instanceof Error ? error.message : String(error)}`, "warning");
+          ctx.ui.notify(`The Athanor · Recall: /${word} was not applied (${error instanceof Error ? error.message : String(error)}). Check that the Host is running and retry /${word}.`, "warning");
         }
       },
     });
@@ -485,7 +500,7 @@ export default function solarisaelHouseProof(pi, release) {
     showHouseContextFeedback(ctx, { room, spirit, activities: [] });
     startHallwayKnockDoorman(pi, ctx, binding);
     startChatDoorman(pi, ctx, binding);
-    if (topLevelSession(room) === binding.session && !isSubagentSessionContext(ctx)) announceRedWatch(pi, binding.session);
+    if (topLevelSession(room) === binding.session && !isSubagentSessionContext(ctx)) announceRedWatch(pi, binding.session, undefined, ctx);
     if (topLevelSession(room) === binding.session && !isSubagentSessionContext(ctx) && process.env.ATHANOR_REPLAY_MODE !== "1") {
       try {
         const status = await setGigaEnablement(binding, {
@@ -494,10 +509,10 @@ export default function solarisaelHouseProof(pi, release) {
           replayMode: false,
         }, { context: ctx });
         if (status.classifier_unavailable) {
-          ctx.ui?.notify?.(`Athanor GIGA classification unavailable: ${status.classifier_unavailable}`, "warning");
+          ctx.ui?.notify?.(`The Athanor · GIGA: classification is unavailable (${status.classifier_unavailable}). Turns still capture; check the classifier model or credentials to resume.`, "warning");
         }
       } catch {
-        ctx.ui?.notify?.("Athanor GIGA enablement is unavailable.", "warning");
+        ctx.ui?.notify?.("The Athanor · GIGA: enablement could not reach the Host. The session continues without GIGA; check that the Host is running.", "warning");
       }
     }
   };
@@ -797,7 +812,7 @@ export default function solarisaelHouseProof(pi, release) {
       // session. The native TTSR interrupt still fires once; the operator sees this degrade.
       const reason = error instanceof Error ? error.message : String(error);
       console.warn(`[athanor] Block lesson guard degraded on ${event?.toolName}: ${reason}`);
-      ctx?.ui?.notify?.(`Athanor block lessons unguarded for this call: ${reason}`, "warning");
+      ctx?.ui?.notify?.(`The Athanor · Block lessons: guard degraded on ${event?.toolName} (${reason}). This call proceeds unguarded; review the change and check the Host if it repeats.`, "warning");
       return undefined;
     }
   });
@@ -1056,9 +1071,22 @@ export default function solarisaelHouseProof(pi, release) {
 
       return result.value;
     }
+    const contextFailure = result.status === "timeout"
+      ? "timed out"
+      : result.error instanceof Error ? result.error.message : String(result.error);
     console.warn(result.status === "timeout"
       ? "[athanor] Automatic context timed out"
       : `[athanor] Automatic context unavailable: ${result.error instanceof Error ? result.error.stack ?? result.error.message : String(result.error)}`);
+    if (!isWorkerSession(ctx)) {
+      ctx.ui?.notify?.(
+        `The Athanor · Context: automatic House context ${result.status === "timeout" ? "timed out" : `failed (${contextFailure})`} for this turn. The turn continues without automatic Recall or Presence; check that the Host is running if this repeats.`,
+        "warning",
+      );
+      showHouseContextFeedback(ctx, {
+        activities: [],
+        warnings: [`automatic context ${result.status === "timeout" ? "timed out" : "unavailable"}`],
+      });
+    }
     if (contextSettlementKey) pendingPresenceContracts.delete(contextSettlementKey);
     const messages = Array.isArray(event?.messages) ? event.messages : [];
     // Failed preparation cannot validate Host blocks. Restore only known mode messages.
@@ -1082,9 +1110,10 @@ export default function solarisaelHouseProof(pi, release) {
     try {
       resolved = roomBinding(ctx);
     } catch (error) {
-      ctx.ui?.notify?.(`Athanor recall policy did not invalidate after compaction: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      ctx.ui?.notify?.(`The Athanor · Recall: policy did not invalidate after compaction (${error instanceof Error ? error.message : String(error)}). Run /spirit status to check home attachment.`, "warning");
       return;
     }
+
     if (!resolved) return;
     const { room, spirit, session: hostSession } = resolved.binding;
     const summary = event?.compactionEntry?.summary ?? event?.summary;
@@ -1101,10 +1130,11 @@ export default function solarisaelHouseProof(pi, release) {
       if (error instanceof HostRefused) {
         const detail = `${error.failure.class}/${error.code}: ${error.message}`;
         console.warn(`[athanor] Recall Policy Host refused compaction invalidation (${detail})`);
-        ctx.ui?.notify?.(`Athanor recall policy refused compaction invalidation (${detail})`, "warning");
+        ctx.ui?.notify?.(`The Athanor · Recall: policy refused compaction invalidation (${detail}). Recent memories may stay muted; check the room state.`, "warning");
       } else {
-        console.warn(`[athanor] Recall Policy Host degraded during compaction: ${error instanceof Error ? error.message : String(error)}`);
-        ctx.ui?.notify?.("Athanor recall policy did not invalidate after compaction.", "warning");
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[athanor] Recall Policy Host degraded during compaction: ${detail}`);
+        ctx.ui?.notify?.(`The Athanor · Recall: policy did not invalidate after compaction (${detail}). Recent memories may stay muted; check that the Host is running.`, "warning");
       }
     }
   });
@@ -1153,13 +1183,16 @@ export default function solarisaelHouseProof(pi, release) {
         process.env.ATHANOR_REPLAY_MODE !== "1",
       );
       const gigaWarning = settleGigaCapture(binding, ctx, capture.giga);
-      if (gigaWarning) ctx.ui?.notify?.(`Athanor ${gigaWarning}`, "warning");
+
+      if (gigaWarning) {
+        ctx.ui?.notify?.(`The Athanor · ${gigaWarning}. Conversation continues; check giga_health if this persists.`, "warning");
+      }
     } catch (error) {
       // Capture must never perturb the visible OMP turn, and the reason must
       // never vanish: the toast alone is undiagnosable.
       const reason = error instanceof Error ? error.message : String(error);
       console.warn(`[athanor] Conversation capture degraded for ${room}/${binding.session}: ${reason}`);
-      ctx.ui?.notify?.(`Athanor conversation capture degraded: ${reason}`, "warning");
+      ctx.ui?.notify?.(`The Athanor · Conversation capture: degraded for ${room} (${reason}). Conversation continues; check that the Host is running.`, "warning");
     } finally {
       await noteHallwayKnockTurnEnd(binding);
     }

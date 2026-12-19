@@ -15,6 +15,11 @@ import {
   syncLessonTtsr,
 } from "../house-proof/lesson-ttsr.ts";
 import { registerSolarisaelTools } from "../house-proof/tools.ts";
+import {
+  DISPLAYED_ROW_TYPES,
+  registerRowRenderers,
+  ROW_RENDERERS,
+} from "../house-proof/row-renderers/index.ts";
 
 const MARKER = "OMP_AUDIT_MARKER";
 const NATIVE = "omp-compat-native";
@@ -33,6 +38,7 @@ const CHECKS = [
   "new_session_id", "new_session_sync", "new_session_delta", "new_session_snapshot", "new_session_ast",
   "block_guard_parts", "block_guard_refusal", "block_guard_clean",
   "foreign_cwd_house_tools", "foreign_cwd_local_control",
+  "message_renderers",
 ] as const;
 type CheckName = typeof CHECKS[number];
 type Check = { name: CheckName; ok: boolean; detail: string };
@@ -365,6 +371,34 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
     }
 
     return "control tool with a real local filePath still refuses from foreign cwd (omitted and relative)";
+  });
+
+  // Every displayed Athanor row registers a custom renderer returning a real
+  // pi-tui node (`isUiNode === true`) so Tern renders cards natively.
+  await run("message_renderers", async () => {
+    if (typeof pi?.registerMessageRenderer !== "function") {
+      throw new Error(`pi.registerMessageRenderer is ${typeof pi?.registerMessageRenderer}, not function`);
+    }
+
+    const tui = await registerRowRenderers(pi);
+
+    if (!tui?.jsx || typeof tui.isUiNode !== "function") {
+      throw new Error("bundled @oh-my-pi/pi-tui with jsx and isUiNode is unavailable");
+    }
+
+    for (const customType of DISPLAYED_ROW_TYPES) {
+      const sample = { customType, content: "<athanor-attention>\ncompat probe\n</athanor-attention>", display: true, details: {} };
+
+      for (const expanded of [false, true]) {
+        const node = ROW_RENDERERS[customType](sample, { expanded });
+
+        if (!tui.isUiNode(node)) {
+          throw new Error(`${customType} (expanded=${expanded}) did not return a pi-tui UiNode`);
+        }
+      }
+    }
+
+    return `${DISPLAYED_ROW_TYPES.length} Athanor row renderers registered and emitted valid pi-tui nodes`;
   });
 
   return finish();

@@ -93,8 +93,9 @@ function captureOff(value: Record<string, unknown>): value is Record<string, unk
 
 export function notify(ctx: any, text: string, level: "info" | "warning" | "error"): void {
   if (level !== "info") console.warn(`[athanor] ${text}`);
+  const message = text.startsWith("The Athanor") ? text : `The Athanor · ${text}`;
   try {
-    ctx.ui?.notify?.(text, level);
+    ctx.ui?.notify?.(message, level);
   } catch (error) {
     console.warn(`[athanor] Orihon notice could not reach the UI: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -297,7 +298,7 @@ export function installOrihon(pi: any): OrihonCapture {
       const [word, ...rest] = args.trim().split(/\s+/);
       const command = word || "status";
       if (!["status", "off", "log", "fold"].includes(command) || rest.length > 2 || (rest.length && command !== "fold")) {
-        notify(ctx, "Use /orihon status, off, log, fold local MODEL:TAG, or fold hosted [@role|provider/model]. Fold is live mode: every new turn sees the chat view instead of the old conversation.", "warning");
+        notify(ctx, "Orihon: unrecognized arguments. Use /orihon status, off, log, fold local MODEL:TAG, or fold hosted [@role|provider/model].", "warning");
         return;
       }
       try {
@@ -308,7 +309,7 @@ export function installOrihon(pi: any): OrihonCapture {
         if (identity(ctx)?.key !== current.key) throw new Error("Orihon session changed before folder configuration");
         const prepared = await prepare(ctx, command === "status" ? undefined : command as "off" | "log" | "fold", folder);
         if (!prepared) throw new Error("Orihon room detached before its mode response");
-        notify(ctx, JSON.stringify({
+        notify(ctx, `Orihon status (use /orihon off|log|fold to change):\n${JSON.stringify({
           spirit: prepared.binding.spirit, sourceSession: prepared.session,
           thisSession: { mode: prepared.mode.mode, folder: prepared.mode.folder, generation: prepared.mode.generation },
           defaultForNewSessions: prepared.mode.defaults,
@@ -316,7 +317,7 @@ export function installOrihon(pi: any): OrihonCapture {
           waitingForUserPage: prepared.mode.mode !== "off" && !prepared.state?.cursor,
           instructionsVersion: prepared.mode.instructionsVersion, liveStatus: prepared.mode.liveStatus,
           authority: "provenance",
-        }, null, 2), "info");
+        }, null, 2)}`, "info");
         if (command !== "status") notify(ctx, `Orihon ${prepared.mode.mode} applies to this session and is saved for new ${prepared.binding.spirit} sessions. Other open sessions keep their settings.`, "info");
         if (command === "fold") notify(ctx, "Orihon is live: the compactor folds in the background and your next turn starts from the chat view. Use /orihon status to inspect liveStatus.", "info");
         if (prepared.mode.mode !== "off") schedule(ctx);

@@ -1,3 +1,5 @@
+import { renderActivityWidget } from "./row-renderers/tui.ts";
+
 class HouseText {
   constructor(private readonly text: string) {}
 
@@ -34,7 +36,7 @@ type FeedbackUi = {
   setStatus?: (key: string, text: string | undefined) => void;
   setWidget?: (
     key: string,
-    content: string[] | ((tui: unknown, theme: FeedbackTheme) => HouseText) | undefined,
+    content: string[] | ((tui: unknown, theme: FeedbackTheme) => unknown) | undefined,
     options?: { placement?: "aboveEditor" | "belowEditor" },
   ) => void;
 };
@@ -1010,6 +1012,10 @@ export function showHouseContextFeedback(
   ui.setWidget(
     "athanor-activity",
     (_tui, widgetTheme) => {
+      const nativeNode = renderActivityWidget(identity, activities, warnings);
+
+      if (nativeNode) return nativeNode;
+
       const lines = [
         styled(widgetTheme, warnings.length ? "warning" : "accent", `◆ The Athanor · ${identity}`),
       ];

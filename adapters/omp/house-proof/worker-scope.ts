@@ -162,9 +162,11 @@ export function scopedAssignment(task: string, admission: WorkerAdmission): stri
 /** These built-in transports intercept the actual request before sending it and honor the active abort signal. */
 export function requireStageTransport(ctx: any): void {
   const api = ctx.model?.api;
+
   if (api === "anthropic-messages" && ctx.model.provider === "anthropic") return;
-  if (api !== "openai-responses" && api !== "openai-codex-responses" && api !== "openai-completions") {
-    throw new Error(`Unsupported staged-worker provider transport ${api ?? "(unknown)"}. Use native Anthropic Messages, OpenAI Responses, Codex Responses, or Chat Completions with text instructions.`);
+
+  if (api !== "openai-responses" && api !== "openai-codex-responses" && api !== "openai-completions" && api !== "google-interactions") {
+    throw new Error(`Unsupported staged-worker provider transport ${api ?? "(unknown)"}. Use native Anthropic Messages, OpenAI Responses, Codex Responses, Chat Completions, or Google Interactions with text instructions.`);
   }
 }
 
@@ -177,11 +179,15 @@ export function requireProviderPacket(payload: any, packet: string, ctx: any): v
   const instructionMessage = (value: any) => Array.isArray(value) && value.some((item) =>
     (item?.role === "system" || item?.role === "developer") && (!item.type || item.type === "message") && hasText(item.content));
   const delivered = ctx.model.api === "anthropic-messages" ? hasText(payload?.system, false)
+    : ctx.model.api === "google-interactions" ? hasText(payload?.system_instruction, false)
     : ctx.model.api === "openai-completions" ? instructionMessage(payload?.messages)
     : (typeof payload?.instructions === "string" && payload.instructions.includes(packet)) || instructionMessage(payload?.input);
+
   if (!delivered) throw new Error("The outgoing request lacks the complete reserved stage packet as text instructions. Turn off instruction-image compression or use a supported text-instruction path.");
+
   const usage = ctx.getContextUsage?.();
-  const reserve = payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens ?? ctx.model?.maxTokens;
+  const reserve = payload.max_output_tokens ?? payload.generation_config?.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens ?? ctx.model?.maxTokens;
+
   if (!Number.isSafeInteger(usage?.tokens) || usage.tokens <= 0 || !Number.isSafeInteger(usage.contextWindow)
     || !Number.isSafeInteger(reserve) || reserve <= 0 || usage.tokens + reserve > usage.contextWindow) {
     throw new Error("Cannot fit the complete worker instructions, current context and output reserve in the selected model window. Use a larger model.");

@@ -710,6 +710,32 @@ describe("project stage admission at the registered task and worker hooks", () =
     expect((await edit(worker))?.block === true).toBe(!present);
   });
 
+  test.each([true, false])("Google Interactions requires complete system_instruction text (present: %p)", async present => {
+    const { workers: [worker] } = await launch(ompSession("google-interactions", parentAgent), "google", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+    Object.assign(worker.child.ctx.model, { api: "google-interactions", provider: "google-ai-ultra" });
+    const full = fullPrompt(worker);
+    await outgoing(worker, {
+      system_instruction: present ? full : "Fit it.",
+      generation_config: { max_output_tokens: 512 },
+      input: [{ type: "user_input", content: [{ type: "text", text: full }] }],
+    });
+    expect(worker.child.state.aborted > 0).toBe(!present);
+    expect((await edit(worker))?.block === true).toBe(!present);
+  });
+
+  test("Google Interactions refuses when generation_config.max_output_tokens overflows contextWindow", async () => {
+    const { workers: [worker] } = await launch(ompSession("google-reserve", parentAgent), "google-reserve", slot(scopedTask({ projectRoot: project() }, "Fit it.")));
+    Object.assign(worker.child.ctx.model, { api: "google-interactions", provider: "google-ai-ultra" });
+    const full = fullPrompt(worker);
+    await outgoing(worker, {
+      system_instruction: full,
+      generation_config: { max_output_tokens: worker.child.state.usage.contextWindow },
+      input: [{ type: "user_input", content: [{ type: "text", text: "Fit it." }] }],
+    });
+    expect(worker.child.state.aborted).toBeGreaterThan(0);
+    expect((await edit(worker))?.block).toBe(true);
+  });
+
   test("only the approved instructions reach a loopback provider; a later user-message copy sends nothing", async () => {
     const wire: any[] = [];
     const endpoint = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {

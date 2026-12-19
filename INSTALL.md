@@ -422,6 +422,7 @@ The command moves these items:
 - `handoff-door.md`, if it exists.
 - Each `--file` item. An item can be a file or a folder.
 - The Host state `<dataRoot>/state/host/<room>`, as `host/`.
+- The room's OMP session folder in `~/.omp/agent/sessions/`, renamed to match `<dataRoot>/rooms/<room>` (refuses on a name clash).
 
 All other files stay in `<roomsRoot>/<room>`. They are the library of the room.
 The command writes each `@` reference of the moved `AGENTS.md` to a vault file as an absolute path.

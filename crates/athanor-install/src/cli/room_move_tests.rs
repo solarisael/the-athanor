@@ -107,6 +107,209 @@ fn a_summoned_room_reads_the_house_page_of_the_rooms_root() {
     assert_eq!(marker["room"], "hati");
 }
 
+// Kills: `athanor move` leaving mid-sentence `@` references relative when OMP
+// expands them, or rewriting non-file `@` prose/emails.
+#[test]
+fn move_rewrites_mid_sentence_references_that_resolve_in_the_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let (vault, rooms, host_state) = (
+        root.path().join("vault"),
+        root.path().join("data/rooms"),
+        root.path().join("data/state/host"),
+    );
+    let room = "kodo";
+    let library = vault.join(room);
+    let organs = vault.join("house").join("ORGANS.md");
+    let extra = vault.join("house").join("EXTRA.md");
+
+    write(&organs, "ORGANS\n");
+    write(&extra, "EXTRA\n");
+    write(&library.join(MARKER), "{\"room\":\"kodo\"}\n");
+    write(&library.join("kodo_identity.md"), "IDENTITY\n");
+    write(&library.join("notes.md"), "LIBRARY\n");
+    write(
+        &library.join(INSTRUCTIONS),
+        concat!(
+            "1. Read @kodo_identity.md first.\n",
+            "2. Read @notes.md and @../house/EXTRA.md when needed.\n",
+            "4. Read @../house/ORGANS.md. It holds the shared organ purposes.\n",
+            "Contact @solarisael or user@example.com.\n",
+        ),
+    );
+
+    let names = carried(&library, &["AGENTS.md".into(), "kodo_identity.md".into()]).unwrap();
+    let planned = instructions(&library, &names).unwrap().unwrap();
+    let places = Places {
+        rooms: rooms.clone(),
+        vault: vault.clone(),
+        host_state,
+        omp_sessions: None,
+        host_port: 0,
+        host_token: TOKEN.into(),
+    };
+    let mut journal = Journal::default();
+    place(&mut journal, &places, room, &names, Some(&planned), None).unwrap();
+
+    let moved_agents = fs::read_to_string(rooms.join(room).join(INSTRUCTIONS)).unwrap();
+    let expected_organs = organs.display().to_string();
+    let expected_extra = extra.display().to_string();
+    let expected_notes = library.join("notes.md").display().to_string();
+
+    assert!(moved_agents.contains("1. Read @kodo_identity.md first.\n"), "{moved_agents}");
+    assert!(
+        moved_agents.contains(&format!("2. Read @{expected_notes} and @{expected_extra} when needed.\n")),
+        "{moved_agents}"
+    );
+    assert!(
+        moved_agents.contains(&format!(
+            "4. Read @{expected_organs}. It holds the shared organ purposes.\n"
+        )),
+        "{moved_agents}"
+    );
+    assert!(moved_agents.contains("Contact @solarisael or user@example.com.\n"), "{moved_agents}");
+    assert_eq!(planned.rewrites.len(), 3, "{:?}", planned.rewrites);
+
+    // Every rewritten reference resolves to a real file from the moved room.
+    for entry in &planned.rewrites {
+        let target = Path::new(entry["to"].as_str().unwrap());
+        assert!(target.is_file(), "rewritten path does not exist: {}", target.display());
+    }
+    assert!(rooms.join(room).join("kodo_identity.md").is_file());
+}
+
+// Kills: session-folder name mismatch against OMP's `Ko(cwd)` for home, tmp,
+// and outside-home paths.
+#[test]
+fn session_dir_encoding_matches_omp_for_home_tmp_and_absolute_paths() {
+    let home = Path::new("/home/solarisael");
+    let tmp = Path::new("/tmp");
+
+    assert_eq!(
+        encode_session_dir(Path::new("/home/solarisael/Obsidian/obsidian/kodo"), Some(home), Some(tmp)),
+        "-Obsidian-obsidian-kodo"
+    );
+    assert_eq!(
+        encode_session_dir(
+            Path::new("/home/solarisael/.local/state/athanor/rooms/kodo"),
+            Some(home),
+            Some(tmp)
+        ),
+        "-.local-state-athanor-rooms-kodo"
+    );
+    assert_eq!(
+        encode_session_dir(Path::new("/tmp/athanor-test/kodo"), Some(home), Some(tmp)),
+        "-tmp-athanor-test-kodo"
+    );
+    assert_eq!(
+        encode_session_dir(Path::new("/var/lib/athanor/rooms/kodo"), Some(home), Some(tmp)),
+        "--var-lib-athanor-rooms-kodo--"
+    );
+    assert_eq!(
+        legacy_session_dir(Path::new("C:\\Projects\\kodo")),
+        "--C--Projects-kodo--"
+    );
+}
+
+// Kills: `athanor move` leaving OMP session history at the old cwd folder,
+// failing to undo the rename on a later failure, or failing on a legacy folder.
+#[test]
+fn move_renames_omp_session_folder_and_undoes_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let (vault, rooms, host_state, sessions) = (
+        root.path().join("vault"),
+        root.path().join("data/rooms"),
+        root.path().join("data/state/host"),
+        root.path().join("omp/sessions"),
+    );
+    let room = "kodo";
+    let library = vault.join(room);
+    let target = rooms.join(room);
+    let tmp = std::env::temp_dir();
+
+    write(&library.join(MARKER), "{\"room\":\"kodo\"}\n");
+    write(&library.join(".omp/runtime/athanor-house-state.json"), "{}\n");
+
+    let old_session_dir = sessions.join(encode_session_dir(&library, None, Some(&tmp)));
+    let new_session_dir = sessions.join(encode_session_dir(&target, None, Some(&tmp)));
+    write(&old_session_dir.join("2026-11-22_abc.jsonl"), "{\"type\":\"session\"}\n");
+
+    let planned = plan_session_move(&sessions, &library, &target, None, Some(&tmp))
+        .unwrap()
+        .expect("existing session folder must be planned");
+    assert_eq!(planned, (old_session_dir.clone(), new_session_dir.clone()));
+
+    let names = carried(&library, &[]).unwrap();
+    let places = Places {
+        rooms: rooms.clone(),
+        vault: vault.clone(),
+        host_state: host_state.clone(),
+        omp_sessions: Some(sessions.clone()),
+        host_port: 0,
+        host_token: TOKEN.into(),
+    };
+    let mut journal = Journal::default();
+    let moved = place(&mut journal, &places, room, &names, None, Some(&planned)).unwrap();
+
+    assert!(!old_session_dir.exists(), "old session folder stayed behind");
+    assert_eq!(
+        fs::read_to_string(new_session_dir.join("2026-11-22_abc.jsonl")).unwrap(),
+        "{\"type\":\"session\"}\n"
+    );
+    assert!(
+        moved.iter().any(|item| item["from"] == json!(old_session_dir) && item["to"] == json!(new_session_dir)),
+        "{moved:?}"
+    );
+
+    // Simulating a post-place failure (e.g. DB COMMIT failure) must undo the rename.
+    journal.undo().unwrap();
+
+    assert!(!new_session_dir.exists(), "undo left renamed session folder behind");
+    assert_eq!(
+        fs::read_to_string(old_session_dir.join("2026-11-22_abc.jsonl")).unwrap(),
+        "{\"type\":\"session\"}\n"
+    );
+    assert!(library.join(MARKER).is_file(), "undo did not restore room marker");
+}
+
+// Kills: overwriting or merging into an existing destination OMP session folder,
+// or crashing when a room has no OMP session folder yet.
+#[test]
+fn move_refuses_omp_session_clash_and_allows_absent_or_legacy_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let (library, target, sessions) = (
+        root.path().join("vault/tuner"),
+        root.path().join("data/rooms/tuner"),
+        root.path().join("omp/sessions"),
+    );
+    let tmp = std::env::temp_dir();
+
+    fs::create_dir_all(&library).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+
+    // Absent session folder is a clean no-op.
+    assert!(plan_session_move(&sessions, &library, &target, None, Some(&tmp)).unwrap().is_none());
+
+    // Legacy `--<abs>--` folder migrates to the new encoded name.
+    let legacy_dir = sessions.join(legacy_session_dir(&canonical_or_lexical(&library)));
+    let new_dir = sessions.join(encode_session_dir(&target, None, Some(&tmp)));
+    write(&legacy_dir.join("old.jsonl"), "legacy\n");
+
+    let planned = plan_session_move(&sessions, &library, &target, None, Some(&tmp))
+        .unwrap()
+        .expect("legacy session folder must be planned");
+    assert_eq!(planned, (legacy_dir.clone(), new_dir.clone()));
+
+    // Name clash at destination refuses loudly without touching either folder.
+    write(&new_dir.join("existing.jsonl"), "keep\n");
+    let error = format!(
+        "{:#}",
+        plan_session_move(&sessions, &library, &target, None, Some(&tmp)).unwrap_err()
+    );
+    assert!(error.contains("already exists"), "{error}");
+    assert!(legacy_dir.join("old.jsonl").is_file());
+    assert!(new_dir.join("existing.jsonl").is_file());
+}
+
 // Kills: a move that the Host serves only after a restart, a move that leaves
 // the runtime or the Host state behind or touches the library, a second run
 // that moves again, and a failed move that leaves any file out of place.
@@ -155,6 +358,7 @@ async fn a_served_vault_room_moves_into_the_installation_folder() {
         rooms: layout.rooms(),
         vault: vault.clone(),
         host_state: layout.host_state(),
+        omp_sessions: Some(directory.path().join("omp-sessions")),
         host_port: port,
         host_token: TOKEN.into(),
     };

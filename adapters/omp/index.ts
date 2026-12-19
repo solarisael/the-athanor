@@ -11,7 +11,7 @@ import {
   noteKittenLifecycle,
   noteKittenProgress,
 } from "./kitten-lineage.ts";
-import { hostSessionIdentity } from "./house-proof/host.ts";
+import { HostRefused, hostSessionIdentity } from "./house-proof/host.ts";
 import { installGuDelivery } from "./house-proof/swarm-delivery/index.ts";
 import {
   adoptTopLevelSession,
@@ -1098,8 +1098,14 @@ export default function solarisaelHouseProof(pi, release) {
         `compaction:${String(event?.compactionEntry?.id || event?.id || Bun.hash(String(summary ?? "")))}`,
       );
     } catch (error) {
-      console.warn(`[athanor] Recall Policy Host degraded during compaction: ${error instanceof Error ? error.message : String(error)}`);
-      ctx.ui?.notify?.("Athanor recall policy did not invalidate after compaction.", "warning");
+      if (error instanceof HostRefused) {
+        const detail = `${error.failure.class}/${error.code}: ${error.message}`;
+        console.warn(`[athanor] Recall Policy Host refused compaction invalidation (${detail})`);
+        ctx.ui?.notify?.(`Athanor recall policy refused compaction invalidation (${detail})`, "warning");
+      } else {
+        console.warn(`[athanor] Recall Policy Host degraded during compaction: ${error instanceof Error ? error.message : String(error)}`);
+        ctx.ui?.notify?.("Athanor recall policy did not invalidate after compaction.", "warning");
+      }
     }
   });
 

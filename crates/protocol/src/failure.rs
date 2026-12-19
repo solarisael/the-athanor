@@ -39,11 +39,11 @@ pub enum FailureClass {
 }
 
 impl FailureClass {
-    /// True when the same call can succeed after the stated wait, without a change.
+    /// True when the same call can succeed after a wait, without a change.
     pub fn retryable(self) -> bool {
         matches!(
             self,
-            Self::NoConnection | Self::ProviderBusy | Self::ProviderDown
+            Self::NoConnection | Self::ProviderBusy | Self::ProviderDown | Self::Deadline
         )
     }
 }
@@ -117,8 +117,10 @@ impl Failure {
         self
     }
 
+    /// True when the same call can clear on retry: every retryable class, plus
+    /// a transient room-state read failure (`room_state_unavailable`).
     pub fn retryable(&self) -> bool {
-        self.class.retryable()
+        self.class.retryable() || self.code == "room_state_unavailable"
     }
 }
 
@@ -156,4 +158,33 @@ mod tests {
         extra["reason"] = Value::String("old".into());
         assert!(serde_json::from_value::<Failure>(extra).is_err());
     }
+
+    #[test]
+    fn retryable_is_true_for_refusals_that_clear_with_the_same_call() {
+        assert!(Failure::new(FailureClass::Deadline, "command_expired", "expired").retryable());
+        assert!(
+            Failure::new(
+                FailureClass::Configuration,
+                "room_state_unavailable",
+                "room state unreadable",
+            )
+            .retryable()
+        );
+        assert!(Failure::new(FailureClass::NoConnection, "database", "down").retryable());
+        assert!(Failure::new(FailureClass::ProviderBusy, "rate_limited", "busy").retryable());
+        assert!(Failure::new(FailureClass::ProviderDown, "upstream", "down").retryable());
+
+        assert!(
+            !Failure::new(
+                FailureClass::Configuration,
+                "database_url_missing",
+                "DATABASE_URL is not set",
+            )
+            .retryable()
+        );
+        assert!(!Failure::new(FailureClass::InputRefused, "invalid_params", "bad").retryable());
+        assert!(!Failure::new(FailureClass::NotPermitted, "foreign_binding", "no").retryable());
+        assert!(!Failure::new(FailureClass::Conflict, "revision_conflict", "stale").retryable());
+    }
 }
+

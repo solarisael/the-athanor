@@ -45,7 +45,8 @@ export type HostFailure = {
 };
 
 const CLASS_SET = new Set<string>(FAILURE_CLASSES);
-const RETRYABLE_CLASSES = new Set<FailureClass>(["no_connection", "provider_busy", "provider_down"]);
+const RETRYABLE_CLASSES = new Set<FailureClass>(["no_connection", "provider_busy", "provider_down", "deadline"]);
+const RETRYABLE_CODES = new Set<string>(["room_state_unavailable"]);
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -79,8 +80,9 @@ export function decodeHostFailure(value: unknown): HostFailure | null {
 }
 
 export function failureRetryable(failure: HostFailure): boolean {
-  return RETRYABLE_CLASSES.has(failure.class);
+  return RETRYABLE_CLASSES.has(failure.class) || RETRYABLE_CODES.has(failure.code);
 }
+
 
 // The details a tool result shows: the Host's own details plus the class and
 // the hops, which canonicalError passes through.

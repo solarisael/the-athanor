@@ -64,6 +64,34 @@ test.each(["hashline", "open"])("a multi-file %s edit cannot borrow delivery fro
   expect(await f.emit("tool_call", patch)).toBeUndefined();
 });
 
+async function admits(payload: (text: string) => any) {
+  const f = fixture();
+  const target = path.join(f.root, "x.ts");
+  await f.write(target);
+  const { messages } = await f.emit("context", { messages: [] });
+  await f.emit("before_provider_request", { payload: payload(messages.at(-1).content) });
+  await f.emit("message_end", { message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "w", name: "write" }] } });
+  return (await f.write(target)) === undefined;
+}
+
+test.each<[string, (t: string) => any, boolean]>([
+  ["interactions user_input", t => ({ input: [{ type: "user_input", content: [{ type: "text", text: t }] }] }), true],
+  ["interactions string user_input", t => ({ input: [{ type: "user_input", content: t }] }), true],
+  ["interactions system_instruction", t => ({ system_instruction: { parts: [{ text: t }] } }), true],
+  ["interactions truncated user_input", t => ({ input: [{ type: "user_input", content: [{ type: "text", text: t.slice(0, -1) }] }] }), false],
+  ["interactions model_output", t => ({ input: [{ type: "model_output", content: [{ type: "text", text: t }] }] }), false],
+  ["interactions function_result", t => ({ input: [{ type: "function_result", result: t, content: t }] }), false],
+  ["generative user contents", t => ({ contents: [{ role: "user", parts: [{ text: t }] }] }), true],
+  ["vertex config.systemInstruction", t => ({ config: { systemInstruction: { parts: [{ text: t }] } } }), true],
+  ["generative systemInstruction string", t => ({ systemInstruction: t }), true],
+  ["generative model contents", t => ({ contents: [{ role: "model", parts: [{ text: t }] }] }), false],
+  ["generative functionResponse", t => ({ contents: [{ role: "user", parts: [{ functionResponse: { name: "read", response: { output: t } }, text: t }] }] }), false],
+  ["generative thought", t => ({ contents: [{ role: "user", parts: [{ thought: true, text: t }] }] }), false],
+  ["generative tool schema", t => ({ tools: [{ functionDeclarations: [{ description: t }] }], contents: [{ role: "user", parts: [{ text: t.slice(0, -1) }] }] }), false],
+])("Gemini %s delivery admission", async (_name, payload, expected) => {
+  expect(await admits(payload)).toBe(expected);
+});
+
 test("an unstaged target and subagent remain untouched; an alias to a staged directory requires delivery", async () => {
   const f = fixture();
   expect(await f.write(path.join(f.cwd, "plain.txt"))).toBeUndefined();

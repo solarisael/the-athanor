@@ -3,7 +3,7 @@ mod native_commands;
 mod policy_commit;
 #[path = "portable.rs"]
 mod portable;
-pub use portable::reference_span;
+pub use portable::{reference_span, reference_spans};
 #[path = "surface.rs"]
 mod surface;
 

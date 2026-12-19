@@ -27,7 +27,7 @@ mod attach;
 mod control;
 #[path = "portable/home.rs"]
 mod home;
-pub use home::reference_span;
+pub use home::{reference_span, reference_spans};
 #[path = "portable/launch.rs"]
 mod launch;
 #[path = "portable/ledger.rs"]

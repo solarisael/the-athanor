@@ -107,6 +107,75 @@ fn a_summoned_room_reads_the_house_page_of_the_rooms_root() {
     assert_eq!(marker["room"], "hati");
 }
 
+// Kills: `athanor move` leaving mid-sentence `@` references relative when OMP
+// expands them, or rewriting non-file `@` prose/emails.
+#[test]
+fn move_rewrites_mid_sentence_references_that_resolve_in_the_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let (vault, rooms, host_state) = (
+        root.path().join("vault"),
+        root.path().join("data/rooms"),
+        root.path().join("data/state/host"),
+    );
+    let room = "kodo";
+    let library = vault.join(room);
+    let organs = vault.join("house/ORGANS.md");
+    let extra = vault.join("house/EXTRA.md");
+
+    write(&organs, "ORGANS\n");
+    write(&extra, "EXTRA\n");
+    write(&library.join(MARKER), "{\"room\":\"kodo\"}\n");
+    write(&library.join("kodo_identity.md"), "IDENTITY\n");
+    write(&library.join("notes.md"), "LIBRARY\n");
+    write(
+        &library.join(INSTRUCTIONS),
+        concat!(
+            "1. Read @kodo_identity.md first.\n",
+            "2. Read @notes.md and @../house/EXTRA.md when needed.\n",
+            "4. Read @../house/ORGANS.md. It holds the shared organ purposes.\n",
+            "Contact @solarisael or user@example.com.\n",
+        ),
+    );
+
+    let names = carried(&library, &["AGENTS.md".into(), "kodo_identity.md".into()]).unwrap();
+    let planned = instructions(&library, &names).unwrap().unwrap();
+    let places = Places {
+        rooms: rooms.clone(),
+        vault: vault.clone(),
+        host_state,
+        host_port: 0,
+        host_token: TOKEN.into(),
+    };
+    let mut journal = Journal::default();
+    place(&mut journal, &places, room, &names, Some(&planned)).unwrap();
+
+    let moved_agents = fs::read_to_string(rooms.join(room).join(INSTRUCTIONS)).unwrap();
+    let expected_organs = organs.display().to_string();
+    let expected_extra = extra.display().to_string();
+    let expected_notes = library.join("notes.md").display().to_string();
+
+    assert!(moved_agents.contains("1. Read @kodo_identity.md first.\n"), "{moved_agents}");
+    assert!(
+        moved_agents.contains(&format!("2. Read @{expected_notes} and @{expected_extra} when needed.\n")),
+        "{moved_agents}"
+    );
+    assert!(
+        moved_agents.contains(&format!(
+            "4. Read @{expected_organs}. It holds the shared organ purposes.\n"
+        )),
+        "{moved_agents}"
+    );
+    assert!(moved_agents.contains("Contact @solarisael or user@example.com.\n"), "{moved_agents}");
+    assert_eq!(planned.rewrites.len(), 3, "{:?}", planned.rewrites);
+
+    // Every rewritten reference resolves to a real file from the moved room.
+    for entry in &planned.rewrites {
+        let target = Path::new(entry["to"].as_str().unwrap());
+        assert!(target.is_file(), "rewritten path does not exist: {}", target.display());
+    }
+    assert!(rooms.join(room).join("kodo_identity.md").is_file());
+}
+
 // Kills: a move that the Host serves only after a restart, a move that leaves
 // the runtime or the Host state behind or touches the library, a second run
 // that moves again, and a failed move that leaves any file out of place.

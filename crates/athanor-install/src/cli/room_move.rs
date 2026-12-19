@@ -226,30 +226,46 @@ fn instructions(library: &Path, names: &[PathBuf]) -> Result<Option<Instructions
     let mut text = String::with_capacity(source.len() + 128);
     let mut rewrites = Vec::new();
     for (index, line) in source.split_inclusive('\n').enumerate() {
-        let Some(span) = host::agents_reference_span(line) else {
-            text.push_str(line);
-            continue;
-        };
-        let reference = &line[span.clone()];
-        let resolved = lexical(&library.join(reference));
-        let moves = resolved
-            .strip_prefix(library)
-            .is_ok_and(|inside| names.iter().any(|name| inside.starts_with(name)));
-        if moves || Path::new(reference).is_absolute() {
+        let spans = host::agents_reference_spans(line);
+
+        if spans.is_empty() {
             text.push_str(line);
             continue;
         }
-        let absolute = resolved.display().to_string();
-        let quoted = line[..span.start].ends_with(['"', '\'']);
-        let written = if !quoted && absolute.contains(char::is_whitespace) {
-            format!("\"{absolute}\"")
-        } else {
-            absolute.clone()
-        };
-        text.push_str(&line[..span.start]);
-        text.push_str(&written);
-        text.push_str(&line[span.end..]);
-        rewrites.push(json!({"line": index + 1, "from": reference, "to": absolute}));
+
+        let mut cursor = 0;
+
+        for span in spans {
+            let reference = &line[span.clone()];
+
+            if Path::new(reference).is_absolute() || reference.starts_with("~/") || reference == "~" {
+                continue;
+            }
+
+            let resolved = lexical(&library.join(reference));
+            let moves = resolved
+                .strip_prefix(library)
+                .is_ok_and(|inside| names.iter().any(|name| inside.starts_with(name)));
+
+            if moves || fs::symlink_metadata(&resolved).is_err() {
+                continue;
+            }
+
+            let absolute = resolved.display().to_string();
+            let quoted = line[..span.start].ends_with(['"', '\'']);
+            let written = if !quoted && absolute.contains(char::is_whitespace) {
+                format!("\"{absolute}\"")
+            } else {
+                absolute.clone()
+            };
+
+            text.push_str(&line[cursor..span.start]);
+            text.push_str(&written);
+            cursor = span.end;
+            rewrites.push(json!({"line": index + 1, "from": reference, "to": absolute}));
+        }
+
+        text.push_str(&line[cursor..]);
     }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');

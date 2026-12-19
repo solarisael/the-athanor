@@ -152,19 +152,19 @@ fn line_reference(line: &str) -> Option<String> {
 
 /// The byte range of the required reference in `line`. A required reference
 /// is a line that leads with an `@` mention, optionally as a list item:
-/// `@a.md`, `- @a.md — why`, `1. @"b c.md" ...`. The mention grammar and
-/// punctuation trimming follow OMP's own file-mention parser
-/// (`utils/file-mentions.ts`): `@"…"`, `@'…'`, or `@token` up to whitespace.
-/// Mid-sentence mentions stay prose. `athanor move` rewrites this range.
+/// `@a.md`, `- @a.md — why`, `1. @"b c.md" ...`.
 pub fn reference_span(line: &str) -> Option<std::ops::Range<usize>> {
     let mut rest = line.trim_start();
+
     for marker in ["- ", "* ", "+ "] {
         if let Some(after) = rest.strip_prefix(marker) {
             rest = after.trim_start();
             break;
         }
     }
+
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
+
     if digits > 0
         && let Some(after) = rest[digits..]
             .strip_prefix(". ")
@@ -172,29 +172,84 @@ pub fn reference_span(line: &str) -> Option<std::ops::Range<usize>> {
     {
         rest = after.trim_start();
     }
-    let mention = rest.strip_prefix('@')?;
-    let raw = match mention.chars().next()? {
-        quote @ ('"' | '\'') => {
-            let inner = &mention[1..];
-            &inner[..inner.find(quote)?]
+
+    if !rest.starts_with('@') {
+        return None;
+    }
+
+    let at = rest.as_ptr() as usize - line.as_ptr() as usize;
+    parse_mention(line, at).map(|(span, _)| span)
+}
+
+/// Every `@` file-mention byte range in `line`, matching OMP's own parser
+/// (`utils/file-mentions.ts`): `@` at start-of-line or after whitespace or
+/// opening punctuation, followed by `"…"`, `'…'`, or a token up to whitespace
+/// or `@`. `athanor move` rewrites these ranges when they resolve in the vault.
+pub fn reference_spans(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut pos = 0;
+
+    while let Some(offset) = line[pos..].find('@') {
+        let at = pos + offset;
+        let at_boundary = at == 0
+            || line[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '<' | '"' | '\'' | '`'));
+
+        if !at_boundary {
+            pos = at + 1;
+            continue;
         }
-        _ => mention
-            .split(|c: char| c.is_whitespace() || c == '@')
-            .next()?,
-    };
-    let cleaned = raw
+
+        if let Some((span, next)) = parse_mention(line, at) {
+            spans.push(span);
+            pos = next;
+        } else {
+            pos = at + 1;
+        }
+    }
+
+    spans
+}
+
+fn parse_mention(line: &str, at: usize) -> Option<(std::ops::Range<usize>, usize)> {
+    let mention = &line[at + 1..];
+    let first = mention.chars().next()?;
+
+    if matches!(first, '"' | '\'')
+        && let Some(end) = mention[1..].find(first)
+    {
+        let raw = &mention[1..1 + end];
+        let cleaned = raw.trim();
+        let next = at + 1 + 1 + end + 1;
+
+        if cleaned.is_empty() {
+            return None;
+        }
+
+        let start = cleaned.as_ptr() as usize - line.as_ptr() as usize;
+        return Some((start..start + cleaned.len(), next));
+    }
+
+    let token = mention
+        .split(|c: char| c.is_whitespace() || c == '@')
+        .next()?;
+    let next = at + 1 + token.len();
+    let cleaned = token
         .trim()
         .trim_start_matches(['`', '"', '\'', '(', '[', '{', '<'])
         .trim_end_matches([
             ')', ']', '}', '>', '.', ',', ';', ':', '!', '?', '"', '\'', '`',
         ])
         .trim();
+
     if cleaned.is_empty() {
         return None;
     }
-    // `cleaned` is a slice of `line`, so its offset is its place in the line.
+
     let start = cleaned.as_ptr() as usize - line.as_ptr() as usize;
-    Some(start..start + cleaned.len())
+    Some((start..start + cleaned.len(), next))
 }
 
 fn slash(path: &Path) -> String {
@@ -610,5 +665,25 @@ mod tests {
         let listed = list(&home, None).unwrap();
         assert_eq!(listed["entries"][0]["path"], "notes/a.md");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // Kills: dropping mid-sentence or second mentions on a line, or treating
+    // email addresses and bare `@` tokens as file mentions.
+    #[test]
+    fn reference_spans_match_mid_sentence_quoted_and_multiple_mentions() {
+        fn extract(line: &str) -> Vec<&str> {
+            reference_spans(line).into_iter().map(|span| &line[span]).collect()
+        }
+
+        assert_eq!(
+            extract("4. Read @../house/ORGANS.md. It holds the shared organ purposes."),
+            vec!["../house/ORGANS.md"]
+        );
+        assert_eq!(
+            extract("1. Read @kodo_identity.md first, then @\"with space.md\" (@../b.md)."),
+            vec!["kodo_identity.md", "with space.md", "../b.md"]
+        );
+        assert_eq!(extract("Email user@example.com stays prose."), Vec::<&str>::new());
+        assert_eq!(extract("Bare @ and @. stay empty."), Vec::<&str>::new());
     }
 }

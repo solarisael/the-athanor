@@ -119,8 +119,8 @@ fn move_rewrites_mid_sentence_references_that_resolve_in_the_vault() {
     );
     let room = "kodo";
     let library = vault.join(room);
-    let organs = vault.join("house/ORGANS.md");
-    let extra = vault.join("house/EXTRA.md");
+    let organs = vault.join("house").join("ORGANS.md");
+    let extra = vault.join("house").join("EXTRA.md");
 
     write(&organs, "ORGANS\n");
     write(&extra, "EXTRA\n");

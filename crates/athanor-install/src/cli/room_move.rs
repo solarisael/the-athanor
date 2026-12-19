@@ -497,13 +497,27 @@ fn replace_path_separators(value: &str) -> String {
         .collect()
 }
 
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+
+    if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{stripped}"));
+    }
+
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(stripped);
+    }
+
+    path
+}
+
 /// Resolves symlinks on the deepest existing ancestor, then joins the lexical
 /// remainder so an uncreated target path matches OMP's `realpath` behavior.
 fn canonical_or_lexical(path: &Path) -> PathBuf {
     let normalized = lexical(path);
 
     if let Ok(real) = fs::canonicalize(&normalized) {
-        return real;
+        return strip_windows_verbatim(real);
     }
 
     let mut existing = normalized.as_path();
@@ -514,11 +528,17 @@ fn canonical_or_lexical(path: &Path) -> PathBuf {
             tail.push(name.to_os_string());
         }
 
-        if let Ok(mut real) = fs::canonicalize(parent) {
+        if !parent.as_os_str().is_empty()
+            && parent != Path::new("/")
+            && let Ok(real) = fs::canonicalize(parent)
+        {
+            let mut joined = strip_windows_verbatim(real);
+
             for part in tail.into_iter().rev() {
-                real.push(part);
+                joined.push(part);
             }
-            return real;
+
+            return joined;
         }
 
         existing = parent;

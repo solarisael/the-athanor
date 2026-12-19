@@ -5,6 +5,7 @@
 // block guard about a write, then writes one receipt. It never calls a provider
 // or the Host.
 import { renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { ompCompactionThreshold, type NativeLessonPlan } from "../house-proof/context.ts";
 import {
   blockLessonRefusal,
@@ -13,6 +14,7 @@ import {
   installLessonTtsrBridge,
   syncLessonTtsr,
 } from "../house-proof/lesson-ttsr.ts";
+import { registerSolarisaelTools } from "../house-proof/tools.ts";
 
 const MARKER = "OMP_AUDIT_MARKER";
 const NATIVE = "omp-compat-native";
@@ -30,6 +32,7 @@ const CHECKS = [
   "refresh_rebuild", "refresh_resync_delta", "refresh_resync_snapshot", "refresh_resync_ast",
   "new_session_id", "new_session_sync", "new_session_delta", "new_session_snapshot", "new_session_ast",
   "block_guard_parts", "block_guard_refusal", "block_guard_clean",
+  "foreign_cwd_house_tools", "foreign_cwd_local_control",
 ] as const;
 type CheckName = typeof CHECKS[number];
 type Check = { name: CheckName; ok: boolean; detail: string };
@@ -314,6 +317,56 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
     });
   }
 
+  const bash = (session.agent?.state?.tools ?? []).find((candidate: any) => candidate?.name === "bash");
+  const foreignDir = dirname(process.cwd());
+  const runForeignBash = async (id: string, command: string): Promise<string> => {
+    if (typeof bash?.execute !== "function") throw new Error("bash tool is unavailable on live AgentSession");
+
+    const result = await bash.execute(id, { command: `cd ${JSON.stringify(foreignDir)} && ${command}` });
+
+    return (result?.content ?? []).map((block: any) => (block?.type === "text" ? String(block.text ?? "") : "")).join("\n").trim();
+  };
+
+  await run("foreign_cwd_house_tools", async () => {
+    const cases: Array<[string, string]> = [
+      ["remember", "remember \"probe\" \"probe\" --kind project-lesson"],
+      ["remember_rel", "remember \"probe\" \"probe\" --kind project-lesson --sourceMemoryPath memory/probe.md"],
+      ["anamnesis_write", "anamnesis_write --operation add --title probe"],
+      ["anamnesis_write_rel", "anamnesis_write --operation add --title probe --sourcePaths memory/probe.md"],
+      ["home_resources", "home_resources --action read"],
+      ["home_resources_rel", "home_resources --action read --path notes/probe.md"],
+      ["home_resource_write", "home_resource_write --path notes/probe.md --text probe --expectedRevision null"],
+      ["canon_write", "canon_write --name probe --kind probe --summary probe"],
+    ];
+
+    for (const [label, command] of cases) {
+      const output = await runForeignBash(`omp-compat-foreign-${label}`, command);
+
+      if (output.includes("would resolve against the session directory")) {
+        throw new Error(`${label} was refused by OMP foreign-cwd guard: ${output}`);
+      }
+      if (!output.includes("\"code\": \"no_home_attached\"")) {
+        throw new Error(`${label} did not reach House tool execution: ${output}`);
+      }
+    }
+
+    return `${cases.length} House tool invocations passed OMP foreign-cwd guard and reached execute()`;
+  });
+
+  await run("foreign_cwd_local_control", async () => {
+    const omitted = await runForeignBash("omp-compat-local-omitted", "omp_compat_local_path");
+    const relative = await runForeignBash("omp-compat-local-relative", "omp_compat_local_path --filePath rel/probe.txt");
+
+    if (!omitted.includes("would resolve against the session directory")) {
+      throw new Error(`control tool (omitted) was not refused by OMP foreign-cwd guard: ${omitted}`);
+    }
+    if (!relative.includes("would resolve against the session directory")) {
+      throw new Error(`control tool (relative) was not refused by OMP foreign-cwd guard: ${relative}`);
+    }
+
+    return "control tool with a real local filePath still refuses from foreign cwd (omitted and relative)";
+  });
+
   return finish();
 }
 
@@ -328,6 +381,18 @@ function writeReceipt(body: Record<string, unknown>): void {
 export default function ompCompatProbe(pi: any) {
   const nonce = process.env.ATHANOR_OMP_COMPAT_NONCE ?? null;
   const installWarning = installLessonTtsrBridge(pi);
+  registerSolarisaelTools(pi, { version: "omp-compat" });
+  pi.registerTool({
+    name: "omp_compat_local_path",
+    label: "OMP Compat Local Path Control",
+    description: "Control tool with a real local path parameter.",
+    parameters: pi.zod.object({
+      filePath: pi.zod.string().optional().describe("Real local file path."),
+    }),
+    async execute() {
+      return { content: [{ type: "text", text: "REACHED_LOCAL_CONTROL" }] };
+    },
+  });
   let started = false;
   pi.on("session_start", (_event: unknown, ctx: any) => {
     if (started) return;

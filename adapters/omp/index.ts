@@ -52,12 +52,7 @@ import { installPortableSession, onAttachmentChanged } from "./house-proof/sessi
 import { installOrihon } from "./house-proof/orihon/index.ts";
 import { installOrihonTurns } from "./house-proof/orihon/turn.ts";
 import { conversationText, messageText } from "./house-proof/text.ts";
-import {
-  anchorTurnAdditions,
-  currentTurnOrigin,
-  modeDoorsByTurn,
-  turnKeysByMessage,
-} from "./house-proof/turn-origin.ts";
+import { currentTurnOrigin, turnKeysByMessage } from "./house-proof/turn-origin.ts";
 import { registerSolarisaelTools } from "./house-proof/tools.ts";
 import {
   blockLessonRefusal,
@@ -69,9 +64,8 @@ import {
   contextLessonManagerAvailable,
 } from "./house-proof/lesson-ttsr.ts";
 import { boatLineTokens, installBoatDoor } from "./house-proof/boat-door.ts";
-import { MODE_COMMANDS, MODE_DOOR_TYPE, modeDoor } from "./house-proof/mode-door.ts";
+import { MODE_COMMANDS } from "./house-proof/mode-door.ts";
 import {
-  CONTEXT_BLOCK_TYPES,
   contextBlockKind,
   modelContextWindow,
   ompCompactionThreshold,
@@ -80,6 +74,19 @@ import {
   readLegacyContextProposal,
   type ContextBlockKind,
 } from "./house-proof/context.ts";
+import {
+  appendSystemPromptAppendix,
+  cachedSystemPromptAppendix,
+  clearActivePreparedTurn,
+  ensureProviderPayloadAppendix,
+  invalidateSessionContext,
+  isTurnPrepared,
+  markTurnPrepared,
+  parseDoorPrompt,
+  recordPreparedContext,
+  takeTurnMessage,
+  type TurnMessagePayload,
+} from "./house-proof/session-context.ts";
 import { installSemanticJudgmentShadow } from "./house-proof/semantic-judgment.ts";
 import { resolveJudgmentCredential } from "./house-proof/judgment-host.ts";
 export {
@@ -342,6 +349,69 @@ function activeTurnPromptKey(room: string, session: string): string {
   return `${room}\0${session}`;
 }
 
+function readSessionMessages(ctx: any): any[] {
+  try {
+    const built = ctx?.sessionManager?.buildSessionContext?.();
+
+    return Array.isArray(built?.messages) ? built.messages : [];
+  } catch {
+    return [];
+  }
+}
+
+function resolveBeforeAgentStartTurn(ctx: any, prompt: string): {
+  messages: any[];
+  origin: { message: any; native: boolean };
+  turnKeys: Map<any, string>;
+  turnId: string;
+} | null {
+  if (!prompt.trim()) return null;
+
+  const priorMessages = readSessionMessages(ctx);
+  const existing = currentTurnOrigin(priorMessages, prompt);
+
+  if (existing) {
+    const turnKeys = turnKeysByMessage(priorMessages);
+    const turnId = turnKeys.get(existing.message);
+
+    if (turnId) return { messages: priorMessages, origin: existing, turnKeys, turnId };
+  }
+
+  if (prompt.startsWith("<athanor-attention>\n")) {
+    const door = parseDoorPrompt(prompt);
+
+    if (!door) return null;
+
+    const syntheticDoor = {
+      role: "custom",
+      customType: door.customType,
+      content: prompt,
+      display: false,
+      attribution: "agent",
+      details: { [door.field]: door.id },
+      timestamp: Date.now(),
+    };
+    const messages = [...priorMessages, syntheticDoor];
+    const turnKeys = turnKeysByMessage(messages);
+
+    return { messages, origin: { message: syntheticDoor, native: false }, turnKeys, turnId: door.turnId };
+  }
+
+  const incoming = {
+    role: "user",
+    content: [{ type: "text", text: prompt }],
+    attribution: "user",
+    timestamp: Date.now(),
+  };
+  const messages = [...priorMessages, incoming];
+  const turnKeys = turnKeysByMessage(messages);
+  const turnId = turnKeys.get(incoming);
+
+  if (!turnId) return null;
+
+  return { messages, origin: { message: incoming, native: true }, turnKeys, turnId };
+}
+
 function trimOldestSet<T>(set: Set<T>, limit: number): void {
   if (set.size <= limit) return;
   const oldest = set.values().next();
@@ -462,8 +532,13 @@ export default function solarisaelHouseProof(pi, release) {
   const releaseHeldBinding = async () => {
     const held = heldBinding;
     heldBinding = null;
+
     if (!held) return;
-    activeTurnPrompts.delete(activeTurnPromptKey(held.room, held.session));
+
+    const key = activeTurnPromptKey(held.room, held.session);
+
+    activeTurnPrompts.delete(key);
+    invalidateSessionContext(key);
     retireInsulaSession(held.room, held.session);
     retireTopLevelSession(held.room, held.session);
     await stopHallwayKnockDoorman(held);
@@ -532,7 +607,10 @@ export default function solarisaelHouseProof(pi, release) {
       if (heldBinding && (heldBinding.room !== room || heldBinding.session !== session)) {
         await releaseHeldBinding();
       }
-      activeTurnPrompts.delete(activeTurnPromptKey(room, session));
+      const key = activeTurnPromptKey(room, session);
+
+      activeTurnPrompts.delete(key);
+      invalidateSessionContext(key);
       retireStaleInsulaSessions(room, session);
       registerTopLevelSession(room, session);
     }
@@ -557,7 +635,10 @@ export default function solarisaelHouseProof(pi, release) {
         resolved = null;
       }
       if (resolved) {
-        activeTurnPrompts.delete(activeTurnPromptKey(resolved.binding.room, resolved.binding.session));
+        const key = activeTurnPromptKey(resolved.binding.room, resolved.binding.session);
+
+        activeTurnPrompts.delete(key);
+        invalidateSessionContext(key);
         retireInsulaSession(resolved.binding.room, resolved.binding.session);
       }
       return;
@@ -565,29 +646,299 @@ export default function solarisaelHouseProof(pi, release) {
     await releaseHeldBinding();
   });
 
-  // The turn's own prompt, as the harness names it. OMP emits
-  // before_agent_start with the prompt text for a native prompt and for a door
-  // message drained from its hidden next-turn queue; the idle agent-initiated
-  // path emits nothing. The context hook resolves the turn's origin against
-  // this text when it is held and falls back to the latest recognized message
-  // when it is not. It lives exactly one turn: agent_end clears it first thing,
-  // so a prior user prompt can never outlive its turn and be matched again.
-  pi.on("before_agent_start", (event, ctx) => {
-    try {
-      const resolved = roomBinding(ctx);
-      if (!resolved) return;
-      const key = activeTurnPromptKey(resolved.binding.room, resolved.binding.session);
-      const prompt = typeof event?.prompt === "string" ? event.prompt : "";
-      if (!prompt) {
-        activeTurnPrompts.delete(key);
-        return;
+  const runAutomaticContext = async (input: {
+    ctx: any;
+    messages: any[];
+    origin: { message: any; native: boolean };
+    turnKeys: Map<any, string>;
+    turnId: string;
+    prompt: string;
+    emitTurnMessage: boolean;
+  }): Promise<{ turnMessage?: TurnMessagePayload } | undefined> => {
+    const { ctx, messages, origin, turnKeys, turnId, prompt, emitTurnMessage } = input;
+    let contextSettlementKey: string | undefined;
+
+    const result = await settleAutomaticContextWithinBudget(async (signal, deadline) => {
+      const resolvedRoom = roomBinding(ctx);
+
+      // An ordinary harness session receives no House context.
+      if (!resolvedRoom) return undefined;
+
+      const initial = resolvedRoom.context;
+      const session = resolvedRoom.binding.session;
+      const capabilities = {
+        automaticRecall: automaticRecallAllowed(ctx) && process.env.ATHANOR_DISABLE_AUTO_RECALL !== "1",
+        topLevel: topLevelSession(initial.room) === session && ctx?.agent?.kind !== "sub" && !ctx?.agent?.parentId,
+      };
+
+      if (capabilities.topLevel) contextSettlementKey = activeTurnPromptKey(initial.room, session);
+
+      const nativeUser = Boolean(origin.native) && capabilities.topLevel;
+      const visibleTurnIds = [...turnKeys.values()];
+      const visibleTurns = new Set(visibleTurnIds);
+      // A worker keeps only its task-relevant lessons from this hook. Room
+      // state, doormen, model defaults, the room conversation log, and room
+      // context are the room spirit's; the worker lifecycle hook owns the
+      // worker's own wake and request gate.
+      const worker = isWorkerSession(ctx);
+      const warnings: string[] = [];
+      const activities: string[] = [];
+
+      let houseState = null;
+
+      if (!worker) {
+        try {
+          houseState = await applyPromptDirectives(ctx, prompt, nativeUser, signal);
+        } catch {
+          warnings.push("room state maintenance degraded");
+        }
       }
+
+      // Room state maintenance may have renamed the embodied spirit or operator.
+      const { room, spirit, operator, effectiveRoomDir } = requireRoomContext(ctx);
+      const binding = { room, spirit, session };
+
+      if (!worker) {
+        startChatDoorman(pi, ctx, binding);
+        startHallwayKnockDoorman(pi, ctx, binding);
+      }
+
+      const modelDefault = houseState?.modelDefault;
+      const modelKey = `${room}:${ctx.cwd || effectiveRoomDir}:${modelDefault?.model || ""}`;
+
+      if (modelDefault?.enabled && modelDefault.model && !modelDefaultsApplied.has(modelKey) && typeof pi.setModel === "function") {
+        try {
+          if (ctx.models?.resolve?.(modelDefault.model)) {
+            await pi.setModel(modelDefault.model);
+            modelDefaultsApplied.add(modelKey);
+            activities.push(`model default ${modelDefault.model}`);
+          } else {
+            warnings.push(`model default unavailable: ${modelDefault.model}`);
+          }
+        } catch {
+          warnings.push(`model default failed: ${modelDefault.model}`);
+        }
+      }
+
+      const activeProject = activeProjectFromEvidence(binding);
+      const plan = await planContextLessons(binding, {
+        turnId, activeProject, managerAvailable: contextLessonManagerAvailable(ctx), deadline, nativeUser, capabilities,
+      }, signal);
+      const planned = syncLessonTtsr({ ctx, plan });
+
+      if (worker) return undefined;
+
+      let conversation: ConversationCapture | null = null;
+
+      try {
+        conversation = await logConversationWindow(binding, effectiveRoomDir, ctx, messages, "context",
+          houseState?.operator || operator, houseState?.embodiedSpirit || spirit, process.env.ATHANOR_REPLAY_MODE !== "1");
+        const gigaWarning = settleGigaCapture(binding, ctx, conversation.giga);
+
+        if (gigaWarning) warnings.push(gigaWarning);
+      } catch {
+        warnings.push("conversation capture degraded");
+      }
+
+      const memoSessionKey = `${room}:${session}`;
+      const legacy = adoptedContextSessions.has(memoSessionKey)
+        ? { status: "absent" as const } : readLegacyContextProposal(effectiveRoomDir, memoSessionKey, visibleTurns);
+      const priorPresence = [...messages].reverse().find((message) =>
+        message?.customType === "athanor-presence-context" && typeof message?.details?.frameId === "string");
+      const existingBlockKinds = messages.map((message) => contextBlockKind(message?.customType))
+        .filter((kind): kind is ContextBlockKind => kind !== undefined);
+      const previousRequest = lastSettledInsulaRequests.get(insulaRequestKey(room, session));
+      const contextCharacters = messages.reduce((sum, message) => sum + messageText(message).length, 0);
+      const prepared = await prepareContext(binding, {
+        turnId, prompt, nativeUser, visibleTurnIds,
+        previousRequest: previousRequest ? {
+          traceId: previousRequest.traceId,
+          spanId: previousRequest.spanId,
+          providerRequestId: previousRequest.providerRequestId ?? null,
+        } : null,
+        history: messages.flatMap((message) => {
+          const kind = message?.role === "user" ? "user" : message?.role === "assistant" ? "assistant" : turnKeys.has(message) ? "generated" : null;
+          return kind ? [{ kind, text: conversationText(message), turnId: turnKeys.get(message) ?? null }] : [];
+        }),
+        existingBlockKinds,
+        contextCharacters,
+        ...modelContextWindow(ctx.model, await ompCompactionThreshold(ctx)),
+        userTurnOrdinal: messages.filter((message) => message?.role === "user").length,
+        freshConversation: conversation?.fresh === true,
+        activeProject,
+        toolEvidenceRevision: toolEvidenceRevision(binding),
+        toolEvidenceEpoch: TOOL_EVIDENCE_EPOCH,
+        capabilities,
+        planToken: plan.token,
+        credential: plan.requiresCredential ? await resolveJudgmentCredential(ctx, binding, signal) : undefined,
+        legacyMemo: legacy.status === "ready" ? legacy.memo : null,
+        legacyRejection: legacy.status === "rejected" ? legacy.reason : null,
+        recallTelemetryOverride: process.env.ATHANOR_RECALL_TELEMETRY,
+        priorPresence: priorPresence ? {
+          frameId: priorPresence.details.frameId,
+          frameRendered: String(priorPresence.details.frameRendered ?? ""),
+        } : null,
+      }, signal);
+
+      if (signal.aborted) return undefined;
+
+      const synced = prepared.lessonRules === undefined
+        ? planned
+        : syncLessonTtsr({ ctx, plan: { rules: prepared.lessonRules, warnings: plan.warnings } });
+
+      warnings.push(...synced.warnings);
+      if (lessonTtsrInstallWarning) warnings.push(lessonTtsrInstallWarning);
+      if (synced.active > 0) activities.push(`${synced.active} native lesson guards`);
+
+      if (prepared.nativeOwned) {
+        adoptedContextSessions.add(memoSessionKey);
+        trimOldestSet(adoptedContextSessions, 128);
+      }
+
+      const settlementKey = activeTurnPromptKey(room, session);
+
+      if (prepared.presenceSettlement) {
+        pendingPresenceContracts.set(settlementKey, prepared.presenceSettlement);
+      } else {
+        pendingPresenceContracts.delete(settlementKey);
+      }
+
+      const { appendix, appendixChanged } = recordPreparedContext(settlementKey, prepared);
+      const turnMessage = emitTurnMessage ? takeTurnMessage(settlementKey, prepared.turn_message) : undefined;
+
+      markTurnPrepared(settlementKey, prompt, turnId);
+
+      for (const [grant, coverage] of Object.entries(prepared.coverage ?? {})) {
+        contextReceipts.set(`${memoSessionKey}:${grant}`, coverage);
+      }
+
+      trimOldestMap(contextReceipts, 256);
+
+      if (prepared.invalidationReason) warnings.push(`Context rebuilt: ${prepared.invalidationReason}`);
+      if (prepared.adoptionRejection) warnings.push(`Legacy context adoption refused: ${prepared.adoptionRejection}; source file retained`);
+
+      showHouseContextFeedback(ctx, { room, spirit, activities: [...activities, ...prepared.activities], warnings: [...warnings, ...prepared.warnings] });
+
+      if (!prepared.replayed) {
+        if (appendix && appendixChanged) {
+          recordInsulaPoint({
+            room,
+            operation: "injection.system_prompt_appendix",
+            outcomeClass: "ok",
+            bytesIn: contextCharacters,
+            bytesOut: appendix.text.length,
+          });
+        }
+
+        if (turnMessage) {
+          recordInsulaPoint({
+            room,
+            operation: "injection.turn_message",
+            outcomeClass: "ok",
+            bytesIn: contextCharacters,
+            bytesOut: turnMessage.content.length,
+          });
+        }
+      }
+
+      return { turnMessage };
+    });
+
+    if (result.status === "settled") return result.value;
+
+    const contextFailure = result.status === "timeout"
+      ? "timed out"
+      : result.error instanceof Error ? result.error.message : String(result.error);
+
+    console.warn(result.status === "timeout"
+      ? "[athanor] Automatic context timed out"
+      : `[athanor] Automatic context unavailable: ${result.error instanceof Error ? result.error.stack ?? result.error.message : String(result.error)}`);
+
+    if (!isWorkerSession(ctx)) {
+      ctx.ui?.notify?.(
+        `The Athanor · Context: automatic House context ${result.status === "timeout" ? "timed out" : `failed (${contextFailure})`} for this turn. The turn continues without automatic Recall or Presence; check that the Host is running if this repeats.`,
+        "warning",
+      );
+      showHouseContextFeedback(ctx, {
+        activities: [],
+        warnings: [`automatic context ${result.status === "timeout" ? "timed out" : "unavailable"}`],
+      });
+    }
+
+    if (contextSettlementKey) pendingPresenceContracts.delete(contextSettlementKey);
+
+    return undefined;
+  };
+
+  // Channel 1 (systemPrompt) and Channel 2 (persisted turn_message).
+  // OMP emits before_agent_start for native prompts and queued door batches;
+  // idle agent-initiated wakes bypass it and fall back to context +
+  // before_provider_request below.
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (event?.reason === "revive") return undefined;
+
+    let resolved: ReturnType<typeof roomBinding> = null;
+
+    try {
+      resolved = roomBinding(ctx);
+    } catch {
+      return undefined;
+    }
+
+    if (!resolved) return undefined;
+
+    const key = activeTurnPromptKey(resolved.binding.room, resolved.binding.session);
+    const prompt = typeof event?.prompt === "string" ? event.prompt : "";
+
+    if (!prompt) {
+      activeTurnPrompts.delete(key);
+    } else {
       activeTurnPrompts.delete(key);
       activeTurnPrompts.set(key, prompt);
       trimOldestMap(activeTurnPrompts, 128);
-    } catch {
-      // An unreadable start leaves no active prompt; the context hook falls back.
     }
+
+    if (isWorkerSession(ctx)) return undefined;
+
+    const turn = resolveBeforeAgentStartTurn(ctx, prompt);
+    const outcome = turn ? await runAutomaticContext({ ctx, ...turn, prompt, emitTurnMessage: true }) : undefined;
+
+    // Even when Host preparation failed or timed out, mark this turn attempted
+    // so the immediate `context` hook does not pay a second full timeout stall.
+    if (turn) markTurnPrepared(key, prompt, turn.turnId);
+
+    const appendix = cachedSystemPromptAppendix(key);
+    const nextSystemPrompt = appendix ? appendSystemPromptAppendix(event?.systemPrompt, appendix.text) : undefined;
+    const turnMessage = outcome?.turnMessage;
+
+    if (nextSystemPrompt === undefined && turnMessage === undefined) return undefined;
+
+    return {
+      ...(nextSystemPrompt !== undefined ? { systemPrompt: nextSystemPrompt } : {}),
+      ...(turnMessage !== undefined ? { message: turnMessage } : {}),
+    };
+  });
+
+  // Idempotent Channel 1 backstop for idle wakes (chat-say, knock, restart,
+  // boat-door) and handoff, which bypass before_agent_start.
+  pi.on("before_provider_request", (event, ctx) => {
+    if (isWorkerSession(ctx)) return undefined;
+
+    let resolved: ReturnType<typeof roomBinding> = null;
+
+    try {
+      resolved = roomBinding(ctx);
+    } catch {
+      return undefined;
+    }
+
+    if (!resolved) return undefined;
+
+    const appendix = cachedSystemPromptAppendix(activeTurnPromptKey(resolved.binding.room, resolved.binding.session));
+
+    if (!appendix?.text.trim()) return undefined;
+
+    return ensureProviderPayloadAppendix(event?.payload, ctx?.model?.api, appendix.text);
   });
 
   // Insula tool lifecycle. These two taps observe and nothing else: they read
@@ -837,271 +1188,37 @@ export default function solarisaelHouseProof(pi, release) {
     await noteHallwayKnockTurnStart(resolved.binding, knockId);
   });
 
+  // Never splices Athanor blocks into `messages`: per-call message re-splicing
+  // stamps `markPerCallContextMessage` in OMP and breaks Anthropic caching.
+  // Only handles worker lesson sync and idle wakes that bypassed before_agent_start.
   pi.on("context", async (event, ctx) => {
-    let contextSettlementKey: string | undefined;
-    let knownModeDoors: Map<string, Record<string, any>> | undefined;
-    let modeTurnKeys: Map<any, string> | undefined;
-    const modeEntries: Array<{ room: string; session: string; turnId: string; message: Record<string, any> }> = [];
-    const result = await settleAutomaticContextWithinBudget(async (signal, deadline) => {
-      const messages = Array.isArray(event?.messages) ? event.messages : [];
-      const resolvedRoom = roomBinding(ctx);
-      // An ordinary harness session receives no House context.
-      if (!resolvedRoom) return;
-      const initial = resolvedRoom.context;
-      const session = resolvedRoom.binding.session;
-      const activePrompt = activeTurnPrompts.get(activeTurnPromptKey(initial.room, session));
-      const origin = currentTurnOrigin(messages, activePrompt ?? null);
-      const capabilities = {
-        automaticRecall: automaticRecallAllowed(ctx) && process.env.ATHANOR_DISABLE_AUTO_RECALL !== "1",
-        topLevel: topLevelSession(initial.room) === session && ctx?.agent?.kind !== "sub" && !ctx?.agent?.parentId,
-      };
-      if (capabilities.topLevel) contextSettlementKey = `${initial.room}\0${session}`;
-      const nativeUser = Boolean(origin?.native) && capabilities.topLevel;
-      const prompt = messageText(origin?.message);
-      if (!prompt.trim()) return;
-      const turnKeys = turnKeysByMessage(messages);
-      const turnId = turnKeys.get(origin?.message);
-      if (!turnId) return;
+    let resolvedRoom: ReturnType<typeof roomBinding> = null;
 
-      const visibleTurnIds = [...turnKeys.values()];
-      const visibleTurns = new Set(visibleTurnIds);
-      // A worker keeps only its task-relevant lessons from this hook. Room
-      // state, doormen, model defaults, the room conversation log, and room
-      // context are the room spirit's; the worker lifecycle hook owns the
-      // worker's own wake and request gate.
-      const worker = isWorkerSession(ctx);
-      const warnings: string[] = [];
-      const activities: string[] = [];
-      const persistedDoors = new Set<string>();
-
-      if (capabilities.topLevel) {
-        modeTurnKeys = turnKeys;
-        knownModeDoors = modeDoorsByTurn(messages, turnKeys);
-        try {
-          for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
-            const data = entry?.data;
-
-            if (entry?.type !== "custom" || entry.customType !== MODE_DOOR_TYPE
-              || data?.room !== initial.room || data?.session !== session || !visibleTurns.has(data.turnId)) continue;
-
-            knownModeDoors.set(data.turnId, data.message);
-            persistedDoors.add(data.turnId);
-          }
-        } catch (error) {
-          warnings.push(`mode history unavailable: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-
-      let houseState = null;
-      if (!worker) {
-        try {
-          houseState = await applyPromptDirectives(ctx, prompt, nativeUser, signal);
-        } catch {
-          warnings.push("room state maintenance degraded");
-        }
-      }
-      // Room state maintenance may have renamed the embodied spirit or operator.
-      const { room, spirit, operator, effectiveRoomDir } = requireRoomContext(ctx);
-      const binding = { room, spirit, session };
-      if (!worker) {
-        startChatDoorman(pi, ctx, binding);
-        startHallwayKnockDoorman(pi, ctx, binding);
-      }
-      const modelDefault = houseState?.modelDefault;
-      const modelKey = `${room}:${ctx.cwd || effectiveRoomDir}:${modelDefault?.model || ""}`;
-      if (modelDefault?.enabled && modelDefault.model && !modelDefaultsApplied.has(modelKey) && typeof pi.setModel === "function") {
-        try {
-          if (ctx.models?.resolve?.(modelDefault.model)) {
-            await pi.setModel(modelDefault.model);
-            modelDefaultsApplied.add(modelKey);
-            activities.push(`model default ${modelDefault.model}`);
-          } else {
-            warnings.push(`model default unavailable: ${modelDefault.model}`);
-          }
-        } catch {
-          warnings.push(`model default failed: ${modelDefault.model}`);
-        }
-      }
-      const activeProject = activeProjectFromEvidence(binding);
-      const plan = await planContextLessons(binding, {
-        turnId, activeProject, managerAvailable: contextLessonManagerAvailable(ctx), deadline, nativeUser, capabilities,
-      }, signal);
-      const planned = syncLessonTtsr({ ctx, plan });
-      if (worker) return;
-      let conversation: ConversationCapture | null = null;
-      try {
-        conversation = await logConversationWindow(binding, effectiveRoomDir, ctx, messages, "context",
-          houseState?.operator || operator, houseState?.embodiedSpirit || spirit, process.env.ATHANOR_REPLAY_MODE !== "1");
-        const gigaWarning = settleGigaCapture(binding, ctx, conversation.giga);
-        if (gigaWarning) warnings.push(gigaWarning);
-      } catch {
-        warnings.push("conversation capture degraded");
-      }
-      const memoSessionKey = `${room}:${session}`;
-      const legacy = adoptedContextSessions.has(memoSessionKey)
-        ? { status: "absent" as const } : readLegacyContextProposal(effectiveRoomDir, memoSessionKey, visibleTurns);
-      const priorPresence = [...messages].reverse().find((message) =>
-        message?.customType === "athanor-presence-context" && typeof message?.details?.frameId === "string");
-      const existingBlockKinds = messages.map((message) => contextBlockKind(message?.customType))
-        .filter((kind): kind is ContextBlockKind => kind !== undefined);
-      const previousRequest = lastSettledInsulaRequests.get(insulaRequestKey(room, session));
-      const prepared = await prepareContext(binding, {
-        turnId, prompt, nativeUser, visibleTurnIds,
-        previousRequest: previousRequest ? {
-          traceId: previousRequest.traceId,
-          spanId: previousRequest.spanId,
-          providerRequestId: previousRequest.providerRequestId ?? null,
-        } : null,
-        history: messages.flatMap((message) => {
-          const kind = message?.role === "user" ? "user" : message?.role === "assistant" ? "assistant" : turnKeys.has(message) ? "generated" : null;
-          return kind ? [{ kind, text: conversationText(message), turnId: turnKeys.get(message) ?? null }] : [];
-        }),
-        existingBlockKinds,
-        contextCharacters: messages.reduce((sum, message) => sum + messageText(message).length, 0),
-        ...modelContextWindow(ctx.model, await ompCompactionThreshold(ctx)),
-        userTurnOrdinal: messages.filter((message) => message?.role === "user").length,
-        freshConversation: conversation?.fresh === true,
-        activeProject,
-        toolEvidenceRevision: toolEvidenceRevision(binding),
-        toolEvidenceEpoch: TOOL_EVIDENCE_EPOCH,
-        capabilities,
-        planToken: plan.token,
-        credential: plan.requiresCredential ? await resolveJudgmentCredential(ctx, binding, signal) : undefined,
-        legacyMemo: legacy.status === "ready" ? legacy.memo : null,
-        legacyRejection: legacy.status === "rejected" ? legacy.reason : null,
-        recallTelemetryOverride: process.env.ATHANOR_RECALL_TELEMETRY,
-        priorPresence: priorPresence ? {
-          frameId: priorPresence.details.frameId,
-          frameRendered: String(priorPresence.details.frameRendered ?? ""),
-        } : null,
-      }, signal);
-
-      if (signal.aborted) return;
-
-      const synced = prepared.lessonRules === undefined
-        ? planned
-        : syncLessonTtsr({ ctx, plan: { rules: prepared.lessonRules, warnings: plan.warnings } });
-      warnings.push(...synced.warnings);
-      if (lessonTtsrInstallWarning) warnings.push(lessonTtsrInstallWarning);
-      if (synced.active > 0) activities.push(`${synced.active} native lesson guards`);
-
-      if (prepared.nativeOwned) {
-        adoptedContextSessions.add(memoSessionKey);
-        trimOldestSet(adoptedContextSessions, 128);
-      }
-      const settlementKey = `${room}\0${session}`;
-      if (prepared.presenceSettlement) {
-        pendingPresenceContracts.set(settlementKey, prepared.presenceSettlement);
-      } else {
-        pendingPresenceContracts.delete(settlementKey);
-      }
-      const memo = new Map<string, Array<Record<string, unknown>>>(prepared.turns.map((turn) => [turn.turnId, turn.blocks.map((block) => ({
-        role: "custom",
-        customType: CONTEXT_BLOCK_TYPES[block.kind],
-        content: block.content,
-        ...(block.details ? { details: block.details } : {}),
-        timestamp: block.timestamp,
-        display: false,
-        attribution: "agent",
-      }))]));
-      // OMP does not persist context-hook output. Native branch entries keep the
-      // original mode messages; the Host remains the owner of Recall and Presence.
-      if (knownModeDoors) {
-        const doors = new Map(knownModeDoors);
-        try {
-          // The prepared context has no resolved mode. Read it only for a new door.
-          if (!doors.has(turnId)) {
-            const resolved = (await new RecallPolicyHostClient(binding).inspect()).recallPolicy.resolvedMode;
-
-            if (signal.aborted) return;
-
-            const door = modeDoor(settlementKey, resolved);
-            doors.set(turnId, {
-              role: "custom",
-              customType: MODE_DOOR_TYPE,
-              content: door.text,
-              display: door.rang,
-              details: { from: door.from, to: door.to },
-              attribution: "agent",
-              timestamp: Date.now(),
-            });
-            if (door.rang) activities.push(`mode door: ${door.from ?? "start"} → ${door.to}`);
-          }
-        } catch (error) {
-          warnings.push(`mode door unavailable: ${error instanceof Error ? error.message : String(error)}`);
-        }
-
-        for (const [originId, message] of doors) {
-          memo.set(originId, [...(memo.get(originId) ?? []), message]);
-          if (!persistedDoors.has(originId)) modeEntries.push({ room, session, turnId: originId, message });
-        }
-      }
-      for (const [grant, coverage] of Object.entries(prepared.coverage ?? {})) {
-        contextReceipts.set(`${memoSessionKey}:${grant}`, coverage);
-      }
-      trimOldestMap(contextReceipts, 256);
-      if (prepared.invalidationReason) warnings.push(`Context rebuilt: ${prepared.invalidationReason}`);
-      if (prepared.adoptionRejection) warnings.push(`Legacy context adoption refused: ${prepared.adoptionRejection}; source file retained`);
-      showHouseContextFeedback(ctx, { room, spirit, activities: [...activities, ...prepared.activities], warnings: [...warnings, ...prepared.warnings] });
-      // Host turns are the complete derived snapshot, including removals.
-      // Mode messages retain their original turn beside that turn's Host blocks.
-      const currentMessages = messages.filter((message) =>
-        message?.role !== "custom" || (!contextBlockKind(message?.customType) && message?.customType !== MODE_DOOR_TYPE));
-      if (!prepared.replayed) {
-        const current = prepared.turns.find((turn) => turn.turnId === turnId);
-        const contextCharacters = currentMessages.reduce((total, message) => total + messageText(message).length, 0);
-        for (const block of current?.blocks ?? []) {
-          recordInsulaPoint({
-            room,
-            operation: `injection.${block.kind.replace(/-/g, "_")}`,
-            outcomeClass: "ok",
-            bytesIn: contextCharacters,
-            bytesOut: block.content.length,
-          });
-        }
-      }
-      return anchorTurnAdditions(currentMessages, turnKeys, memo) ?? (currentMessages !== messages ? { messages: currentMessages } : undefined);
-    });
-    if (result.status === "settled") {
-      try {
-        for (const entry of modeEntries) pi.appendEntry(MODE_DOOR_TYPE, entry);
-      } catch (error) {
-        console.warn(`[athanor] Mode history unavailable: ${error instanceof Error ? error.message : String(error)}`);
-      }
-
-      return result.value;
+    try {
+      resolvedRoom = roomBinding(ctx);
+    } catch {
+      return undefined;
     }
-    const contextFailure = result.status === "timeout"
-      ? "timed out"
-      : result.error instanceof Error ? result.error.message : String(result.error);
-    console.warn(result.status === "timeout"
-      ? "[athanor] Automatic context timed out"
-      : `[athanor] Automatic context unavailable: ${result.error instanceof Error ? result.error.stack ?? result.error.message : String(result.error)}`);
-    if (!isWorkerSession(ctx)) {
-      ctx.ui?.notify?.(
-        `The Athanor · Context: automatic House context ${result.status === "timeout" ? "timed out" : `failed (${contextFailure})`} for this turn. The turn continues without automatic Recall or Presence; check that the Host is running if this repeats.`,
-        "warning",
-      );
-      showHouseContextFeedback(ctx, {
-        activities: [],
-        warnings: [`automatic context ${result.status === "timeout" ? "timed out" : "unavailable"}`],
-      });
-    }
-    if (contextSettlementKey) pendingPresenceContracts.delete(contextSettlementKey);
+
+    if (!resolvedRoom) return undefined;
+
     const messages = Array.isArray(event?.messages) ? event.messages : [];
-    // Failed preparation cannot validate Host blocks. Restore only known mode messages.
-    const withoutDerived = messages.filter((message) => message?.role !== "custom"
-      || (!contextBlockKind(message?.customType) && (!knownModeDoors || message.customType !== MODE_DOOR_TYPE)));
+    const key = activeTurnPromptKey(resolvedRoom.binding.room, resolvedRoom.binding.session);
+    const activePrompt = activeTurnPrompts.get(key);
+    const origin = currentTurnOrigin(messages, activePrompt ?? null);
+    const prompt = messageText(origin?.message);
 
-    if (knownModeDoors && modeTurnKeys) {
-      const memo = new Map<string, Array<Record<string, any>>>();
-      for (const [turnId, message] of knownModeDoors) memo.set(turnId, [message]);
+    if (!origin || !prompt.trim()) return undefined;
 
-      const anchored = anchorTurnAdditions(withoutDerived, modeTurnKeys, memo);
+    const turnKeys = turnKeysByMessage(messages);
+    const turnId = turnKeys.get(origin.message);
 
-      if (anchored) return anchored;
-    }
-    if (withoutDerived.length !== messages.length) return { messages: withoutDerived };
+    if (!turnId) return undefined;
+    if (!isWorkerSession(ctx) && isTurnPrepared(key, prompt, turnId)) return undefined;
+
+    await runAutomaticContext({ ctx, messages, origin, turnKeys, turnId, prompt, emitTurnMessage: false });
+
+    return undefined;
   });
 
 
@@ -1115,8 +1232,11 @@ export default function solarisaelHouseProof(pi, release) {
     }
 
     if (!resolved) return;
+
     const { room, spirit, session: hostSession } = resolved.binding;
     const summary = event?.compactionEntry?.summary ?? event?.summary;
+
+    invalidateSessionContext(activeTurnPromptKey(room, hostSession));
     try {
       await new RecallPolicyHostClient({
         room,
@@ -1161,7 +1281,10 @@ export default function solarisaelHouseProof(pi, release) {
     const worker = isWorkerSession(ctx);
     const binding = resolved.binding;
     // The turn is over: its prompt must not be matched by the next one.
-    activeTurnPrompts.delete(activeTurnPromptKey(room, binding.session));
+    const turnKey = activeTurnPromptKey(room, binding.session);
+
+    activeTurnPrompts.delete(turnKey);
+    clearActivePreparedTurn(turnKey);
     try {
       await noteChatTurnEnd(binding, event);
     } catch (error) {

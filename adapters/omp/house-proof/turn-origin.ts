@@ -1,8 +1,7 @@
-// Turn origins for context selection, memo identity, and anchored additions.
+// Turn origins for context selection and memo identity.
 // Native and queued prompts use before_agent_start; idle generated prompts do not.
 // Only the three named House doors carry generated-turn identity.
 
-import { MODE_DOOR_TYPE } from "./mode-door.ts";
 import { messageText } from "./text.ts";
 
 export const GENERATED_TURN_ORIGINS: ReadonlyMap<string, string> = new Map([
@@ -110,40 +109,3 @@ function batchOrigin(messages: any[], prompt: string): TurnOrigin | null {
   return null;
 }
 
-export function modeDoorsByTurn(
-  messages: any[],
-  turnKeys: Map<any, string>,
-): Map<string, Record<string, any>> {
-  const doors = new Map<string, Record<string, any>>();
-  let turnId: string | undefined;
-
-  for (const message of messages) {
-    turnId = turnKeys.get(message) ?? turnId;
-
-    if (turnId && message?.role === "custom" && message.customType === MODE_DOOR_TYPE) {
-      doors.set(turnId, message);
-    }
-  }
-
-  return doors;
-}
-
-export function anchorTurnAdditions(
-  messages: any[],
-  turnKeys: Map<any, string>,
-  memo: Map<string, Array<Record<string, any>>>,
-): { messages: any[] } | undefined {
-  const output: any[] = [];
-  let inserted = false;
-  for (const message of messages) {
-    output.push(message);
-    const key = turnKeys.get(message);
-    if (!key) continue;
-    const additions = memo.get(key);
-    if (additions?.length) {
-      output.push(...additions);
-      inserted = true;
-    }
-  }
-  return inserted ? { messages: output } : undefined;
-}

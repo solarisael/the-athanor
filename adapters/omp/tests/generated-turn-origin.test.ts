@@ -18,16 +18,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { TtsrManager } from "@oh-my-pi/pi-coding-agent/export/ttsr";
 
 import solarisaelHouseProof from "../index.ts";
-import type { NativeLessonPlan } from "../house-proof/context.ts";
+import type { NativeLessonPlan, SystemPromptAppendix, TurnContextMessage } from "../house-proof/context.ts";
 import { blockLessonRefusal, releaseLessonTtsrSession } from "../house-proof/lesson-ttsr.ts";
 import { registerTopLevelSession, retireTopLevelSession } from "../house-proof/top-level-session-fence.ts";
-import { generatedTurnKey, turnKeysByMessage } from "../house-proof/turn-origin.ts";
+import { currentTurnOrigin, generatedTurnKey, turnKeysByMessage } from "../house-proof/turn-origin.ts";
+import { resetSessionContextState } from "../house-proof/session-context.ts";
 import { startChatDoorman, stopChatDoorman } from "../house-proof/chat.ts";
-import { MODE_DOOR_LINES, MODE_DOOR_TYPE, resetModeDoors } from "../house-proof/mode-door.ts";
 import type { ResolvedRecallMode } from "../house-proof/recall-policy.ts";
 import { AUTOMATIC_CONTEXT_IO_TIMEOUT_MS } from "../house-proof/constants.ts";
 
@@ -85,6 +84,12 @@ function fakeHost() {
   let plannedRules: NativeLessonPlan["rules"] = [];
   let lessonRules: NativeLessonPlan["rules"] | undefined;
   let contextFailure: "refuse" | "timeout" | null = null;
+  let systemPromptAppendix: SystemPromptAppendix | null | undefined = {
+    text: "Room: origin-room\nActive spirit: Origin",
+    hash: "appendix-hash-1",
+    mode: "conversation",
+  };
+  let turnMessage: TurnContextMessage | null | undefined = null;
   const chatLines: Array<Record<string, unknown>> = [];
   let nextSay: Record<string, unknown> | null = null;
   const nativeAnswers: Array<{ text: string; thinking: string[]; outcome: string } | null> = [];
@@ -182,7 +187,18 @@ function fakeHost() {
             });
           }
           reply("athanor.context.prepared", {
-            result: { turns: [...preparedTurns.values()].filter((turn) => request.visibleTurnIds.includes(turn.turnId)), replayed: false, nativeOwned: true, adoption: "native", invalidationReason: null, activities: [], warnings: [], lessonRules },
+            result: {
+              turns: [...preparedTurns.values()].filter((turn) => request.visibleTurnIds.includes(turn.turnId)),
+              replayed: false,
+              nativeOwned: true,
+              adoption: "native",
+              invalidationReason: null,
+              activities: [],
+              warnings: [],
+              lessonRules,
+              system_prompt_appendix: systemPromptAppendix,
+              turn_message: turnMessage,
+            },
           });
           return;
         }
@@ -194,6 +210,8 @@ function fakeHost() {
   return {
     server,
     setMode: (mode: ResolvedRecallMode) => { resolvedMode = mode; },
+    setAppendix: (appendix: SystemPromptAppendix | null | undefined) => { systemPromptAppendix = appendix; },
+    setTurnMessage: (message: TurnContextMessage | null | undefined) => { turnMessage = message; },
     setLessonRules: (planned: typeof plannedRules, prepared?: typeof lessonRules) => {
       plannedRules = planned;
       lessonRules = prepared;
@@ -252,7 +270,7 @@ beforeEach(() => {
   rmSync(path.dirname(ROOM), { recursive: true, force: true });
   mkdirSync(ROOM, { recursive: true });
   writeFileSync(path.join(ROOM, "active_spirit.md"), "# Active Spirit: Origin\n", "utf8");
-  resetModeDoors();
+  resetSessionContextState();
   sessionManager = SessionManager.inMemory(ROOM);
   session = sessionManager.getSessionId();
   registerTopLevelSession(ROOM_KEY, session);
@@ -267,7 +285,7 @@ afterEach(async () => {
   retireTopLevelSession(ROOM_KEY, session);
   releaseLessonTtsrSession(session);
   await sessionManager.close();
-  resetModeDoors();
+  resetSessionContextState();
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -303,10 +321,38 @@ function fixtureLesson(id: number, marker: string, block = false): NativeLessonP
 // goes through #promptWithMessage emits before_agent_start with the text it is
 // prompting with; every turn ends with agent_end. The idle agent-initiated
 // door path (#promptAgentInitiatedMessage) emits no before_agent_start.
-async function beforeAgentStart(prompt: string, context = ctx()): Promise<void> {
+async function beforeAgentStart(
+  prompt: string,
+  context = ctx(),
+  initialSystemPrompt: string[] = ["Core OMP instructions.", "<project-context>room</project-context>"],
+): Promise<{ systemPrompt?: string[]; messages: any[] }> {
+  let systemPrompt = initialSystemPrompt;
+  let systemPromptModified = false;
+  const messages: any[] = [];
+
   for (const handler of handlers.get("before_agent_start") ?? []) {
-    await handler({ type: "before_agent_start", prompt, systemPrompt: [] }, context);
+    const result = await handler({ type: "before_agent_start", reason: "prompt", prompt, systemPrompt }, context) as any;
+
+    if (result?.message) messages.push(result.message);
+    if (result?.systemPrompt !== undefined) {
+      systemPrompt = Array.isArray(result.systemPrompt) ? result.systemPrompt : [result.systemPrompt];
+      systemPromptModified = true;
+    }
   }
+
+  return { ...(systemPromptModified ? { systemPrompt } : {}), messages };
+}
+
+async function runBeforeProviderRequest(payload: unknown, context = ctx()): Promise<unknown> {
+  let current = payload;
+
+  for (const handler of handlers.get("before_provider_request") ?? []) {
+    const replacement = await handler({ type: "before_provider_request", payload: current }, context);
+
+    if (replacement !== undefined) current = replacement;
+  }
+
+  return current;
 }
 
 async function agentEnd(messages: unknown[]): Promise<void> {
@@ -380,217 +426,62 @@ function chatSay(sayId: string, text: string) {
   };
 }
 
-function presenceAfter(messages: any[] | undefined, anchor: unknown) {
-  expect(messages).toBeDefined();
-  const index = messages!.indexOf(anchor);
-  expect(index).toBeGreaterThanOrEqual(0);
-  const next = messages![index + 1];
-  expect(next?.customType).toBe(PRESENCE);
-  return next as { details: { turnId: string } };
-}
-
-function presenceBlocks(messages: any[] | undefined) {
-  return (messages ?? []).filter((message) => message?.customType === PRESENCE);
-}
-
-function modeBlocks(messages: any[] | undefined) {
-  return (messages ?? []).filter((message) => message?.customType === MODE_DOOR_TYPE);
-}
-
-function modeAfter(messages: any[] | undefined, anchor: unknown) {
-  presenceAfter(messages, anchor);
-
-  const door = messages![messages!.indexOf(anchor) + 2];
-
-  expect(door?.customType).toBe(MODE_DOOR_TYPE);
-
-  return door;
-}
-
-function providerMessages(messages: any[] | undefined) {
-  expect(messages).toBeDefined();
-
-  return convertToLlm(messages as any).map((message) => ({ role: message.role, content: message.content }));
-}
-
-test("mode history preserves the provider prefix across native and generated turns", async () => {
-  const first = user("mode-native-1", "the same words");
-  host.setMode("work");
-  await beforeAgentStart("the same words");
-  const firstOut = await runContext([first]);
-  const firstProvider = providerMessages(firstOut);
-
-  expect(modeAfter(firstOut, first)).toMatchObject({ content: MODE_DOOR_LINES.work, display: true });
-
-  const firstAnswer = assistant("first answer");
-  await agentEnd([first, firstAnswer]);
-
-  const say = chatSay("mode-generated", "a different register");
-  host.setMode("conversation");
-  const secondRaw = [first, firstAnswer, say];
-  const secondOut = await runContext(secondRaw);
-  const secondProvider = providerMessages(secondOut);
-
-  expect(secondProvider.slice(0, firstProvider.length)).toEqual(firstProvider);
-  expect(modeAfter(secondOut, first)).toEqual(modeAfter(firstOut, first));
-  expect(modeAfter(secondOut, say)).toMatchObject({ content: MODE_DOOR_LINES.conversation, display: true });
-
-  const secondAnswer = assistant("second answer");
-  await agentEnd([...secondRaw, secondAnswer]);
-
-  const third = user("mode-native-2", "the same words");
-  await beforeAgentStart("the same words");
-  const thirdOut = await runContext([...secondRaw, secondAnswer, third]);
-
-  expect(providerMessages(thirdOut).slice(0, secondProvider.length)).toEqual(secondProvider);
-  expect(modeAfter(thirdOut, third)).toMatchObject({ content: MODE_DOOR_LINES.conversation, display: false });
-  expect(modeBlocks(thirdOut).map((message) => message.content))
-    .toEqual([MODE_DOOR_LINES.work, MODE_DOOR_LINES.conversation, MODE_DOOR_LINES.conversation]);
-});
-
-for (const kind of ["native", "generated"] as const) {
-  test(`${kind} same-turn retry keeps the first mode message after a policy change`, async () => {
-    const origin = kind === "native" ? user("mode-retry", "retry this turn") : chatSay("mode-retry", "retry this turn");
-    host.setMode("work");
-
-    if (kind === "native") await beforeAgentStart("retry this turn");
-
-    const firstOut = await runContext([origin]);
-    const firstProvider = providerMessages(firstOut);
-    const originalDoor = modeAfter(firstOut, origin);
-
-    host.setMode("quiet");
-
-    const continuation = [assistantToolCall(), toolResult()];
-    const retryOut = await runContext([origin, ...continuation]);
-    expect(providerMessages(retryOut).slice(0, firstProvider.length)).toEqual(firstProvider);
-    expect(modeBlocks(retryOut)).toEqual([originalDoor]);
-
-    const expandedRetry = await runContext([...firstOut!, ...continuation]);
-    expect(providerMessages(expandedRetry)).toEqual(providerMessages(retryOut));
-    expect(modeBlocks(expandedRetry)).toEqual([originalDoor]);
-
-    const entries = sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === MODE_DOOR_TYPE);
-
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ data: {
-      room: ROOM_KEY, session,
-      turnId: kind === "native" ? "id:mode-retry" : "athanor-chat-say:mode-retry",
-      message: originalDoor,
-    } });
-  });
-}
-
-test("mode history survives native session reopen and adapter reconstruction", async () => {
-  retireTopLevelSession(ROOM_KEY, session);
-  await sessionManager.close();
-  sessionManager = SessionManager.create(ROOM, path.join(ROOM, "sessions"));
-  session = sessionManager.getSessionId();
-  registerTopLevelSession(ROOM_KEY, session);
-  handlers = registerAdapter();
-
-  const first = user("mode-persisted", "keep this register");
-  sessionManager.appendMessage(first as any);
-  host.setMode("work");
-  await beforeAgentStart("keep this register");
-  const firstOut = await runContext([first]);
-  const firstProvider = providerMessages(firstOut);
-  const originalDoor = modeAfter(firstOut, first);
-  await sessionManager.ensureOnDisk();
-  const file = sessionManager.getSessionFile()!;
-
-  await sessionManager.close();
-
-  resetModeDoors();
-  sessionManager = await SessionManager.open(file, undefined, undefined, { suppressBreadcrumb: true, throwIfMissing: true });
-  expect(sessionManager.getSessionId()).toBe(session);
-  handlers = registerAdapter();
-  const restored = sessionManager.buildSessionContext().messages;
-
-  expect(modeBlocks(restored)).toEqual([]);
-  host.setMode("conversation");
-  const retryOut = await runContext(restored);
-  expect(providerMessages(retryOut)).toEqual(firstProvider);
-  expect(modeBlocks(retryOut)).toEqual([originalDoor]);
-
-  const answer = assistant("answered after reopen");
-  await agentEnd([...restored, answer]);
-
-  const generated = restartContinuation("mode-after-reopen");
-  host.setMode("quiet");
-  const nextOut = await runContext([...restored, answer, generated]);
-  expect(providerMessages(nextOut).slice(0, firstProvider.length)).toEqual(firstProvider);
-
-  expect(modeBlocks(nextOut)[0]).toEqual(originalDoor);
-  expect(modeAfter(nextOut, generated)).toMatchObject({ content: MODE_DOOR_LINES.quiet });
-});
-
 for (const failure of ["refuse", "timeout"] as const) {
-  test(`automatic context ${failure} preserves known modes without a new Presence block`, async () => {
-    const first = user("mode-before-failure", "keep the sent mode");
-    host.setMode("work");
-    await beforeAgentStart("keep the sent mode");
-    const firstOut = await runContext([first]);
-    const firstProvider = providerMessages(firstOut);
-    const originalDoor = modeAfter(firstOut, first);
+  test(`automatic context ${failure} fails open without splicing messages and keeps the cached system prompt appendix`, async () => {
+    const first = user("mode-before-failure", "keep the appendix");
+    const started = await beforeAgentStart("keep the appendix");
+
+    expect(started.systemPrompt?.at(-1)).toBe("Room: origin-room\nActive spirit: Origin");
+    expect(await runContext([first])).toBeUndefined();
+
     const answer = assistant("first answer");
     await agentEnd([first, answer]);
 
-    const generated = chatSay("mode-during-failure", "new turn");
-    host.setMode("conversation");
     host.failContextWith(failure);
-    const raw = [first, answer, generated];
-    const failedOut = await runContext(raw);
 
-    expect(providerMessages(failedOut)).toEqual(providerMessages([first, originalDoor, answer, generated]));
-    expect(modeBlocks(failedOut)).toEqual([originalDoor]);
-    expect(presenceBlocks(failedOut)).toEqual([]);
-    expect(sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === MODE_DOOR_TYPE)).toHaveLength(1);
+    const failedStart = await beforeAgentStart("second turn");
+    expect(failedStart.systemPrompt?.at(-1)).toBe("Room: origin-room\nActive spirit: Origin");
+    expect(failedStart.messages).toEqual([]);
+    expect(await runContext([first, answer, user("u2", "second turn")])).toBeUndefined();
 
     host.failContextWith(null);
-    const recoveredOut = await runContext(raw);
-
-    expect(providerMessages(recoveredOut).slice(0, firstProvider.length)).toEqual(firstProvider);
-    expect(modeBlocks(recoveredOut)[0]).toEqual(originalDoor);
-    expect(modeAfter(recoveredOut, generated)).toMatchObject({ content: MODE_DOOR_LINES.conversation });
   }, AUTOMATIC_CONTEXT_IO_TIMEOUT_MS + 5_000);
 }
 
-test("fresh idle restart: no user turn, no before_agent_start, the continuation owns the turn", async () => {
+test("fresh idle restart: no user turn, no before_agent_start, the continuation owns the turn and backs up systemPrompt", async () => {
   const continuation = restartContinuation("7f892471-8bfb-4e98-9646-008470c42ee9");
   const out = await runContext([continuation]);
 
-  const block = presenceAfter(out, continuation);
-  expect(block.details.turnId).toBe("athanor-restart-continuation:7f892471-8bfb-4e98-9646-008470c42ee9");
+  expect(out).toBeUndefined();
   const compiles = host.compiles();
   expect(compiles).toHaveLength(1);
   expect(compiles[0]!.turnId).toBe("athanor-restart-continuation:7f892471-8bfb-4e98-9646-008470c42ee9");
   expect(compiles[0]!.userText).toContain("You restarted yourself");
+
+  const payload = await runBeforeProviderRequest(
+    { system: [{ type: "text", text: "<project-context>room</project-context>" }], messages: [] },
+    { ...ctx(), model: { api: "anthropic-messages" } } as any,
+  ) as any;
+
+  expect(payload.system.at(-1)).toEqual({ type: "text", text: "Room: origin-room\nActive spirit: Origin" });
 });
 
-test("native start with a queued door aside stays the user's turn across tool continuations", async () => {
+test("native start with a queued door aside stays the user's turn across tool continuations without re-splicing", async () => {
   const first = user("u1", "shalom dummy");
   const queued = knock("knock-1");
-  await beforeAgentStart("shalom dummy");
+  const started = await beforeAgentStart("shalom dummy");
 
-  const firstOut = await runContext([first, queued]);
-  presenceAfter(firstOut, first);
-  expect(presenceBlocks(firstOut)).toHaveLength(1);
-
-  // Same turn, later request after a tool call: still the user's turn, same bytes.
-  const laterOut = await runContext([first, queued, assistantToolCall(), toolResult()]);
-  const block = presenceAfter(laterOut, first);
-  expect(block.details.turnId).toBe("id:u1");
-  expect(presenceBlocks(laterOut)).toHaveLength(1);
-  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["id:u1", "id:u1"]);
+  expect(started.systemPrompt?.at(-1)).toBe("Room: origin-room\nActive spirit: Origin");
+  expect(await runContext([first, queued])).toBeUndefined();
+  expect(await runContext([first, queued, assistantToolCall(), toolResult()])).toBeUndefined();
+  expect(host.compiles()).toHaveLength(1);
   expect(host.compiles()[0]!.userText).toBe("shalom dummy");
 });
 
 test("after agent_end, an idle door turn with no before_agent_start owns the turn even behind an unanswered user prompt", async () => {
   const first = user("u1", "shalom dummy");
   await beforeAgentStart("shalom dummy");
-  const firstOut = await runContext([first]);
-  presenceAfter(firstOut, first);
+  expect(await runContext([first])).toBeUndefined();
   // The user's turn is aborted before any assistant text; the turn still ends.
   await agentEnd([first]);
 
@@ -599,58 +490,48 @@ test("after agent_end, an idle door turn with no before_agent_start owns the tur
   const arrived = knock("knock-1");
   const out = await runContext([first, arrived]);
 
-  presenceAfter(out, first);
-  const block = presenceAfter(out, arrived);
-  expect(block.details.turnId).toBe("athanor-hallway-knock:knock-1");
-  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["id:u1", "athanor-hallway-knock:knock-1"]);
+  expect(out).toBeUndefined();
+  expect(host.compiles()).toHaveLength(2);
+  expect(host.compiles()[1]!.turnId).toBe("athanor-hallway-knock:knock-1");
   expect(host.compiles()[1]!.userText).toContain("Hallway Knock");
 });
 
 test("a door message drained while streaming arrives with before_agent_start naming its own text", async () => {
   const first = user("u1", "shalom dummy");
   await beforeAgentStart("shalom dummy");
-  await runContext([first]);
+  expect(await runContext([first])).toBeUndefined();
   await agentEnd([first, assistant("hi")]);
 
   const say = chatSay("say-9", "how is the room?");
   await beforeAgentStart(say.content);
   const out = await runContext([first, assistant("hi"), say]);
 
-  const block = presenceAfter(out, say);
-  expect(block.details.turnId).toBe("athanor-chat-say:say-9");
-  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["id:u1", "athanor-chat-say:say-9"]);
+  expect(out).toBeUndefined();
+  expect(host.compiles()).toHaveLength(2);
+  expect(host.compiles()[1]!.turnId).toBe("athanor-chat-say:say-9");
   expect(host.compiles()[1]!.userText).toContain("how is the room?");
 });
 
-test("a held prompt that matches no recognized message resolves to nothing, never an older user turn", async () => {
+test("a held prompt that matches no recognized message resolves to nothing, never an older user turn", () => {
   const first = user("u1", "shalom dummy");
-  await beforeAgentStart("shalom dummy");
-  await runContext([first]);
-  await agentEnd([first, assistant("hi")]);
+  const synthetic = {
+    role: "developer",
+    content: [{ type: "text", text: "Continue where you left off." }],
+    synthetic: true,
+    timestamp: 3,
+  };
 
-  // Some other prompt path OMP owns (a developer/synthetic message, say) —
-  // the adapter recognizes nothing and injects nothing.
-  await beforeAgentStart("Continue where you left off.");
-  const out = await runContext([
-    first,
-    assistant("hi"),
-    { role: "developer", content: [{ type: "text", text: "Continue where you left off." }], synthetic: true, timestamp: 3 },
-  ]);
-  expect(out).toBeUndefined();
-  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["id:u1"]);
+  expect(currentTurnOrigin([first, assistant("hi"), synthetic], "Continue where you left off.")).toBeNull();
 });
 
-test("a second request sends a new lesson plan and retains the Host's supplied block bytes", async () => {
+test("tool continuations of an idle wake do not re-prepare or splice messages", async () => {
   const arrived = knock("knock-1");
   const messages = [user("u1", "shalom dummy"), assistant("hi"), arrived];
-  const firstOut = await runContext(messages);
-  const firstBlock = presenceAfter(firstOut, arrived);
 
-  const replayOut = await runContext([...messages, assistantToolCall(), toolResult()]);
-  const replayBlock = presenceAfter(replayOut, arrived);
-  expect(replayBlock).toEqual(firstBlock);
-  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["athanor-hallway-knock:knock-1", "athanor-hallway-knock:knock-1"]);
-  expect(host.lessonPlans()).toHaveLength(2);
+  expect(await runContext(messages)).toBeUndefined();
+  expect(await runContext([...messages, assistantToolCall(), toolResult()])).toBeUndefined();
+  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["athanor-hallway-knock:knock-1"]);
+  expect(host.lessonPlans()).toHaveLength(1);
 });
 
 test("settled mode replaces planned reminders and blocks without disarming an OMP rule", async () => {
@@ -695,12 +576,10 @@ test("settled mode replaces planned reminders and blocks without disarming an OM
 test("a distinct Knock id after the first turn ended is a new turn with a new contract", async () => {
   const first = knock("knock-1");
   const second = knock("knock-2");
-  await runContext([first]);
-  await agentEnd([first, assistant("answered the first")]);
-  const out = await runContext([first, assistant("answered the first"), second]);
 
-  expect(presenceAfter(out, first).details.turnId).toBe("athanor-hallway-knock:knock-1");
-  expect(presenceAfter(out, second).details.turnId).toBe("athanor-hallway-knock:knock-2");
+  expect(await runContext([first])).toBeUndefined();
+  await agentEnd([first, assistant("answered the first")]);
+  expect(await runContext([first, assistant("answered the first"), second])).toBeUndefined();
   expect(host.compiles().map((compile) => compile.turnId)).toEqual([
     "athanor-hallway-knock:knock-1",
     "athanor-hallway-knock:knock-2",
@@ -709,7 +588,6 @@ test("a distinct Knock id after the first turn ended is a new turn with a new co
 
 test("passive custom context after the user turn never becomes a trigger", async () => {
   const first = user("u1", "shalom dummy");
-  await beforeAgentStart("shalom dummy");
   const passive = [
     { role: "custom", customType: "athanor-recall-context", content: "recalled", display: false, details: { knockId: "smuggled" } },
     { role: "custom", customType: PRESENCE, content: "PRESENCE", display: false, details: { frameId: "frame-0", turnId: "id:u0" } },
@@ -719,11 +597,11 @@ test("passive custom context after the user turn never becomes a trigger", async
     // A prototype name as customType with a coerced details key must not pass.
     { role: "custom", customType: "constructor", content: "smuggled", display: false, details: { "function Object() { [native code] }": "x" } },
   ];
-  const out = await runContext([first, ...passive]);
 
-  const block = presenceAfter(out, first);
-  expect(block.details.turnId).toBe("id:u1");
-  expect(host.compiles().map((compile) => compile.turnId)).toEqual(["id:u1"]);
+  expect(currentTurnOrigin([first, ...passive], null)?.message).toBe(first);
+  await beforeAgentStart("shalom dummy");
+  expect(await runContext([first, ...passive])).toBeUndefined();
+  expect(host.compiles()).toHaveLength(1);
   expect(host.compiles()[0]!.userText).toBe("shalom dummy");
 });
 
@@ -736,9 +614,8 @@ test("native user turns keep their identity keys, with and without an OMP id", a
   expect(keys.size).toBe(3); // two users and the Knock; the assistant is never keyed
 
   await beforeAgentStart("shalom dummy");
-  const out = await runContext([unnamed]);
-  const block = presenceAfter(out, unnamed);
-  expect(block.details.turnId).toBe(`ord:1:${Bun.hash("shalom dummy").toString(36)}`);
+  expect(await runContext([unnamed])).toBeUndefined();
+  expect(host.compiles()[0]!.turnId).toBe(`ord:1:${Bun.hash("shalom dummy").toString(36)}`);
 });
 
 test("context preparation sends the active model's window and the compaction point OMP reports on it", async () => {

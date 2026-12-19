@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import registerAthanor from "../index.ts";
 import { noteChatMessageStart, noteChatToolEnd, noteChatToolStart, startChatDoorman, stopChatDoorman } from "../house-proof/chat.ts";
+import { failureRetryable, HostRefused, type HostFailure } from "../house-proof/host.ts";
 import { registerTopLevelSession, retireTopLevelSession } from "../house-proof/top-level-session-fence.ts";
 import { registerSolarisaelTools } from "../house-proof/tools.ts";
 import { __sessionTest } from "../house-proof/session.ts";
@@ -278,4 +280,64 @@ test("a refused chat draft warns once, and its say sends no more drafts", async 
 
   expect(sent("athanor.chat.draft")).toHaveLength(1);
   expect(chatWarnings()).toEqual([expect.stringContaining("sends no more drafts for say say-1: the Host refused (invalid_request)")]);
+});
+
+test("a refused compaction step reports its class and code instead of calling the Host degraded", async () => {
+  const handlers = new Map<string, (...args: any[]) => Promise<unknown>>();
+  const pi: any = {
+    setLabel: () => {},
+    on: (name: string, fn: (...args: any[]) => Promise<unknown>) => { handlers.set(name, fn); },
+    registerTool: () => {},
+    registerCommand: () => {},
+    registerMessageRenderer: () => {},
+    sendMessage: () => {},
+    zod: z,
+  };
+  registerAthanor(pi);
+  const compact = handlers.get("session_compact");
+  expect(compact).toBeDefined();
+
+  const notices: string[] = [];
+  const compactCtx = {
+    cwd: directory,
+    sessionManager: { getSessionId: () => "probe-session" },
+    ui: { notify: (message: string) => { notices.push(message); } },
+  };
+
+  hostFailure = HOST_FAILURE;
+  await compact!({ compactionEntry: { id: "cmp-1", summary: "trimmed" } }, compactCtx);
+
+  const compactWarns = warnings.mock.calls.map((call: unknown[]) => String(call[0]));
+  expect(compactWarns).toHaveLength(1);
+  expect(compactWarns[0]).toContain("refused compaction invalidation");
+  expect(compactWarns[0]).toContain("input_refused/invalid_request");
+  expect(compactWarns[0]).not.toContain("degraded");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toContain("input_refused/invalid_request");
+  expect(notices[0]).not.toContain("degraded");
+
+  // An absent Host still reports degraded.
+  server.stop(true);
+  await compact!({ compactionEntry: { id: "cmp-2", summary: "trimmed" } }, compactCtx);
+  const afterStopWarns = warnings.mock.calls.map((call: unknown[]) => String(call[0]));
+  expect(afterStopWarns).toHaveLength(2);
+  expect(afterStopWarns[1]).toContain("degraded during compaction");
+});
+
+test("retryable is true for refusals that clear with the same call and false for permanent ones", () => {
+  expect(failureRetryable(COMMAND_EXPIRED as HostFailure)).toBe(true);
+  expect(new HostRefused(COMMAND_EXPIRED as HostFailure).retryable).toBe(true);
+  expect(failureRetryable(ROOM_STATE_UNREADABLE as HostFailure)).toBe(true);
+  expect(new HostRefused(ROOM_STATE_UNREADABLE as HostFailure).retryable).toBe(true);
+
+  const missingDb: HostFailure = {
+    class: "configuration",
+    code: "database_url_missing",
+    message: "DATABASE_URL is not set",
+    hops: [HOP],
+  };
+  expect(failureRetryable(missingDb)).toBe(false);
+  expect(failureRetryable(HOST_FAILURE as HostFailure)).toBe(false);
+  expect(failureRetryable(FOREIGN_BINDING as HostFailure)).toBe(false);
+  expect(failureRetryable(ORGAN_FAILURE as HostFailure)).toBe(false);
 });

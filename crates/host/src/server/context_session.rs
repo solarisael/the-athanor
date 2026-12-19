@@ -440,10 +440,18 @@ async fn response(
         Err(failure) => {
             return Responses {
                 direct: vec![serialize(
-                    &outcome(state, meta, RECALL_POLICY_COMMAND_FAILED, Some(failure)).await,
+                    &projection_failure(
+                        state,
+                        meta,
+                        CONTEXT_PROJECTION_ID,
+                        CONTEXT_COMMAND_FAILED,
+                        failure,
+                    )
+                    .await,
                 )],
             };
         }
+
     };
     let sequence = state.runtime.lock().await.policy.cursor.sequence;
     let metadata = event_meta_for_projection(

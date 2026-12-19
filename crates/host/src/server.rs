@@ -55,11 +55,12 @@ use protocol::{
     AkashaLessonFamily, AkashaLessonQueryPayload, AkashaLessonResultEvent,
     AkashaRecallQueryPayload, AkashaRecallResultEvent, CHAT_COMMAND_ACCEPTED, CHAT_COMMAND_REFUSED,
     CHAT_DELTA, CHAT_PROJECTION_ID, CHAT_SNAPSHOT, CHAT_SUBSCRIBE, COMMAND_REFUSED,
-    CONTEXT_ANALYZED, CONTEXT_PROJECTION_ID, CONTEXT_VIEWPORTED, ChatDraft, ChatEvent, ChatMessage,
-    ClientCommand, CommandMeta, CommandOutcomeEvent, ContextAnalysisEvent, ContextViewportEvent,
-    ConversationLogRequest, DEFAULT_HOST_WS_PATH, DeltaEvent, EventMeta, Failure, FailureClass,
-    HALLWAY_INBOX_PROJECTED, HALLWAY_KNOCK_CLAIMED, HALLWAY_KNOCK_COMMAND_FAILED,
-    HALLWAY_KNOCK_COMMAND_REFUSED, HALLWAY_KNOCK_SETTLED, HALLWAY_PROJECTION_ID,
+    CONTEXT_ANALYZED, CONTEXT_COMMAND_FAILED, CONTEXT_PROJECTION_ID, CONTEXT_VIEWPORTED, ChatDraft,
+    ChatEvent, ChatMessage, ClientCommand, CommandMeta, CommandOutcomeEvent, ContextAnalysisEvent,
+    ContextViewportEvent, ConversationLogRequest, DEFAULT_HOST_WS_PATH, DeltaEvent, EventMeta,
+    Failure, FailureClass, HALLWAY_COMMAND_FAILED, HALLWAY_INBOX_PROJECTED, HALLWAY_KNOCK_CLAIMED,
+    HALLWAY_KNOCK_COMMAND_FAILED, HALLWAY_KNOCK_COMMAND_REFUSED, HALLWAY_KNOCK_SETTLED,
+    HALLWAY_PROJECTION_ID,
     HOST_SCHEMA_VERSION, HallwayInboxProjectionEvent, HallwayKnockClaimedEvent,
     HallwayKnockSettledEvent, LINEAGE_NORMALIZED, LINEAGE_PROJECTION_ID, LineageResultEvent,
     PAPER_BOAT_RECEIPT_PROJECTION_ID, PAPER_BOAT_RECEIPT_SNAPSHOT, PAPER_BOAT_RECEIPT_SUBSCRIBE,
@@ -665,15 +666,17 @@ async fn execute_service_command(
         }
         ClientCommand::PrepareContext { meta, .. }
         | ClientCommand::ContextLessonPlan { meta, .. } => {
-            let event = outcome(
+            let event = command_refusal(
                 state,
-                &meta,
-                RECALL_POLICY_COMMAND_REFUSED,
-                Some(Failure::new(
+                Some(&meta),
+                &meta.message_id,
+                &meta.idempotency_key,
+                Some(CONTEXT_PROJECTION_ID),
+                Failure::new(
                     FailureClass::InputRefused,
                     "recursive_context_command",
                     "context cannot recursively invoke context orchestration",
-                )),
+                ),
             )
             .await;
             Responses {
@@ -1646,15 +1649,16 @@ async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses
             None,
             None,
         );
-        let failed = outcome(
+        let failed = projection_failure(
             state,
             &meta,
-            RECALL_POLICY_COMMAND_FAILED,
-            Some(Failure::new(
+            HALLWAY_PROJECTION_ID,
+            HALLWAY_COMMAND_FAILED,
+            Failure::new(
                 FailureClass::Configuration,
                 "database_url_missing",
                 "Hallway projection requires DATABASE_URL",
-            )),
+            ),
         )
         .await;
         return Responses {
@@ -1682,15 +1686,16 @@ async fn project_hallway_inbox(state: &AppState, meta: CommandMeta) -> Responses
                 Some("app_error"),
                 None,
             );
-            let failed = outcome(
+            let failed = projection_failure(
                 state,
                 &meta,
-                RECALL_POLICY_COMMAND_FAILED,
-                Some(akasha_failure(
+                HALLWAY_PROJECTION_ID,
+                HALLWAY_COMMAND_FAILED,
+                akasha_failure(
                     &error,
                     "hallway_inbox",
                     format!("Hallway projection failed: {error}"),
-                )),
+                ),
             )
             .await;
             return Responses {
@@ -1794,7 +1799,8 @@ fn akasha_failure(error: &AppError, operation: &str, message: String) -> Failure
 
 /// One honest AKASHA read failure: the failure travels, the ledger does not move.
 async fn akasha_failed(state: &AppState, meta: &CommandMeta, failure: Failure) -> Responses {
-    let failed = outcome(state, meta, AKASHA_COMMAND_FAILED, Some(failure)).await;
+    let failed =
+        projection_failure(state, meta, AKASHA_PROJECTION_ID, AKASHA_COMMAND_FAILED, failure).await;
     Responses {
         direct: vec![serialize(&failed)],
     }
@@ -1969,20 +1975,17 @@ async fn claim_hallway_knock(state: &AppState, meta: CommandMeta) -> Responses {
     };
     let Some(pool) = state.hallway_pool.as_ref() else {
         end_span(span.0.take(), OutcomeClass::Degraded, None);
-        let failed = outcome(
+        return hallway_knock_error(
             state,
             &meta,
             HALLWAY_KNOCK_COMMAND_FAILED,
-            Some(Failure::new(
+            Failure::new(
                 FailureClass::Configuration,
                 "database_url_missing",
                 "Hallway Knock claim requires DATABASE_URL",
-            )),
+            ),
         )
         .await;
-        return Responses {
-            direct: vec![serialize(&failed)],
-        };
     };
     match hallway_knock_claim(
         pool,
@@ -2058,20 +2061,17 @@ async fn settle_hallway_knock(
     };
     let Some(pool) = state.hallway_pool.as_ref() else {
         end_span(span, OutcomeClass::Degraded, None);
-        let failed = outcome(
+        return hallway_knock_error(
             state,
             &meta,
             HALLWAY_KNOCK_COMMAND_FAILED,
-            Some(Failure::new(
+            Failure::new(
                 FailureClass::Configuration,
                 "database_url_missing",
                 "Hallway Knock settlement requires DATABASE_URL",
-            )),
+            ),
         )
         .await;
-        return Responses {
-            direct: vec![serialize(&failed)],
-        };
     };
     match hallway_knock_settle(
         pool,
@@ -2161,7 +2161,7 @@ async fn hallway_knock_error(
     kind: &str,
     failure: Failure,
 ) -> Responses {
-    let event = outcome(state, meta, kind, Some(failure)).await;
+    let event = projection_failure(state, meta, HALLWAY_PROJECTION_ID, kind, failure).await;
     Responses {
         direct: vec![serialize(&event)],
     }
@@ -2713,6 +2713,51 @@ async fn command_refusal(
         Some(projection) => format!("athanor.{projection}.command_refused"),
         None => COMMAND_REFUSED.to_owned(),
     };
+    projection_failure_at(
+        state,
+        command,
+        message_id,
+        idempotency_key,
+        projection.unwrap_or_default(),
+        &kind,
+        runtime.policy.cursor.sequence,
+        failure,
+    )
+}
+
+/// A refusal or failure that belongs to a specific non-recall_policy projection.
+/// Carries the failure alone, with no recall_policy state or version.
+async fn projection_failure(
+    state: &AppState,
+    meta: &CommandMeta,
+    projection: &str,
+    kind: &str,
+    failure: Failure,
+) -> CommandOutcomeEvent {
+    let sequence = state.runtime.lock().await.policy.cursor.sequence;
+    projection_failure_at(
+        state,
+        Some(meta),
+        &meta.message_id,
+        &meta.idempotency_key,
+        projection,
+        kind,
+        sequence,
+        failure,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn projection_failure_at(
+    state: &AppState,
+    command: Option<&CommandMeta>,
+    message_id: &str,
+    idempotency_key: &str,
+    projection: &str,
+    kind: &str,
+    sequence: u64,
+    failure: Failure,
+) -> CommandOutcomeEvent {
     let failure_hash = body_hash(&json!({ "failure": &failure })).expect("a refusal hashes");
     CommandOutcomeEvent {
         meta: event_meta_for_projection(
@@ -2720,9 +2765,9 @@ async fn command_refusal(
             command,
             message_id,
             idempotency_key,
-            &kind,
-            projection.unwrap_or_default(),
-            runtime.policy.cursor.sequence,
+            kind,
+            projection,
+            sequence,
             failure_hash,
             new_id(),
         ),
@@ -2732,6 +2777,7 @@ async fn command_refusal(
         decision: None,
     }
 }
+
 
 fn policy_outcome(
     state: &AppState,

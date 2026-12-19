@@ -3,6 +3,7 @@
 // decision all happen in Rust; this module only carries the command and returns
 // the receipt. The Host knows its own room; no caller names it.
 
+import { checkAgentAccountPool, type AccountPoolPreflightOptions } from "./account-pool-preflight.ts";
 import { hostCommand, sendHostCommand, type HostBinding } from "./host.ts";
 
 const ROUTING_STATUS = "athanor.routing.status";
@@ -33,10 +34,34 @@ export async function familiarStatus(binding: HostBinding) {
   return await request(binding, FAMILIAR_STATUS);
 }
 
-export async function dispatchHouse(binding: HostBinding, params: unknown) {
-  return await request(binding, ROUTING_DISPATCH, {
+export async function dispatchHouse(
+  binding: HostBinding,
+  params: unknown,
+  preflightOptions?: AccountPoolPreflightOptions,
+) {
+  const result = await request(binding, ROUTING_DISPATCH, {
     routing_request: params && typeof params === "object" ? params : {},
   });
+
+  if (result.ok !== true || typeof result.ompAgent !== "string" || !result.ompAgent.trim()) {
+    return result;
+  }
+
+  const preflight = checkAgentAccountPool(result.ompAgent.trim(), preflightOptions);
+  if (preflight.ok) return result;
+
+  return {
+    ...result,
+    ok: false,
+    status: "rejected",
+    errors: [preflight.reason],
+    dispatcher: {
+      executed: false,
+      reason: preflight.reason,
+    },
+    spawnPacket: null,
+    accountPoolPreflight: preflight,
+  };
 }
 
 export async function writeSpellbook(binding: HostBinding, scope: string, page: unknown) {

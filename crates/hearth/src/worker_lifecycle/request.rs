@@ -115,6 +115,8 @@ pub struct Settle {
     pub report: Option<Value>,
     #[serde(default)]
     pub transcript_path: Option<String>,
+    #[serde(default)]
+    pub before_first_request: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

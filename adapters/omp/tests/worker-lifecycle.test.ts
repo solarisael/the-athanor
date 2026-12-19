@@ -163,9 +163,15 @@ function lifecycleHost() {
         if (instance.owner !== session && instance.bound !== session) throw new Refusal("not_authorized");
         if (instance.state !== "retired") {
           if (params.outcome === "failed" || params.outcome === "aborted") {
+            const book = books.get(instance.bookId);
+            const hasEntries = Boolean(book?.entries.length);
+            const completeBeforeRequest = params.beforeFirstRequest === true && !hasEntries;
+
             instance.state = "retired";
-            instance.handoff = "incomplete";
-            instance.report = params.report ?? null;
+            instance.handoff = completeBeforeRequest ? "complete" : "incomplete";
+            instance.report = completeBeforeRequest
+              ? { summary: "no request sent, no tool call" }
+              : (params.report ?? null);
           } else {
             instance.settled = "completed";
           }
@@ -1037,7 +1043,8 @@ describe("parent settlement and successors", () => {
   test("an incomplete retirement names inspect and repair; a successor is refused until the parent repairs it", async () => {
     const parent = ompSession("parent-repair", parentAgent);
     const enrolled = await spawn(parent, "call-repair", { agent: "task", task: "fragile", solutionSpace: "s" });
-    await openChild("child-repair", enrolled.input.task);
+    const { child } = await openChild("child-repair", enrolled.input.task);
+    await request(child, 100);
     const instance = [...host.instances.values()][0];
 
     events.emit("task:subagent:lifecycle", { id: "agent-child-repair", parentToolCallId: "call-repair", index: 0, status: "aborted", sessionFile: "child-repair.jsonl" });
@@ -1061,12 +1068,39 @@ describe("parent settlement and successors", () => {
   test("a retirement settled after the task result returned is delivered to the parent as its own message", async () => {
     const parent = ompSession("parent-late", parentAgent);
     const enrolled = await spawn(parent, "call-late", { agent: "task", task: "background", solutionSpace: "s" });
-    await openChild("child-late", enrolled.input.task);
+    const { child } = await openChild("child-late", enrolled.input.task);
+    await request(child, 100);
     await parent.emit("tool_result", { toolName: "task", toolCallId: "call-late", content: [{ type: "text", text: "started" }] });
     events.emit("task:subagent:lifecycle", { id: "agent-child-late", parentToolCallId: "call-late", index: 0, status: "failed" });
     for (let attempt = 0; attempt < 50 && parent.sent.length === 0; attempt++) await Bun.sleep(10);
     expect(parent.sent).toHaveLength(1);
     expect(parent.sent[0].message.content).toContain("INCOMPLETE");
+  });
+
+  test("a worker that fails before its first request retires with a complete handoff and allows a successor without repair", async () => {
+    const parent = ompSession("parent-early-fail", parentAgent);
+    const enrolled = await spawn(parent, "call-early-fail", { agent: "task", task: "dead account", solutionSpace: "s" });
+    await openChild("child-early-fail", enrolled.input.task);
+    const instance = [...host.instances.values()][0];
+
+    events.emit("task:subagent:lifecycle", {
+      id: "agent-child-early-fail",
+      parentToolCallId: "call-early-fail",
+      index: 0,
+      status: "failed",
+      sessionFile: "child-early-fail.jsonl",
+    });
+    const result = await parent.emit("tool_result", { toolName: "task", toolCallId: "call-early-fail", content: [], isError: true });
+    const notice = result.content.at(-1).text;
+
+    expect(host.actions("settle")[0].params.beforeFirstRequest).toBe(true);
+    expect(notice).toContain("complete handoff");
+    expect(notice).toContain("no request sent, no tool call");
+    expect(notice).not.toContain("INCOMPLETE");
+
+    const packet = await parent.notebook("nb-early-succ", { action: "successor", bookId: instance.bookId, instanceId: instance.instanceId });
+
+    expect(packet.isError).toBeFalsy();
   });
 });
 

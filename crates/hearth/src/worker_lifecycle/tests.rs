@@ -973,3 +973,103 @@ fn role_lessons_arrive_whole_up_to_the_byte_cap_and_are_refused_beyond_it() {
         "familiar_lessons_too_large"
     );
 }
+
+#[test]
+fn failed_before_first_request_gets_complete_handoff_and_allows_successor_without_repair() {
+    let mut fixture = Fixture::new();
+    let parent = actor("kodo", "parent");
+    let prepared = fixture.prepare(&parent, "0", 'a');
+    let worker = actor("kodo", "child");
+    fixture.open(&worker, 'a', "open").unwrap();
+    let book = id(&prepared, "bookId");
+    let first = id(&prepared, "instanceId");
+
+    let settled = fixture
+        .call(
+            &parent,
+            "s-early",
+            json!({
+                "action": "settle",
+                "bookId": book,
+                "instanceId": first,
+                "outcome": "failed",
+                "beforeFirstRequest": true,
+                "transcriptPath": "C:/t/child-early.jsonl",
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            settled["state"].as_str(),
+            settled["handoffComplete"].as_bool()
+        ),
+        (Some("retired"), Some(true))
+    );
+
+    let next = fixture
+        .call(
+            &parent,
+            "succ-1",
+            json!({
+                "action": "prepare",
+                "swarmKey": "call-2",
+                "slotKey": "0",
+                "agentName": "lavra",
+                "task": "continue",
+                "token": token('b'),
+                "predecessor": {"bookId": book, "instanceId": first},
+            }),
+        )
+        .unwrap();
+    let heir = actor("kodo", "child-2");
+    let opened = fixture.open(&heir, 'b', "open-heir").unwrap();
+    assert_eq!(opened["wake"]["kind"], "successor");
+    assert_eq!(opened["instanceId"], next["instanceId"]);
+    assert!(
+        opened["wake"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no request sent, no tool call")
+    );
+
+    // Adversarial: if the worker already recorded an entry/tool call, the Host
+    // refuses to auto-complete even when beforeFirstRequest is claimed.
+    let second = fixture.prepare(&parent, "1", 'c');
+    let worker2 = actor("kodo", "child-3");
+    fixture.open(&worker2, 'c', "open-2").unwrap();
+    let book2 = id(&second, "bookId");
+    let inst2 = id(&second, "instanceId");
+    fixture
+        .call(
+            &worker2,
+            "ts-2",
+            json!({
+                "action": "append",
+                "bookId": book2,
+                "kind": "tool-start",
+                "operationId": "call-9",
+                "body": {"tool": "bash"},
+            }),
+        )
+        .unwrap();
+    let settled2 = fixture
+        .call(
+            &parent,
+            "s-worked",
+            json!({
+                "action": "settle",
+                "bookId": book2,
+                "instanceId": inst2,
+                "outcome": "failed",
+                "beforeFirstRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            settled2["state"].as_str(),
+            settled2["handoffComplete"].as_bool()
+        ),
+        (Some("retired"), Some(false))
+    );
+}

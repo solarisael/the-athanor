@@ -1,0 +1,11 @@
+{
+  "name": "@solarisael/athanor-adapter-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The House runtime that every harness adapter except OMP shares: Host access, room and session, Level 2 context and capture, and atomic state files.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "bun test"
+  }
+}

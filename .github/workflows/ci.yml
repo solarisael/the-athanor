@@ -72,6 +72,21 @@ jobs:
           ATHANOR_CLIENT_ROOM_DIR: ""
         run: bun run test
 
+  adapter-core:
+    name: Adapter core and Antigravity adapter
+    runs-on: ubuntu-latest
+    env:
+      ATHANOR_CLIENT_ROOM_DIR: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Run adapter core unit tests
+        working-directory: adapters/core
+        run: bun run test
+      - name: Run Antigravity adapter unit tests
+        working-directory: adapters/antigravity
+        run: bun run test
+
   pages:
     name: Public Pages artifact
     runs-on: ubuntu-latest

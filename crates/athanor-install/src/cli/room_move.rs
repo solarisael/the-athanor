@@ -39,6 +39,8 @@ pub(crate) struct Places {
     pub(crate) vault: PathBuf,
     /// `InstallLayout::host_state()`: the Host state of each vault room.
     pub(crate) host_state: PathBuf,
+    /// OMP's sessions folder (`~/.omp/agent/sessions`), when resolvable.
+    pub(crate) omp_sessions: Option<PathBuf>,
     pub(crate) host_port: u16,
     pub(crate) host_token: String,
 }
@@ -57,6 +59,7 @@ pub fn run(arguments: &[String]) -> Result<ExitCode> {
         rooms: layout.rooms(),
         vault: config.rooms_root.clone(),
         host_state: layout.host_state(),
+        omp_sessions: omp_sessions_dir(),
         host_port: config.host_port,
         host_token: secrets.host_token.clone(),
     };
@@ -117,11 +120,29 @@ pub(crate) async fn move_room(pool: &PgPool, places: &Places, request: &Request)
         );
     }
     let agents = instructions(&library, &names)?;
+    let session_move = match places.omp_sessions.as_deref() {
+        Some(sessions) => plan_session_move(
+            sessions,
+            &library,
+            &target,
+            user_home_dir().as_deref(),
+            Some(&std::env::temp_dir()),
+        )?,
+        None => None,
+    };
+
     no_live_session(places, room, request.offline)?;
 
     let pending = spirits::begin_move(pool, room).await?;
     let mut journal = Journal::default();
-    let moved = match place(&mut journal, places, room, &names, agents.as_ref()) {
+    let moved = match place(
+        &mut journal,
+        places,
+        room,
+        &names,
+        agents.as_ref(),
+        session_move.as_ref(),
+    ) {
         Ok(moved) => moved,
         Err(error) => return Err(undone(error, journal)),
     };
@@ -295,47 +316,215 @@ fn lexical(path: &Path) -> PathBuf {
     resolved
 }
 
-/// Moves each name and the Host state into the staging folder, writes the
-/// library into the marker and the new `AGENTS.md`, and puts the staging
-/// folder in place with one rename.
+/// Moves each name, the Host state, and the room's OMP session folder (when
+/// present), writes the library into the marker and the new `AGENTS.md`, and
+/// puts the staging folder in place with one rename.
 fn place(
     journal: &mut Journal,
     places: &Places,
     room: &str,
     names: &[PathBuf],
     agents: Option<&Instructions>,
+    session_move: Option<&(PathBuf, PathBuf)>,
 ) -> Result<Vec<Value>> {
     let (library, target) = (places.vault.join(room), places.rooms.join(room));
     let staging = places.rooms.join(format!(".{room}.moving"));
     let mut moved = Vec::new();
+
     journal.create_dirs(&staging)?;
     for name in names {
         let from = library.join(name);
+
         // Only `.omp/runtime` can be absent here; each other name was found.
         if fs::symlink_metadata(&from).is_err() {
             continue;
         }
+
         let to = staging.join(name);
         journal.create_dirs(to.parent().context("a carried name has no folder")?)?;
         journal.move_path(&from, &to)?;
         moved.push(json!({"from": from, "to": target.join(name)}));
     }
+
     let state = places.host_state.join(room);
+
     if fs::symlink_metadata(&state).is_ok() {
         journal.move_path(&state, &staging.join(HOST_STATE))?;
         moved.push(json!({"from": state, "to": target.join(HOST_STATE)}));
     } else {
         journal.create_dirs(&staging.join(HOST_STATE))?;
     }
+
     journal.rewrite_json(&staging.join(MARKER), |marker| {
         marker.insert(LIBRARY.into(), json!(library));
     })?;
     if let Some(agents) = agents {
         journal.rewrite(&staging.join(INSTRUCTIONS), agents.text.as_bytes())?;
     }
+    if let Some((from, to)) = session_move {
+        journal.move_path(from, to)?;
+        moved.push(json!({"from": from, "to": to}));
+    }
     journal.move_path(&staging, &target)?;
 
     Ok(moved)
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// OMP's sessions directory, matching OMP's own `getSessionsDir()` resolution.
+fn omp_sessions_dir() -> Option<PathBuf> {
+    if let Some(agent_dir) = std::env::var_os("PI_CODING_AGENT_DIR")
+        && !agent_dir.is_empty()
+    {
+        return Some(PathBuf::from(agent_dir).join("sessions"));
+    }
+
+    if let Some(xdg_data) = std::env::var_os("XDG_DATA_HOME") {
+        let candidate = PathBuf::from(xdg_data).join("omp");
+
+        if candidate.is_absolute() && candidate.is_dir() {
+            return Some(candidate.join("sessions"));
+        }
+    }
+
+    let home = user_home_dir()?;
+    let config_dir = std::env::var_os("PI_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from(".omp"), PathBuf::from);
+
+    Some(home.join(config_dir).join("agent/sessions"))
+}
+
+/// Plans the OMP session folder rename from `library` to `target`.
+/// Returns `Ok(None)` when the room has no existing session folder, or refuses
+/// when both current and legacy folders exist or when the target folder clashes.
+fn plan_session_move(
+    sessions_dir: &Path,
+    library: &Path,
+    target: &Path,
+    home: Option<&Path>,
+    tmp: Option<&Path>,
+) -> Result<Option<(PathBuf, PathBuf)>> {
+    let old_primary = sessions_dir.join(encode_session_dir(library, home, tmp));
+    let old_legacy = sessions_dir.join(legacy_session_dir(&canonical_or_lexical(library)));
+    let new_dir = sessions_dir.join(encode_session_dir(target, home, tmp));
+
+    let primary_exists = fs::symlink_metadata(&old_primary).is_ok();
+    let legacy_exists = old_legacy != old_primary && fs::symlink_metadata(&old_legacy).is_ok();
+
+    if primary_exists && legacy_exists {
+        bail!(
+            "both {} and {} exist for this room's OMP sessions; merge them by hand before moving",
+            old_primary.display(),
+            old_legacy.display()
+        );
+    }
+
+    let source = if primary_exists {
+        old_primary
+    } else if legacy_exists {
+        old_legacy
+    } else {
+        return Ok(None);
+    };
+
+    if source == new_dir {
+        return Ok(None);
+    }
+    if fs::symlink_metadata(&new_dir).is_ok() {
+        bail!(
+            "OMP session folder {} already exists; move refuses to overwrite or merge it with {}",
+            new_dir.display(),
+            source.display()
+        );
+    }
+
+    Ok(Some((source, new_dir)))
+}
+
+/// Encodes a working directory into OMP's session folder name:
+/// `-tmp-<rel>` under `tmp`, `-<rel>` under `home`, else `--<abs>--`.
+fn encode_session_dir(cwd: &Path, home: Option<&Path>, tmp: Option<&Path>) -> String {
+    let resolved = canonical_or_lexical(cwd);
+    let tmp = tmp.map(canonical_or_lexical);
+    let home = home.map(canonical_or_lexical);
+
+    if let Some(tmp) = tmp.as_deref()
+        && let Ok(relative) = resolved.strip_prefix(tmp)
+    {
+        return join_encoded("-tmp", relative);
+    }
+
+    if let Some(home) = home.as_deref()
+        && let Ok(relative) = resolved.strip_prefix(home)
+    {
+        return join_encoded("-", relative);
+    }
+
+    legacy_session_dir(&resolved)
+}
+
+fn join_encoded(prefix: &str, relative: &Path) -> String {
+    let encoded = replace_path_separators(&relative.to_string_lossy());
+
+    if encoded.is_empty() {
+        prefix.to_owned()
+    } else if prefix.ends_with('-') {
+        format!("{prefix}{encoded}")
+    } else {
+        format!("{prefix}-{encoded}")
+    }
+}
+
+fn legacy_session_dir(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.strip_prefix('/').or_else(|| raw.strip_prefix('\\')).unwrap_or(&raw);
+
+    format!("--{}--", replace_path_separators(trimmed))
+}
+
+fn replace_path_separators(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
+        .collect()
+}
+
+/// Resolves symlinks on the deepest existing ancestor, then joins the lexical
+/// remainder so an uncreated target path matches OMP's `realpath` behavior.
+fn canonical_or_lexical(path: &Path) -> PathBuf {
+    let normalized = lexical(path);
+
+    if let Ok(real) = fs::canonicalize(&normalized) {
+        return real;
+    }
+
+    let mut existing = normalized.as_path();
+    let mut tail = Vec::new();
+
+    while let Some(parent) = existing.parent() {
+        if let Some(name) = existing.file_name() {
+            tail.push(name.to_os_string());
+        }
+
+        if let Ok(mut real) = fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                real.push(part);
+            }
+            return real;
+        }
+
+        existing = parent;
+    }
+
+    normalized
 }
 
 /// Refuses while the Host registers a live session for the room. A Host that

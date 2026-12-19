@@ -63,6 +63,7 @@ function wireTools(payload: any, api: string): ToolObservation | null {
     case "anthropic-messages":
       tools = payload.tools.map((tool: any) => ({ name: tool?.name, description: tool?.description ?? "", inputSchema: tool?.input_schema }));
       break;
+    case "google-interactions":
     case "openai-responses":
       tools = payload.tools.filter((tool: any) => tool?.type === "function")
         .map((tool: any) => ({ name: tool.name, description: tool.description ?? "", inputSchema: tool.parameters }));

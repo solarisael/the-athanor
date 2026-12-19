@@ -2651,7 +2651,7 @@ fn snapshot(state: &AppState, meta: &CommandMeta, policy: &PolicyCheckpoint) -> 
         ),
         snapshot_id,
         version: policy.cursor.version,
-        state: policy.projection.clone(),
+        state: policy.state_for_session(&meta.sender_session),
     }
 }
 
@@ -2704,7 +2704,11 @@ async fn command_refusal(
             ),
             failure: Some(failure),
             version: runtime.policy.cursor.version,
-            state: Some(runtime.policy.projection.clone()),
+            state: Some(
+                command
+                    .map(|meta| runtime.policy.state_for_session(&meta.sender_session))
+                    .unwrap_or_else(|| runtime.policy.projection.clone()),
+            ),
             decision: None,
         };
     }
@@ -2753,7 +2757,7 @@ fn policy_outcome(
         ),
         failure,
         version: policy.cursor.version,
-        state: Some(policy.projection.clone()),
+        state: Some(policy.state_for_session(&meta.sender_session)),
         decision: None,
     }
 }

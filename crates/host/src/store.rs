@@ -442,6 +442,19 @@ pub struct PolicyCheckpoint {
     pub sessions: HashMap<String, RecallPolicySession>,
 }
 
+impl PolicyCheckpoint {
+    pub fn state_for_session(&self, session: &str) -> RecallPolicyState {
+        let key = session.trim();
+        if key.is_empty() {
+            return self.projection.clone();
+        }
+        self.sessions
+            .get(key)
+            .map(RecallPolicySession::state)
+            .unwrap_or_else(|| self.projection.clone())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyCommit {

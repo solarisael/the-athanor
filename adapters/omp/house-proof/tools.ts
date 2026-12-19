@@ -408,6 +408,30 @@ export function registerHouseTool(pi, definition) {
 }
 
 
+// OMP refuses a mounted tool command from a foreign shell cwd when a parameter
+// name looks like a path unless its JSON schema sets `"x-omp-path": false`.
+// `pi.zod` in OMP has no schema-metadata method, so wrap via `pi.arktype.withJsonSchema`
+// while preserving `isOptional` for `z.object`. Real Zod in tests has no `pi.arktype`.
+function nonLocalPath(pi, schema) {
+  const withJsonSchema = pi?.arktype?.withJsonSchema;
+
+  if (typeof withJsonSchema !== "function" || typeof schema?.toJsonSchema !== "function") {
+    return schema;
+  }
+
+  const wrapped = withJsonSchema(schema, {
+    ...schema.toJsonSchema(),
+    "x-omp-path": false,
+  });
+
+  if (schema.isOptional) {
+    Object.defineProperty(wrapped, "isOptional", { value: true, enumerable: false });
+  }
+
+  return wrapped;
+}
+
+
 export function registerSolarisaelTools(pi, release) {
   const z = pi.zod;
   const dispatchScope = z.object({
@@ -692,10 +716,10 @@ export function registerSolarisaelTools(pi, release) {
       aliases: z.array(z.string()).optional().describe("Exact alternate names."),
       searchBoost: z.string().optional().describe("Additional deterministic lexical retrieval terms."),
       weighty: z.boolean().optional().describe("Whether active recall should prioritize this entity."),
-      pointerFiles: z.array(z.object({
+      pointerFiles: nonLocalPath(pi, z.array(z.object({
         file: z.string(),
         lines: z.array(z.number()).optional(),
-      })).optional().describe("Attributed source pointers; each optional line pair is [start,end]."),
+      }).strict()).optional().describe("Attributed source pointers; each optional line pair is [start,end].")),
       summaryAsOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
         .describe("Date through which the assertion is current, YYYY-MM-DD."),
       supersedes: z.array(z.string().regex(/^[1-9]\d*$/)).optional()
@@ -774,7 +798,7 @@ export function registerSolarisaelTools(pi, release) {
       languageKeys: z.array(z.string()).optional().describe("coding/project lessons: language slugs used for retrieval eligibility."),
       technologyKeys: z.array(z.string()).optional().describe("coding/project lessons: technology slugs used for retrieval eligibility."),
       tags: z.array(z.string()).optional().describe("lesson kinds: tags."),
-      sourceMemoryPath: z.string().optional().describe("Lesson kinds: provenance path of the source memory; the PostgreSQL lesson body remains authoritative."),
+      sourceMemoryPath: nonLocalPath(pi, z.string().optional().describe("Lesson kinds: provenance path of the source memory; the PostgreSQL lesson body remains authoritative.")),
       condition: z.array(z.string()).optional().describe("lesson kinds: native OMP TTSR regex patterns."),
       astCondition: z.array(z.string()).optional().describe("lesson kinds: native OMP TTSR ast-grep patterns."),
       triggerScope: z.array(z.string()).optional().describe("lesson kinds: native OMP scopes (text | tool | tool:<name>)."),
@@ -1561,7 +1585,7 @@ export function registerSolarisaelTools(pi, release) {
       beginning: z.string().optional(),
       verifyNote: z.string().optional(),
       canon: z.array(z.string()).optional(),
-      sourcePaths: z.array(z.string()).optional(),
+      sourcePaths: nonLocalPath(pi, z.array(z.string()).optional()),
       tags: z.array(z.string()).optional(),
       allowEmptyCycle: z.boolean().optional(),
       seedRep: z.object({
@@ -2263,7 +2287,7 @@ export function registerSolarisaelTools(pi, release) {
     ].join("\n"),
     parameters: z.object({
       action: z.enum(["list", "read"]).describe("list documents under prefix, or read one path"),
-      path: z.string().optional().describe("read: the document path relative to the home"),
+      path: nonLocalPath(pi, z.string().optional().describe("read: the document path relative to the home")),
       prefix: z.string().optional().describe("list: a directory relative to the home"),
     }),
     approval: "read",
@@ -2282,7 +2306,7 @@ export function registerSolarisaelTools(pi, release) {
       "A stale revision refuses with revision_conflict and the current revision; read again before retrying.",
     ].join("\n"),
     parameters: z.object({
-      path: z.string().describe("document path relative to the home"),
+      path: nonLocalPath(pi, z.string().describe("document path relative to the home")),
       text: z.string().describe("the complete new document text"),
       expectedRevision: z.string().nullable().describe("current revision, or null to create"),
     }),

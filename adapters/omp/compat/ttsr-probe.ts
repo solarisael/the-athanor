@@ -143,14 +143,18 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
   });
 
   const AgentSession = pi?.pi?.AgentSession;
+  let refreshPromptMethod: "proposeHeadRefresh" | "refreshBaseSystemPrompt" | null = null;
   if (!await run("api_surface", () => {
     if (!version) throw new Error("pi.pi.VERSION is unavailable");
     if (typeof AgentSession !== "function") throw new Error("pi.pi.AgentSession is unavailable");
-    for (const method of ["getContextUsage", "refreshBaseSystemPrompt", "newSession"]) {
+    for (const method of ["getContextUsage", "newSession"]) {
       if (typeof AgentSession.prototype[method] !== "function") throw new Error(`AgentSession.${method} is unavailable`);
     }
+    if (typeof AgentSession.prototype.proposeHeadRefresh === "function") refreshPromptMethod = "proposeHeadRefresh";
+    else if (typeof AgentSession.prototype.refreshBaseSystemPrompt === "function") refreshPromptMethod = "refreshBaseSystemPrompt";
+    else throw new Error("AgentSession.proposeHeadRefresh / refreshBaseSystemPrompt is unavailable");
     if (typeof ctx?.sessionManager?.getSessionId !== "function") throw new Error("ctx.sessionManager.getSessionId is unavailable");
-    return `OMP ${version}`;
+    return `OMP ${version} (${refreshPromptMethod})`;
   })) return finish();
 
   if (!await run("bridge_install", () => {
@@ -242,10 +246,10 @@ async function probe(pi: any, ctx: any, installWarning: string | null): Promise<
   // OMP rebuilds its rule set here; the next sync must put the active lesson back.
   let resync = "";
   if (!await run("refresh_rebuild", async () => {
-    await session.refreshBaseSystemPrompt();
+    await session[refreshPromptMethod!]();
     const synced = syncLessonTtsr({ ctx, plan: plan([ACTIVE]) });
     resync = JSON.stringify(synced);
-    if (synced.warnings.length || synced.active !== 1) throw new Error(`refresh sync returned ${resync}`);
+    if (synced.warnings.length || synced.active !== 1 || synced.added !== 1) throw new Error(`refresh sync returned ${resync}`);
     return resync;
   })) return finish();
   const afterRefresh = (surface: Surface) => async () => `${expectNames(await fired(manager, surface), [ACTIVE], [INACTIVE])}; sync ${resync}`;

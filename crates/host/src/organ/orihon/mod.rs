@@ -137,13 +137,23 @@ async fn execute(
             return tree::unfold(host, pool, unfold).await;
         }
         OrganOperation::OrihonZoom => {
-            let zoom = serde_json::from_value(Value::Object(request.params))
+            let zoom: zoom::Request = serde_json::from_value(Value::Object(request.params))
                 .map_err(|_| invalid("invalid Orihon zoom request"))?;
+            if zoom.requires_live_view() && !session_is_live(host, pool, meta).await? {
+                return Err(live::not_live(
+                    "zoom(id, n) requires Orihon live fold mode (<chat> view); this session is not in fold mode. Use `orihon` (query, day, turnNo, or afterSeq) to read recorded turns in log mode, `zoom(name)` for a task child's log, or enable `/orihon fold`.",
+                ));
+            }
             return zoom::zoom(host, pool, zoom).await;
         }
         OrganOperation::OrihonDate => {
-            let date = serde_json::from_value(Value::Object(request.params))
+            let date: zoom::DateRequest = serde_json::from_value(Value::Object(request.params))
                 .map_err(|_| invalid("invalid Orihon date request"))?;
+            if !session_is_live(host, pool, meta).await? {
+                return Err(live::not_live(
+                    "date(id) requires Orihon live fold mode (<chat> view); this session is not in fold mode. Use `orihon` (query, day, turnNo, or afterSeq) to read recorded timestamps in log mode, or enable `/orihon fold`.",
+                ));
+            }
             return zoom::date(host, pool, date).await;
         }
         OrganOperation::OrihonTurn => {
@@ -432,6 +442,34 @@ impl Write for ByteCount {
     }
 }
 
+/// True when this session — or the swarm owner a task child works for — is in Orihon `fold` mode.
+async fn session_is_live(
+    host: &HostConfig,
+    pool: Option<&PgPool>,
+    meta: &CommandMeta,
+) -> Result<bool, ProtocolErrorBody> {
+    if let Some(state) =
+        mode::session_state(host, pool, &meta.sender_spirit, &meta.sender_session).await?
+    {
+        return Ok(state.mode == Mode::Fold);
+    }
+    match lineage_root(host, pool, &meta.sender_session).await {
+        Ok((spirit, session)) => {
+            let root = mode::session_state(host, pool, &spirit, &session).await?;
+            Ok(matches!(root, Some(state) if state.mode == Mode::Fold))
+        }
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "orihon_lineage_pending" | "orihon_not_live"
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The session a task child works for: from each bound session to its swarm's owner, until a
 /// session no lifecycle instance is bound to. Every link must still be live work.
 async fn lineage_root(
@@ -600,6 +638,8 @@ fn database_error(_error: sqlx::Error) -> ProtocolErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::KnockAutonomy;
+    use tokio_util::sync::CancellationToken;
 
     #[test]
     fn hosted_mode_without_a_model_does_not_set_a_default() {
@@ -618,5 +658,364 @@ mod tests {
         assert!(change_mode(&mut state, request).is_err());
         assert_eq!(state.mode, Mode::Log);
         assert_eq!(state.folder, None);
+    }
+
+    struct OrihonTestRoom {
+        root: std::path::PathBuf,
+        host: HostConfig,
+    }
+
+    impl OrihonTestRoom {
+        fn new() -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("athanor-orihon-zoom-gate-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("room")).expect("create room dir");
+            std::fs::create_dir_all(root.join("state")).expect("create state dir");
+            let host = HostConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                bearer_token: "test-token".into(),
+                room_dir: root.join("room"),
+                state_dir: root.join("state"),
+                house_dir: None,
+                house_id: "house-test".into(),
+                room: "test-room".into(),
+                spirit: "Test".into(),
+                session: "host-session".into(),
+                database_url: None,
+                nats_url: None,
+                nats_auth: None,
+                knock_autonomy: KnockAutonomy::Off,
+                operator: Some("Operator".into()),
+            };
+            crate::store::atomic_json_write(
+                &host.room_state_path(),
+                &json!({
+                    "room": "test-room",
+                    "operator": "Operator",
+                    "agentName": "Test",
+                    "embodiedSpirit": "Test"
+                }),
+            )
+            .expect("write room state");
+            Self { root, host }
+        }
+
+        fn meta(&self, session: &str) -> CommandMeta {
+            CommandMeta {
+                schema_version: 1,
+                message_id: uuid::Uuid::new_v4().to_string(),
+                house_id: self.host.house_id.clone(),
+                sender_room: self.host.room.clone(),
+                sender_spirit: self.host.spirit.clone(),
+                sender_session: session.into(),
+                recipient: "house-host".into(),
+                correlation_id: "req".into(),
+                causation_id: String::new(),
+                reply_target: session.into(),
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+                source_record_refs: vec![],
+                scope: "room:test-room:orihon".into(),
+                visibility: "operator".into(),
+                authority_class: "room_state".into(),
+                created_at: "2026-12-03T10:00:00Z".into(),
+                expires_at: "2099-01-01T00:00:00Z".into(),
+                max_hops: 1,
+                projection_id: "orihon".into(),
+            }
+        }
+    }
+
+    impl Drop for OrihonTestRoom {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn organ_req(operation: OrganOperation, params: Value) -> OrganRequest {
+        OrganRequest {
+            operation,
+            params: params.as_object().cloned().unwrap_or_default(),
+            target_scope: OrganTargetScope::Room,
+        }
+    }
+
+    #[tokio::test]
+    async fn date_and_live_zoom_return_orihon_not_live_outside_fold_and_succeed_in_fold_mode() {
+        let room = OrihonTestRoom::new();
+        let live = live::Room::default();
+        let cancel = CancellationToken::new();
+        let sessions = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            "session-a".to_owned(),
+            "session-b".to_owned(),
+        ]));
+        let sessions_ref = sessions.clone();
+        let registered: live::Registered = Box::new(move || {
+            let list = sessions_ref.lock().unwrap().clone();
+            Box::pin(async move { list })
+        });
+        let owner = tokio::spawn(live::serve(
+            live.clone(),
+            room.host.clone(),
+            None,
+            registered,
+            cancel.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !live.status()["lastError"].is_null() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("live owner starts");
+
+        let meta_a = room.meta("session-a");
+        let meta_b = room.meta("session-b");
+
+        // Initialize session-a (defaults to Mode::Log) and capture a user line + child work report.
+        let mode_res = match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonMode, json!({})),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Result { result } => result,
+            ResponsePayload::Error { error } => panic!("unexpected mode error: {error:?}"),
+        };
+        assert_eq!(mode_res["mode"], "log");
+        let generation = mode_res["generation"].as_str().unwrap().to_owned();
+
+        let cap_res = call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(
+                OrganOperation::OrihonCapture,
+                json!({
+                    "generation": generation,
+                    "harness": "omp",
+                    "sourceSession": "session-a",
+                    "records": [
+                        {
+                            "sourceId": "u1:user",
+                            "parentUserId": null,
+                            "kind": "user",
+                            "speaker": "Operator",
+                            "text": "hello from log mode",
+                            "saidAt": "2026-12-03T10:00:00Z",
+                            "timestampObserved": false
+                        },
+                        {
+                            "sourceId": "w1:report",
+                            "parentUserId": "u1:user",
+                            "kind": "work",
+                            "speaker": "OMP combined task report scout",
+                            "text": "[scout] checked the map",
+                            "saidAt": "2026-12-03T10:01:00Z",
+                            "timestampObserved": false,
+                            "children": [{ "name": "scout", "session": "child-session-1" }]
+                        }
+                    ]
+                }),
+            ),
+            &live,
+        )
+        .await;
+        assert!(matches!(cap_res, ResponsePayload::Result { .. }), "{cap_res:?}");
+
+        // In default log mode: date(id), zoom(id, n), and zoom(id, 1, rawOffset) return orihon_not_live.
+        for (op, params) in [
+            (OrganOperation::OrihonDate, json!({ "id": 0 })),
+            (OrganOperation::OrihonZoom, json!({ "id": 0, "n": 1 })),
+            (
+                OrganOperation::OrihonZoom,
+                json!({ "id": 0, "n": 1, "rawOffset": 0 }),
+            ),
+        ] {
+            match call(&room.host, None, &meta_a, organ_req(op, params), &live).await {
+                ResponsePayload::Error { error } => {
+                    assert_eq!(error.code, "orihon_not_live", "expected orihon_not_live: {error:?}");
+                    assert!(
+                        error.message.contains("orihon") && error.message.contains("/orihon fold"),
+                        "actionable guidance missing: {}",
+                        error.message
+                    );
+                }
+                ResponsePayload::Result { result } => {
+                    panic!("expected orihon_not_live in log mode, got {result}")
+                }
+            }
+        }
+
+        // Malformed zoom selector still returns invalid_params (not orihon_not_live).
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonZoom, json!({ "id": 0, "n": 1, "name": "scout" })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Error { error } => assert_eq!(error.code, "invalid_params"),
+            ResponsePayload::Result { result } => panic!("expected invalid_params, got {result}"),
+        }
+
+        // Child-log zoom(name) still works in log mode from the stored room book.
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonZoom, json!({ "name": "scout" })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Result { result } => {
+                assert_eq!(result["ok"], true);
+                assert_eq!(result["children"][0]["session"], "child-session-1");
+            }
+            ResponsePayload::Error { error } => panic!("zoom(name) should work in log mode: {error:?}"),
+        }
+
+        // Initialize session-b in log mode BEFORE session-a switches to fold mode.
+        let mode_b = call(
+            &room.host,
+            None,
+            &meta_b,
+            organ_req(OrganOperation::OrihonMode, json!({})),
+            &live,
+        )
+        .await;
+        assert!(matches!(mode_b, ResponsePayload::Result { .. }));
+
+        // Switch session-a to fold mode; live owner ingests the 2 captured records into units 0 and 1.
+        let fold_res = call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(
+                OrganOperation::OrihonMode,
+                json!({ "mode": "fold", "model": "proof:unused" }),
+            ),
+            &live,
+        )
+        .await;
+        assert!(matches!(fold_res, ResponsePayload::Result { .. }), "{fold_res:?}");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while live.status()["units"].as_u64().unwrap_or(0) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("live owner ingests captured units");
+
+        // In fold mode, date(0), zoom(0, 1), and zoom(0, 1, rawOffset: 0) succeed.
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonDate, json!({ "id": 0 })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Result { result } => {
+                assert_eq!(result["ok"], true);
+                assert_eq!(result["id"], 0);
+                assert_eq!(result["saidAt"], "2026-12-03T10:00:00Z");
+            }
+            ResponsePayload::Error { error } => panic!("date(0) failed in fold mode: {error:?}"),
+        }
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonZoom, json!({ "id": 0, "n": 1 })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Result { result } => {
+                assert_eq!(result["ok"], true);
+                assert_eq!(result["text"], "hello from log mode");
+            }
+            ResponsePayload::Error { error } => panic!("zoom(0, 1) failed in fold mode: {error:?}"),
+        }
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(
+                OrganOperation::OrihonZoom,
+                json!({ "id": 0, "n": 1, "rawOffset": 0 }),
+            ),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Result { result } => {
+                assert_eq!(result["ok"], true);
+                assert_eq!(result["text"], "hello from log mode");
+            }
+            ResponsePayload::Error { error } => panic!("rawOffset zoom failed in fold mode: {error:?}"),
+        }
+
+        // Unknown unit id while in fold mode returns invalid_params (not orihon_not_live).
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonDate, json!({ "id": 999 })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Error { error } => assert_eq!(error.code, "invalid_params"),
+            ResponsePayload::Result { result } => panic!("expected invalid_params, got {result}"),
+        }
+
+        // Another session still in log mode gets orihon_not_live even while units exist on disk.
+        match call(
+            &room.host,
+            None,
+            &meta_b,
+            organ_req(OrganOperation::OrihonDate, json!({ "id": 0 })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Error { error } => assert_eq!(error.code, "orihon_not_live"),
+            ResponsePayload::Result { result } => panic!("expected orihon_not_live for log session-b, got {result}"),
+        }
+
+        // Switching session-a back to log mode immediately refuses date(0) / zoom(0, 1) with orihon_not_live.
+        let log_res = call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonMode, json!({ "mode": "log" })),
+            &live,
+        )
+        .await;
+        assert!(matches!(log_res, ResponsePayload::Result { .. }));
+        match call(
+            &room.host,
+            None,
+            &meta_a,
+            organ_req(OrganOperation::OrihonDate, json!({ "id": 0 })),
+            &live,
+        )
+        .await
+        {
+            ResponsePayload::Error { error } => assert_eq!(error.code, "orihon_not_live"),
+            ResponsePayload::Result { result } => panic!("expected orihon_not_live after leaving fold, got {result}"),
+        }
+
+        cancel.cancel();
+        owner.await.expect("live owner stops cleanly");
     }
 }

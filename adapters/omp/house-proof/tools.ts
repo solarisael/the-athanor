@@ -481,10 +481,10 @@ export function registerSolarisaelTools(pi, release) {
     name: "zoom",
     label: "Athanor Zoom",
     description: [
-      "Open a line of the <chat> view. zoom(id, n) with n > 1 gives the two lines it was made from;",
+      "Open a line of the Orihon fold-mode <chat> view. zoom(id, n) with n > 1 gives the two lines it was made from;",
       "zoom(id, 1) gives message id whole; add rawOffset to page the exact audit text behind a folded tool call.",
       "zoom(name) gives a task child's own log, the private steps behind its [name] report; offset pages it.",
-      "Use one selector. Leave unused fields null or omitted. Summaries are derived provenance.",
+      "Requires Orihon fold mode for id/n (use `orihon` in log mode). Use one selector; leave unused fields null or omitted. Summaries are derived provenance.",
     ].join("\n"),
     parameters: z.object({
       id: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable().optional().describe("First message of the line, or null for a child log."),
@@ -550,7 +550,7 @@ export function registerSolarisaelTools(pi, release) {
   registerHouseTool(pi, {
     name: "date",
     label: "Athanor Date",
-    description: "The date and time of message id in the <chat> view.",
+    description: "The date and time of message id in the Orihon fold-mode <chat> view (use `orihon` for archived timestamps in log mode).",
     parameters: z.object({
       id: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).describe("A message id from a view line."),
     }),

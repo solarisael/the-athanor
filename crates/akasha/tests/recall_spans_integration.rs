@@ -429,6 +429,34 @@ const LANE_CASES: &[LaneCase] = &[
         floor: 0.05,
         patterns: &["%notebook%"],
     },
+    // Long multi-term prose query exercising the multi-pattern Rust prefilter
+    // + PostgreSQL verification path.
+    LaneCase {
+        query: "Sol and Kintsu reviewed the substrate lattice tuner ledger shadowboxing porch plan monitor bath session",
+        floor: 0.25,
+        patterns: &[
+            "%bath%",
+            "%kintsu%",
+            "%lattice%",
+            "%ledger%",
+            "%monitor%",
+            "%plan%",
+            "%porch%",
+            "%reviewed%",
+            "%session%",
+            "%shadowboxing%",
+            "%sol%",
+            "%substrate%",
+            "%tuner%",
+        ],
+    },
+    // Massive tie case: every seeded chunk matches at sim = 1.0, proving
+    // PostgreSQL's exact collation tie-breaking survives Stage 2 -> Stage 3.
+    LaneCase {
+        query: "session",
+        floor: 0.30,
+        patterns: &["%session%"],
+    },
 ];
 
 #[tokio::test]

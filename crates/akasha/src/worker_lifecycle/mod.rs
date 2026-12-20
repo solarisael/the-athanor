@@ -10,9 +10,9 @@ use chrono::{DateTime, Utc};
 use hearth::worker_lifecycle::{
     Applied, BookRecord, BookState, Call, EntryAuthor, EntryRecord, Familiar, HandoffRecord,
     INSPECT_SWARM_LIMIT, InstanceRecord, InstanceState, LifecycleError, OperationRecord,
-    RequestRecord, RetainedRecord, RoleTag, SwarmRecord, SwarmState, TaggedLesson, Target, apply,
-    changed_books, deliver, inspect_caller, read_response, render_open, replay, retained_response,
-    unknown_cursor,
+    RequestRecord, RetainedRecord, RoleTag, SwarmRecord, SwarmState, TaggedLesson, Target,
+    WorkerAdmission, apply, changed_books, deliver, inspect_caller, read_response, render_open,
+    replay, retained_response, unknown_cursor,
 };
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -237,6 +237,7 @@ fn swarm_record(row: &PgRow) -> Result<SwarmRecord, AppError> {
 fn instance_record(row: &PgRow) -> Result<InstanceRecord, AppError> {
     let state: String = row.try_get("state")?;
     let handoff: Option<Value> = row.try_get("handoff")?;
+    let admission: Option<Value> = row.try_get("admission")?;
     Ok(InstanceRecord {
         instance_id: row.try_get("instance_id")?,
         book_id: row.try_get("book_id")?,
@@ -260,6 +261,10 @@ fn instance_record(row: &PgRow) -> Result<InstanceRecord, AppError> {
         own_entries: row.try_get("own_entries")?,
         last_own_sequence: row.try_get("last_own_sequence")?,
         opened_count: row.try_get("opened_count")?,
+        admission: admission
+            .map(serde_json::from_value::<WorkerAdmission>)
+            .transpose()
+            .map_err(|_| corrupt("admission record"))?,
         created_ms: millis(row, "created_at")?,
         updated_ms: millis(row, "updated_at")?,
     })
@@ -282,7 +287,7 @@ async fn load_swarm(tx: &mut Tx<'_>, swarm_id: &str) -> Result<Option<SwarmState
     .fetch_all(&mut **tx)
     .await?;
     let instance_rows = sqlx::query(
-        "SELECT i.* FROM worker_lifecycle.instances i JOIN worker_lifecycle.books b ON b.book_id=i.book_id WHERE b.swarm_id=$1 ORDER BY i.book_id, i.ordinal",
+        "SELECT i.*, a.admission FROM worker_lifecycle.instances i JOIN worker_lifecycle.books b ON b.book_id=i.book_id LEFT JOIN worker_lifecycle.instance_admissions a ON a.instance_id=i.instance_id WHERE b.swarm_id=$1 ORDER BY i.book_id, i.ordinal",
     )
     .bind(swarm_id)
     .fetch_all(&mut **tx)
@@ -385,6 +390,7 @@ async fn persist(
         for statement in [
             "DELETE FROM worker_lifecycle.operations WHERE book_id IN (SELECT book_id FROM worker_lifecycle.books WHERE swarm_id=$1)",
             "DELETE FROM worker_lifecycle.entries WHERE swarm_id=$1",
+            "DELETE FROM worker_lifecycle.instance_admissions WHERE instance_id IN (SELECT i.instance_id FROM worker_lifecycle.instances i JOIN worker_lifecycle.books b ON b.book_id=i.book_id WHERE b.swarm_id=$1)",
             "DELETE FROM worker_lifecycle.instances WHERE book_id IN (SELECT book_id FROM worker_lifecycle.books WHERE swarm_id=$1)",
             "DELETE FROM worker_lifecycle.books WHERE swarm_id=$1",
             "DELETE FROM worker_lifecycle.requests WHERE swarm_id=$1",
@@ -469,6 +475,16 @@ async fn upsert_book(tx: &mut Tx<'_>, book: &BookState) -> Result<(), AppError> 
         .bind(instant(instance.updated_ms)?)
         .execute(&mut **tx)
         .await?;
+        if let Some(admission) = &instance.admission {
+            let encoded = serde_json::to_value(admission).expect("admission serializes");
+            sqlx::query(
+                "INSERT INTO worker_lifecycle.instance_admissions (instance_id,admission) VALUES ($1,$2) ON CONFLICT (instance_id) DO NOTHING",
+            )
+            .bind(&instance.instance_id)
+            .bind(encoded)
+            .execute(&mut **tx)
+            .await?;
+        }
     }
     sqlx::query("DELETE FROM worker_lifecycle.operations WHERE book_id=$1")
         .bind(&record.book_id)

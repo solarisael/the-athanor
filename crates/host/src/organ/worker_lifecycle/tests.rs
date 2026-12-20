@@ -550,3 +550,37 @@ async fn host_injects_identity_and_selects_exactly_one_store() {
     );
     assert_eq!(std::fs::metadata(&journal).unwrap().len(), written);
 }
+
+#[test]
+fn vault_journal_persists_verified_admission_across_reload() {
+    let scratch = Scratch::new();
+    let sha = "b".repeat(64);
+    let admission = json!({
+        "scope": {
+            "projectRoot": "/projects/the-athanor",
+            "stages": ["start", "plan", "build", "prove"]
+        },
+        "packet": {
+            "file": format!("/tmp/artifacts/athanor-stage-packets/{sha}.md"),
+            "sha256": sha
+        }
+    });
+    let mut prep = prepare('a');
+    prep["admission"] = admission.clone();
+    super::execute(&scratch.0, &call("parent", "prep-adm", prep)).unwrap();
+
+    // Drop the in-process journal cache so the next call reloads from disk.
+    super::JOURNALS.lock().unwrap().remove(&scratch.0);
+
+    let opened = super::execute(&scratch.0, &call("child-w1", "open-adm", open('a'))).unwrap();
+    assert_eq!(opened["admission"], admission);
+
+    // A reservation prepared without admission still yields null after reload.
+    let mut bare = prepare('b');
+    bare["slotKey"] = json!("1");
+    super::execute(&scratch.0, &call("parent", "prep-bare", bare)).unwrap();
+    super::JOURNALS.lock().unwrap().remove(&scratch.0);
+    let opened_bare =
+        super::execute(&scratch.0, &call("child-bare", "open-bare", open('b'))).unwrap();
+    assert_eq!(opened_bare["admission"], Value::Null);
+}

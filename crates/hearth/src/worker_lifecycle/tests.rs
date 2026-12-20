@@ -1073,3 +1073,147 @@ fn failed_before_first_request_gets_complete_handoff_and_allows_successor_withou
         (Some("retired"), Some(false))
     );
 }
+
+#[test]
+fn prepared_admission_round_trips_on_open_and_rejects_invalid_or_changed_bindings() {
+    let mut fixture = Fixture::new();
+    let parent = actor("kodo", "parent");
+    let sha = "a".repeat(64);
+    let staged_admission = json!({
+        "scope": {
+            "projectRoot": "/projects/the-athanor",
+            "stages": ["start", "plan", "build", "prove"]
+        },
+        "packet": {
+            "file": format!("/tmp/artifacts/athanor-stage-packets/{sha}.md"),
+            "sha256": sha
+        }
+    });
+
+    // Staged project admission persists on prepare and is returned on open.
+    let prepared = fixture
+        .call(
+            &parent,
+            "prep-staged",
+            json!({
+                "action": "prepare",
+                "swarmKey": "call-adm",
+                "slotKey": "0",
+                "agentName": "lavra",
+                "task": "fix the w1 binding",
+                "token": token('a'),
+                "admission": staged_admission,
+            }),
+        )
+        .unwrap();
+    let book = id(&prepared, "bookId");
+    let inst = id(&prepared, "instanceId");
+
+    // Retrying the same requestId with a different admission is refused.
+    let changed_retry = fixture.call(
+        &parent,
+        "prep-staged",
+        json!({
+            "action": "prepare",
+            "swarmKey": "call-adm",
+            "slotKey": "0",
+            "agentName": "lavra",
+            "task": "fix the w1 binding",
+            "token": token('a'),
+            "admission": {"scope": {"roomOnly": true}},
+        }),
+    );
+    assert_eq!(code(changed_retry), "request_id_conflict");
+
+    // Child open returns the exact verified admission.
+    let worker = actor("kodo", "child-w1");
+    let opened = fixture.open(&worker, 'a', "open-w1").unwrap();
+    assert_eq!(opened["admission"], staged_admission);
+
+    // Room-only admission also round-trips cleanly.
+    fixture
+        .call(
+            &parent,
+            "prep-room",
+            json!({
+                "action": "prepare",
+                "swarmKey": "call-adm",
+                "slotKey": "1",
+                "agentName": "lavra",
+                "task": "room work",
+                "token": token('b'),
+                "admission": {"scope": {"roomOnly": true}},
+            }),
+        )
+        .unwrap();
+    let room_worker = actor("kodo", "child-room");
+    let opened_room = fixture.open(&room_worker, 'b', "open-room").unwrap();
+    assert_eq!(opened_room["admission"], json!({"scope": {"roomOnly": true}}));
+
+    // Legacy / unverified prepare without admission returns explicit null on open.
+    fixture.prepare(&parent, "2", 'c');
+    let unverified_worker = actor("kodo", "child-unverified");
+    let opened_unverified = fixture.open(&unverified_worker, 'c', "open-unv").unwrap();
+    assert_eq!(opened_unverified["admission"], Value::Null);
+
+    // Successor attempting to change project scope is refused.
+    fixture
+        .call(
+            &parent,
+            "settle-1",
+            json!({
+                "action": "settle",
+                "bookId": book,
+                "instanceId": inst,
+                "outcome": "failed",
+                "beforeFirstRequest": true,
+            }),
+        )
+        .unwrap();
+    let scope_swap = fixture.call(
+        &parent,
+        "succ-swap",
+        json!({
+            "action": "prepare",
+            "swarmKey": "call-succ",
+            "slotKey": "0",
+            "agentName": "lavra",
+            "task": "downgrade",
+            "token": token('d'),
+            "predecessor": {"bookId": book, "instanceId": inst},
+            "admission": {"scope": {"roomOnly": true}},
+        }),
+    );
+    assert_eq!(code(scope_swap), "admission_scope_mismatch");
+
+    // Malformed admissions are refused at Call::from_params validation.
+    let bad_admissions = [
+        json!({"scope": {"roomOnly": false}}),
+        json!({"scope": {"roomOnly": true}, "packet": {"file": "/a.md", "sha256": "a".repeat(64)}}),
+        json!({"scope": {"projectRoot": "relative/path", "stages": []}}),
+        json!({"scope": {"projectRoot": "/abs", "stages": ["unknown"]}}),
+        json!({"scope": {"projectRoot": "/abs", "stages": ["start", "start"]}, "packet": {"file": "/a.md", "sha256": "a".repeat(64)}}),
+        json!({"scope": {"projectRoot": "/abs", "stages": ["start"]}}),
+        json!({"scope": {"projectRoot": "/abs", "stages": []}, "packet": {"file": "/a.md", "sha256": "a".repeat(64)}}),
+        json!({"scope": {"projectRoot": "/abs", "stages": ["start"]}, "packet": {"file": "relative.md", "sha256": "a".repeat(64)}}),
+        json!({"scope": {"projectRoot": "/abs", "stages": ["start"]}, "packet": {"file": "/a.md", "sha256": "not-a-sha256"}}),
+        json!({"scope": {"roomOnly": true}, "extra": 1}),
+    ];
+    for (idx, bad) in bad_admissions.iter().enumerate() {
+        let result = Call::from_params(json!({
+            "houseId": "house-1",
+            "room": "kodo",
+            "spirit": "Kodo",
+            "session": "parent",
+            "requestId": format!("bad-{idx}"),
+            "action": "prepare",
+            "swarmKey": "call-bad",
+            "slotKey": "0",
+            "agentName": "task",
+            "task": "work",
+            "token": token('z'),
+            "admission": bad,
+        }));
+        assert!(result.is_err(), "expected invalid admission #{idx} to be refused: {bad}");
+    }
+}

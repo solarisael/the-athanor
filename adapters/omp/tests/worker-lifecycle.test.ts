@@ -34,7 +34,7 @@ type Instance = {
   swarmId: string; bookId: string; instanceId: string; tokenHash: string; agentName: string;
   owner: string; bound: string | null; state: string; handoffRequests: number;
   handoff: "none" | "complete" | "incomplete" | "repaired"; settled: string | null;
-  predecessorId: string | null; openOps: Set<string>; report: unknown;
+  predecessorId: string | null; openOps: Set<string>; report: unknown; admission: unknown;
 };
 
 class Refusal extends Error {
@@ -68,7 +68,7 @@ function lifecycleHost() {
     const instance: Instance = {
       swarmId, bookId, instanceId: `inst-${++counter}`, tokenHash: hash(params.token), agentName: params.agentName,
       owner: session, bound: null, state: "working", handoffRequests: 0, handoff: "none", settled: null,
-      predecessorId, openOps: new Set(), report: null,
+      predecessorId, openOps: new Set(), report: null, admission: params.admission ?? null,
     };
     instances.set(instance.instanceId, instance);
     return instance;
@@ -111,6 +111,7 @@ function lifecycleHost() {
           wake: { kind, text: predecessor ? `handoff: ${JSON.stringify(predecessor.report)}` : `${kind} ${instance.instanceId}` },
           lastSequence: books.get(instance.bookId)!.entries.length, handoffRequests: instance.handoffRequests,
           pendingOperations: [...instance.openOps].map((operationId) => ({ operationId, instanceId: instance.instanceId })),
+          admission: instance.admission,
           ...delivered,
         };
       }
@@ -829,6 +830,232 @@ describe("project stage admission at the registered task and worker hooks", () =
       expect(vanished.isError).toBe(true);
       expect(host.actions("prepare")).toHaveLength(2);
     }
+  });
+
+  function runInWorkerThread(payload: {
+    sessionId: string;
+    agentId: string;
+    agentName: string;
+    task: string;
+    cwd: string;
+    sessionFile: string;
+    artifactsDir: string;
+    env?: Record<string, string | undefined>;
+    outgoingTokens?: number;
+    skipOutgoing?: boolean;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    started?: any;
+    instructions?: string;
+    aborted?: number;
+    editResult?: any;
+    entries?: any[];
+    emittedEvents?: Array<{ name: string; payload: unknown }>;
+  }> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL("./fixtures/worker-thread-child.ts", import.meta.url).href, { type: "module" });
+      const timer = setTimeout(() => {
+        worker.terminate();
+        reject(new Error(`worker thread ${payload.sessionId} timed out`));
+      }, 15_000);
+      worker.onmessage = (event) => {
+        clearTimeout(timer);
+        worker.terminate();
+        resolve(event.data);
+      };
+      worker.onerror = (event) => {
+        clearTimeout(timer);
+        worker.terminate();
+        reject(event.error ?? new Error(event.message || "worker thread error"));
+      };
+      worker.postMessage({
+        ...payload,
+        env: {
+          ATHANOR_HOST_URL: process.env.ATHANOR_HOST_URL,
+          ATHANOR_HOST_TOKEN: process.env.ATHANOR_HOST_TOKEN,
+          ATHANOR_HOST_HOUSE_ID: process.env.ATHANOR_HOST_HOUSE_ID,
+          ATHANOR_CLIENT_ROOM_DIR: process.env.ATHANOR_CLIENT_ROOM_DIR,
+          ...payload.env,
+        },
+      });
+    });
+  }
+
+  test("subagents >8 spilling onto a fresh Bun worker thread (w1) receive verified project bindings from the Host", async () => {
+    const root = project();
+    const parent = ompSession("spill-parent", parentAgent);
+    const batch = Array.from({ length: 10 }, (_, index) =>
+      index === 9
+        ? slot(scopedTask({ roomOnly: true }, `Room slot ${index}.`))
+        : slot(scopedTask({ projectRoot: root }, `Staged slot ${index}.`)),
+    );
+    const enrolled = await callTask(parent, "call-spill-10", { tasks: batch });
+    expect(enrolled.block).toBeUndefined();
+    expect(enrolled.input.tasks).toHaveLength(10);
+    expect(host.actions("prepare")).toHaveLength(10);
+
+    // Slots 0..7 run on the main thread (shared module state).
+    for (let index = 0; index < 8; index++) {
+      const worker = await openChild(`main-slot-${index}`, enrolled.input.tasks[index].task);
+      const instructions = fullPrompt(worker);
+      expect(instructions).toContain(rows[0].lesson);
+      await outgoing(worker, { instructions, max_output_tokens: 512 });
+      expect(worker.child.state.aborted).toBe(0);
+      expect(await edit(worker)).toBeUndefined();
+    }
+
+    // Slots 8 (staged project) and 9 (room-only) spill onto real Worker threads
+    // (w1+) with completely empty module-level registries.
+    const w1Staged = await runInWorkerThread({
+      sessionId: "w1-slot-8",
+      agentId: "agent-w1-slot-8",
+      agentName: "task",
+      task: enrolled.input.tasks[8].task,
+      cwd: ROOM_DIR,
+      sessionFile: path.join(ROOM_DIR, "w1-slot-8.jsonl"),
+      artifactsDir: path.join(TEST_ROOT, "artifacts", "w1-slot-8"),
+    });
+    expect(w1Staged.ok).toBe(true);
+    expect(w1Staged.started?.message?.customType).toBe(WORKER_WAKE_MESSAGE);
+    for (const row of rows.slice(0, -1)) expect(w1Staged.instructions).toContain(row.lesson);
+    expect(w1Staged.aborted).toBe(0);
+    expect(w1Staged.editResult).toBeUndefined();
+    expect(w1Staged.entries?.some((entry) => entry.data?.stage === "bound" && entry.data?.admission?.packet?.sha256)).toBe(true);
+    expect(w1Staged.emittedEvents?.some((ev) => ev.name === "athanor:worker:request-sent")).toBe(true);
+
+    const w1Room = await runInWorkerThread({
+      sessionId: "w1-slot-9",
+      agentId: "agent-w1-slot-9",
+      agentName: "task",
+      task: enrolled.input.tasks[9].task,
+      cwd: ROOM_DIR,
+      sessionFile: path.join(ROOM_DIR, "w1-slot-9.jsonl"),
+      artifactsDir: path.join(TEST_ROOT, "artifacts", "w1-slot-9"),
+    });
+    expect(w1Room.ok).toBe(true);
+    expect(w1Room.started?.message?.customType).toBe(WORKER_WAKE_MESSAGE);
+    expect(w1Room.aborted).toBe(0);
+    expect(w1Room.editResult).toBeUndefined();
+    expect(host.actions("append").filter((call) => call.params.kind === "tool-start").map((call) => call.session))
+      .toContain("w1-slot-8");
+    expect(host.actions("append").filter((call) => call.params.kind === "tool-start").map((call) => call.session))
+      .toContain("w1-slot-9");
+  });
+
+  test("a w1 worker whose parent attached outside a room dir recovers its room route from the parent transcript and still verifies admission via Host", async () => {
+    const root = project();
+    const parent = ompSession("portable-parent", parentAgent);
+    const enrolled = await callTask(parent, "call-portable", slot(scopedTask({ projectRoot: root }, "Work from external cwd.")));
+    expect(enrolled.block).toBeUndefined();
+
+    // Persist the parent's JSONL transcript beside its artifacts dir, matching OMP's `<parent>.jsonl` + `<parent>/<agent>.jsonl` layout.
+    const parentSessionFile = path.join(TEST_ROOT, "portable-parent.jsonl");
+    const parentArtifacts = path.join(TEST_ROOT, "portable-parent");
+    mkdirSync(parentArtifacts, { recursive: true });
+    writeFileSync(parentSessionFile, parent.entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf8");
+
+    // Child runs in `root` (NOT a room dir) with no ATHANOR_CLIENT_ROOM_DIR and empty session attachments.
+    const w1 = await runInWorkerThread({
+      sessionId: "w1-portable",
+      agentId: "agent-w1-portable",
+      agentName: "task",
+      task: enrolled.input.task,
+      cwd: root,
+      sessionFile: path.join(parentArtifacts, "agent-w1-portable.jsonl"),
+      artifactsDir: path.join(parentArtifacts, "agent-w1-portable"),
+      env: { ATHANOR_CLIENT_ROOM_DIR: undefined },
+    });
+    expect(w1.ok).toBe(true);
+    expect(w1.started?.message?.customType).toBe(WORKER_WAKE_MESSAGE);
+    for (const row of rows.slice(0, -1)) expect(w1.instructions).toContain(row.lesson);
+    expect(w1.aborted).toBe(0);
+    expect(w1.editResult).toBeUndefined();
+  });
+
+  test("w1 refuses unverified reservations with no Host project binding", async () => {
+    const parent = ompSession("unverified-w1-parent", parentAgent);
+    const enrolled = await callTask(parent, "call-unverified", slot(scopedTask({ roomOnly: true }, "Room work.")));
+    expect(enrolled.block).toBeUndefined();
+    // Simulate a legacy or unverified Host reservation that lacks any project admission.
+    for (const instance of host.instances.values()) instance.admission = null;
+
+    const w1 = await runInWorkerThread({
+      sessionId: "w1-unverified",
+      agentId: "agent-w1-unverified",
+      agentName: "task",
+      task: enrolled.input.task,
+      cwd: ROOM_DIR,
+      sessionFile: path.join(ROOM_DIR, "w1-unverified.jsonl"),
+      artifactsDir: path.join(TEST_ROOT, "artifacts", "w1-unverified"),
+    });
+    expect(w1.ok).toBe(true);
+    expect(w1.started?.message?.customType).toBe(WORKER_NOTICE_MESSAGE);
+    expect(w1.started?.message?.content).toContain("Worker reservation has no verified project binding");
+    expect(w1.aborted).toBeGreaterThan(0);
+    expect(w1.editResult?.block).toBe(true);
+    expect(w1.entries?.some((entry) => entry.data?.stage === "bound")).toBe(false);
+    expect(host.actions("append")).toHaveLength(0);
+  });
+
+  test.each(["forged token", "already claimed", "retired reservation", "missing artifact", "tampered artifact", "malformed host admission"])(
+    "w1 adversarial negative control refuses %s", async (kind) => {
+      const root = project();
+      const parent = ompSession(`adv-${kind}`, parentAgent);
+      const enrolled = await callTask(parent, `call-${kind}`, slot(scopedTask({ projectRoot: root }, "Fit the hinge.")));
+      expect(enrolled.block).toBeUndefined();
+      let task = enrolled.input.task;
+
+      if (kind === "forged token") {
+        task = `Fit the hinge.\n\n[athanor-worker-enrollment:v1:${"f".repeat(64)}]`;
+      } else if (kind === "already claimed") {
+        const legitimate = await openChild("legit-claimer", task);
+        expect(legitimate.started?.message?.customType).toBe(WORKER_WAKE_MESSAGE);
+      } else if (kind === "retired reservation") {
+        const [inst] = host.instances.values();
+        inst.state = "retired";
+      } else if (kind === "missing artifact" || kind === "tampered artifact") {
+        const dir = path.join(parent.ctx.sessionManager.getArtifactsDir(), "athanor-stage-packets");
+        const [name] = readdirSync(dir).filter((file) => file.endsWith(".md"));
+        const artifact = path.join(dir, name);
+        if (kind === "missing artifact") rmSync(artifact);
+        else writeFileSync(artifact, readFileSync(artifact, "utf8").replace(longBody, longBody.slice(0, -3)));
+      } else if (kind === "malformed host admission") {
+        const [inst] = host.instances.values();
+        inst.admission = { scope: { projectRoot: "relative/not-allowed", stages: ["start"] }, packet: { file: "/x.md", sha256: "bad" } };
+      }
+
+      const w1 = await runInWorkerThread({
+        sessionId: `w1-adv-${kind.replace(/\s+/g, "-")}`,
+        agentId: `agent-w1-adv-${kind.replace(/\s+/g, "-")}`,
+        agentName: "task",
+        task,
+        cwd: ROOM_DIR,
+        sessionFile: path.join(ROOM_DIR, `w1-adv-${kind.replace(/\s+/g, "-")}.jsonl`),
+        artifactsDir: path.join(TEST_ROOT, "artifacts", `w1-adv-${kind.replace(/\s+/g, "-")}`),
+      });
+      expect(w1.ok).toBe(true);
+      expect(w1.started?.message?.customType).toBe(WORKER_NOTICE_MESSAGE);
+      expect(w1.aborted).toBeGreaterThan(0);
+      expect(w1.editResult?.block).toBe(true);
+      expect(w1.entries?.some((entry) => entry.data?.stage === "bound")).toBe(false);
+      expect(host.actions("append")).toHaveLength(0);
+    },
+  );
+
+  test("main-thread open refuses when Host returns a different project admission than locally reserved", async () => {
+    const root = project();
+    const parent = ompSession("mismatch-parent", parentAgent);
+    const enrolled = await callTask(parent, "call-mismatch", slot(scopedTask({ projectRoot: root }, "Fit the hinge.")));
+    expect(enrolled.block).toBeUndefined();
+    const [inst] = host.instances.values();
+    inst.admission = { scope: { roomOnly: true } };
+
+    const worker = await openChild("child-mismatch", enrolled.input.task);
+    expect(worker.started?.message?.customType).toBe(WORKER_NOTICE_MESSAGE);
+    expect(worker.started?.message?.content).toContain("different project binding");
+    expect((await edit(worker))?.block).toBe(true);
+    expect(host.actions("append")).toHaveLength(0);
   });
 });
 

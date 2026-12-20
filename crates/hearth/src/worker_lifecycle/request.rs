@@ -21,6 +21,43 @@ pub struct PredecessorRef {
     pub instance_id: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoomOnlyScope {
+    pub room_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProjectScope {
+    pub project_root: String,
+    pub stages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum WorkerScope {
+    RoomOnly(RoomOnlyScope),
+    Project(ProjectScope),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StagePacketRef {
+    pub file: String,
+    pub sha256: String,
+}
+
+/// Verified project scope and optional content-addressed stage packet bound
+/// when the parent prepares a reservation, and returned when the child opens.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WorkerAdmission {
+    pub scope: WorkerScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packet: Option<StagePacketRef>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Prepare {
@@ -31,6 +68,8 @@ pub struct Prepare {
     pub token: String,
     #[serde(default)]
     pub predecessor: Option<PredecessorRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<WorkerAdmission>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -264,6 +303,73 @@ fn check_optional_text(field: &str, value: Option<&str>, max: usize) -> Result<(
     value.map_or(Ok(()), |value| check_text(field, value, max))
 }
 
+const ADMISSION_STAGES: [&str; 5] = ["start", "plan", "build", "prove", "ship"];
+
+fn is_absolute_path(value: &str) -> bool {
+    if value.starts_with('/') || value.starts_with("\\\\") {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn check_sha256(field: &str, value: &str) -> Result<(), String> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
+        return Err(format!("{field} must be 64 lowercase hex characters"));
+    }
+    Ok(())
+}
+
+fn check_admission(admission: &WorkerAdmission) -> Result<(), String> {
+    match &admission.scope {
+        WorkerScope::RoomOnly(scope) => {
+            if !scope.room_only {
+                return Err("admission.scope.roomOnly must be true".into());
+            }
+            if admission.packet.is_some() {
+                return Err("room-only admission must not carry a stage packet".into());
+            }
+        }
+        WorkerScope::Project(scope) => {
+            check_text("admission.scope.projectRoot", &scope.project_root, 4096)?;
+            if !is_absolute_path(&scope.project_root) {
+                return Err("admission.scope.projectRoot must be an absolute path".into());
+            }
+            for (index, stage) in scope.stages.iter().enumerate() {
+                if !ADMISSION_STAGES.contains(&stage.as_str()) {
+                    return Err(format!("invalid admission stage: {stage}"));
+                }
+                if scope.stages[..index].iter().any(|prior| prior == stage) {
+                    return Err(format!("duplicate admission stage: {stage}"));
+                }
+            }
+            if scope.stages.is_empty() {
+                if admission.packet.is_some() {
+                    return Err("unstaged project admission must not carry a stage packet".into());
+                }
+            } else {
+                let packet = admission
+                    .packet
+                    .as_ref()
+                    .ok_or_else(|| "staged project admission requires a stage packet".to_owned())?;
+                check_text("admission.packet.file", &packet.file, 4096)?;
+                if !is_absolute_path(&packet.file) {
+                    return Err("admission.packet.file must be an absolute path".into());
+                }
+                check_sha256("admission.packet.sha256", &packet.sha256)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// At least 128 bits of entropy cannot be proven from text, but a token too
 /// short to carry it, or outside a url-safe alphabet, is refused outright.
 fn check_token(token: &str) -> Result<(), String> {
@@ -339,6 +445,9 @@ impl Call {
                 if let Some(predecessor) = &prepare.predecessor {
                     check_text("predecessor.bookId", &predecessor.book_id, 200)?;
                     check_text("predecessor.instanceId", &predecessor.instance_id, 200)?;
+                }
+                if let Some(admission) = &prepare.admission {
+                    check_admission(admission)?;
                 }
             }
             Action::Open(open) => {

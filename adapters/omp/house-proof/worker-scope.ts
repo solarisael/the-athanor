@@ -107,6 +107,75 @@ function digest(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Strict runtime validator for a Host-delivered project admission. */
+export function parseWorkerAdmission(value: unknown): WorkerAdmission | undefined {
+  if (value === undefined || value === null) return undefined;
+  const fail = (detail: string): never => {
+    throw new Error(`Worker reservation carries a malformed project binding: ${detail}`);
+  };
+  if (!isPlainObject(value)) fail("expected an object");
+  const keys = Object.keys(value);
+  if (!keys.includes("scope") || !keys.every((key) => key === "scope" || key === "packet")) {
+    fail("unexpected fields");
+  }
+  const rawScope = value.scope;
+  if (!isPlainObject(rawScope)) fail("scope must be an object");
+  const scopeKeys = Object.keys(rawScope);
+  let scope: WorkerScope;
+  if (scopeKeys.length === 1 && scopeKeys[0] === "roomOnly") {
+    if (rawScope.roomOnly !== true) fail("roomOnly must be true");
+    if (value.packet !== undefined) fail("room-only binding cannot carry a stage packet");
+    return { scope: { roomOnly: true } };
+  }
+  if (scopeKeys.length !== 2 || !scopeKeys.includes("projectRoot") || !scopeKeys.includes("stages")) {
+    fail("invalid scope shape");
+  }
+  const projectRoot = rawScope.projectRoot;
+  const stages = rawScope.stages;
+  if (typeof projectRoot !== "string" || !projectRoot.trim() || !path.isAbsolute(projectRoot)) {
+    fail("projectRoot must be an absolute path");
+  }
+  if (!Array.isArray(stages) || !stages.every((stage) => typeof stage === "string" && STAGE_NAMES.has(stage))
+    || new Set(stages).size !== stages.length) {
+    fail("invalid stages");
+  }
+  scope = { projectRoot, stages: [...stages] };
+  if (stages.length === 0) {
+    if (value.packet !== undefined) fail("unstaged binding cannot carry a stage packet");
+    return { scope };
+  }
+  const rawPacket = value.packet;
+  if (!isPlainObject(rawPacket)) fail("staged binding requires a packet");
+  const packetKeys = Object.keys(rawPacket);
+  if (packetKeys.length !== 2 || !packetKeys.includes("file") || !packetKeys.includes("sha256")) {
+    fail("invalid packet fields");
+  }
+  if (typeof rawPacket.file !== "string" || !rawPacket.file.trim() || !path.isAbsolute(rawPacket.file)) {
+    fail("packet.file must be an absolute path");
+  }
+  if (typeof rawPacket.sha256 !== "string" || !SHA256_HEX.test(rawPacket.sha256)) {
+    fail("packet.sha256 must be 64 lowercase hex characters");
+  }
+  return { scope, packet: { file: rawPacket.file, sha256: rawPacket.sha256 } };
+}
+
+export function sameWorkerAdmission(left: WorkerAdmission, right: WorkerAdmission): boolean {
+  if ("roomOnly" in left.scope || "roomOnly" in right.scope) {
+    return "roomOnly" in left.scope && "roomOnly" in right.scope && !left.packet && !right.packet;
+  }
+  if (left.scope.projectRoot !== right.scope.projectRoot) return false;
+  if (left.scope.stages.length !== right.scope.stages.length) return false;
+  if (!left.scope.stages.every((stage, index) => stage === right.scope.stages[index])) return false;
+  if (!left.packet && !right.packet) return true;
+  return Boolean(left.packet && right.packet && left.packet.file === right.packet.file && left.packet.sha256 === right.packet.sha256);
+}
+
 /** The only accepted packet path comes from our reservation, never from a task or dispatch receipt. */
 export function openStagePacket(admission: WorkerAdmission | undefined): string | undefined {
   if (!admission) throw new Error("Worker reservation has no verified project binding. Start a fresh scoped task.");

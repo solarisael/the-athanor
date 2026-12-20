@@ -6,7 +6,7 @@ use super::model::{
 };
 use super::request::{
     Accept, Action, Actor, Append, Call, Checkpoint, Dispose, Observe, Open, Prepare, Read, Repair,
-    Settle, SettleOutcome, token_hash,
+    Settle, SettleOutcome, WorkerScope, token_hash,
 };
 use super::wake::{WakeKind, WakePlan, render};
 use super::{
@@ -545,6 +545,7 @@ fn new_instance(
         own_entries: 0,
         last_own_sequence: None,
         opened_count: 0,
+        admission: prepare.admission.clone(),
         created_ms: now_ms,
         updated_ms: now_ms,
     }
@@ -671,6 +672,19 @@ fn prepare_successor(
             "handoff_incomplete",
             "the predecessor handoff is incomplete; inspect and repair it before creating a successor",
         ));
+    }
+    if let (Some(prev), Some(next)) = (&previous.admission, &prepare.admission) {
+        let same_target = match (&prev.scope, &next.scope) {
+            (WorkerScope::RoomOnly(_), WorkerScope::RoomOnly(_)) => true,
+            (WorkerScope::Project(a), WorkerScope::Project(b)) => a.project_root == b.project_root,
+            _ => false,
+        };
+        if !same_target {
+            return Err(refused(
+                "admission_scope_mismatch",
+                "a successor must preserve its predecessor's project binding",
+            ));
+        }
     }
     let reservation_key = reservation_key(prepare);
     if writer.state.books.iter().any(|book| {
@@ -856,6 +870,7 @@ fn open_reservation(
         "lastSequence": plan.last_sequence,
         "handoffRequests": instance.handoff_requests,
         "pendingOperations": pending_json(&book_state.operations),
+        "admission": instance.admission,
     });
     Ok(Step {
         effects: writer.effects,

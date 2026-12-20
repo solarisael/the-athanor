@@ -20,19 +20,34 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-20
+
 ### Added
+- Shared adapter core (`adapters/core`) and Google Antigravity Level 2 adapter (`adapters/antigravity`) with `SessionStart`, `PreInvocation`, and `Stop` hooks, transcript parsing, and idempotent room wiring alongside `adapters/house-mcp`.
+- Custom OMP/Tern `pi-tui` renderers for every Athanor row, notice, and warning (`adapters/omp`), with real-fault warning promotion.
+- Schema 52 (`substrate/migrations/0052_worker_lifecycle_admission.sql`) adds `worker_lifecycle.instance_admissions` so verified project admissions persist with the Host reservation across OMP worker threads (`w1`+).
 - Pin lessons by Recall mode across lesson families. Jev selects only contextual lessons. Approved guards follow mode changes and also run in workers. See [House Lessons](docs/LESSONS.md#automatic-delivery-in-omp).
 - The OMP project gate recognizes multi-file edits with `@@:open` headers.
 - The OMP adapter has a compat watch: `adapters/omp/compat/watch.ts` and a systemd user timer. On one Linux machine, the watch runs both OMP compatibility checks against `origin/main` when the `omp` executable or `origin/main` changes. Each run writes a dated receipt to `<dataRoot>/omp-watch/`. A red run opens one GitHub issue with the OMP version in its title, and each room session gets one notice until a green run. `OMP_WATCH_HOUSE` copies the newest receipt to a House on another machine. The watch does not update OMP.
 
 ### Changed
-- `bun run test:omp-compat` now has 31 checks. In a real OMP, it asks the block lesson guard about a write with a block rule and about a clean write. It also checks the session parts that the boat door and the session exit use, and the names of the two subagent channels. `adapters/omp/README.md` lists each private part of OMP that the adapter uses, with its check.
+- Redesigned memory and Presence injection (`#122`): Channel 1 appends a frozen session-level `system_prompt_appendix` once per session (refreshed only on `presence-pulse.md` change, mode change, or compaction) and Channel 2 delivers a compact, deduplicated observational `turn_message` without per-call `pi.on("context")` re-splicing.
+- Replaced the single N-way `ILIKE` Recall content-lane query with a single-transaction three-stage pipeline (`crates/akasha/src/recall/content_lane.rs`, `trgm.rs`): parallel scoped scan (`SET LOCAL parallel_tuple_cost = 0`), off-reactor `spawn_blocking` SIMD `ILIKE` + `O(N)` two-pointer pruned `word_similarity` pre-filter, and same-transaction PostgreSQL hydration and verification. Multi-term queries drop from 1.9–4.1 s to 220–270 ms with identical scores and ordering.
+- Scoped `recall_policy` per session in the Host with room-default fallback and added SHA-256 mid-session reload of `presence-pulse.md`.
+- Removed prompt-cache, truncation, schema, and cognitive wording defects across Host, Hearth, AKASHA, Orihon, and adapters; excluded five OMP-only tools (`date`, `unfold`, `house_dispatch`, `familiar_dispatch`, `house_routing_mode`) from `adapters/house-mcp`.
+- `bun run test:omp-compat` now has 34 checks, including OMP 19.8.6 `AgentSession.proposeHeadRefresh` support (with fallback to `refreshBaseSystemPrompt`), foreign-cwd House tool probes, message renderer probes, and block lesson guard checks. `adapters/omp/README.md` lists each private part of OMP that the adapter uses, with its check.
 
 ### Fixed
+- Subagents 9+ spilling onto OMP worker thread `w1` now open cleanly using the Host-authenticated `WorkerAdmission` record instead of failing with `Worker reservation has no verified project binding`; unverified, forged, or mismatched bindings stay refused.
+- `orihon_date` and live-tree `orihon_zoom` now return `orihon_not_live` outside Orihon `fold` mode; OMP gates `zoom`, `date`, and `unfold` to `fold` mode without churning active tools across turns; `fold`-mode sessions now survive `/handoff` and `before_agent_start`-bypassed idle wakes with `LIVE_INSTRUCTIONS` and `markViewCache` intact.
+- `athanor move` rewrites mid-sentence `@` references that resolve in the vault and atomically migrates the room's OMP session folder.
+- Marked non-local path parameters (`remember`, `anamnesis_write`, `canon_write`, `home_resources`, `home_resource_write`) with `x-omp-path: false` so House tools run cleanly from foreign working directories.
+- Added read-only OAuth pool preflight and clean pre-request worker handoff retirement for dead pinned account pools (`#100`), honest projection names and retryable semantics (`#93`), and `google-interactions` / Gemini wire-shape support in staged workers and the parent-lessons gate (`#117`, `#130`).
 - `/handoff` hands off again on OMP 19. OMP 19.0 removed the method that the boat door called, so the command cast a paper boat and then compacted nothing.
 - The boat line now uses the compaction threshold that OMP reports for the active model. Before this change, the adapter calculated its own threshold, and on a window of 1,000,000 tokens the line was after the point where OMP compacts.
 - A Gu worker result that hands bash jobs to its parent is no longer replaced by its projection. Before this change, the parent did not see the `<handed-off-jobs>` list.
 - `bun run test:omp-compat` and `bun run test:omp-cutover` start again on OMP 19.2.0 and later, which refuse `--no-tools` together with `--extension`.
+- Refreshed `package-lock.json` so the Public Pages CI job passes `npm ci --ignore-scripts`.
 
 ## [0.7.1] - 2026-12-07
 

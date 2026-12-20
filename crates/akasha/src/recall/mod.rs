@@ -10,6 +10,7 @@ mod semantic;
 mod semantic_vocabulary;
 mod temporal;
 mod thread_neighbors;
+mod trgm;
 
 pub use content_lane::explain_content_lane_for_test;
 pub use semantic_vocabulary::refresh_semantic_vocabulary;

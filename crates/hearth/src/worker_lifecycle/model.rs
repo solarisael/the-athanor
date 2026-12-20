@@ -1,3 +1,4 @@
+use super::request::WorkerAdmission;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -115,6 +116,8 @@ pub struct InstanceRecord {
     pub own_entries: i64,
     pub last_own_sequence: Option<i64>,
     pub opened_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<WorkerAdmission>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }

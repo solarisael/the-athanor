@@ -31,7 +31,8 @@ pub use model::{
 };
 pub use request::{
     Accept, Action, Actor, Append, Call, Checkpoint, Dispose, Inspect, Observe, Open,
-    PredecessorRef, Prepare, Read, Repair, Retained, Settle, SettleOutcome, Target, token_hash,
+    PredecessorRef, Prepare, ProjectScope, Read, Repair, Retained, RoomOnlyScope, Settle,
+    SettleOutcome, StagePacketRef, Target, WorkerAdmission, WorkerScope, token_hash,
 };
 pub use wake::{WakeKind, WakePlan};
 

@@ -11,6 +11,7 @@
 // never lets a child run untracked.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { hostSessionIdentity, type HostBinding } from "./host.ts";
 import { OrganError, organFailure, requestOrgan } from "./organ.ts";
@@ -20,14 +21,15 @@ import { conversationText } from "./text.ts";
 import { parentContextRequest } from "./recall.ts";
 import { registerHouseTool } from "./tools.ts";
 import {
-  admissionReader, hasScopeHeader, openStagePacket, requireProviderPacket, requireStageTransport, resolveWorkerScope,
-  scopedAssignment, splitWorkerScope, stagedWorkspace, type WorkerAdmission,
+  admissionReader, hasScopeHeader, openStagePacket, parseWorkerAdmission, requireProviderPacket, requireStageTransport,
+  resolveWorkerScope, sameWorkerAdmission, scopedAssignment, splitWorkerScope, stagedWorkspace, type WorkerAdmission,
 } from "./worker-scope.ts";
 
 export const WORKER_LIFECYCLE_ENTRY = "athanor-worker-lifecycle";
 export const WORKER_WAKE_MESSAGE = "athanor-worker-wake";
 export const WORKER_NOTICE_MESSAGE = "athanor-worker-lifecycle-notice";
 const FAMILIAR_LESSONS_MESSAGE = "athanor-familiar-lessons";
+const WORKER_REQUEST_SENT_EVENT = "athanor:worker:request-sent";
 
 // Each lifecycle request stays far below OMP's 30 s extension handler budget:
 // a timed-out tool_call handler blocks, but a timed-out context handler is
@@ -349,6 +351,56 @@ function sessionKey(ctx: any): string {
   return hostSessionIdentity(ctx);
 }
 
+function readTokenRoomFromSession(sessionFile: string, tokenHash: string): { room: string; spirit: string } | null {
+  try {
+    const lines = readFileSync(sessionFile, "utf8").split(/\r?\n/);
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const line = lines[index];
+      if (!line || !line.includes(WORKER_LIFECYCLE_ENTRY)) continue;
+      let entry: any;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (entry?.type !== "custom" || entry.customType !== WORKER_LIFECYCLE_ENTRY || entry.data?.stage !== "pending") continue;
+      const reservation = entry.data.reservation;
+      if (typeof reservation?.token !== "string" || sha256(reservation.token) !== tokenHash) continue;
+      const room = text(reservation?.binding?.room);
+      const spirit = text(reservation?.binding?.spirit);
+      if (room && spirit) return { room, spirit };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Cross-thread route hint for a worker whose parent ran via `/spirit <room>` or
+ * from another cwd: walks parent `<dir>.jsonl` transcripts to recover only the
+ * Host `{ room, spirit }` route for this token hash. Project admission is never
+ * read from disk here; the Host delivers it after authenticating `open`.
+ */
+function parentTokenRoom(ctx: any, tokenHash: string): { room: string; spirit: string } | null {
+  let sessionFile = "";
+  try {
+    sessionFile = text(ctx?.sessionManager?.getSessionFile?.());
+  } catch {
+    return null;
+  }
+  if (!sessionFile) return null;
+  let current = path.resolve(sessionFile);
+  for (let depth = 0; depth < 8; depth++) {
+    const parent = `${path.dirname(current)}.jsonl`;
+    if (parent === current || !existsSync(parent)) break;
+    const found = readTokenRoomFromSession(parent, tokenHash);
+    if (found) return found;
+    current = parent;
+  }
+  return null;
+}
+
 // An ordinary harness session (no attached or launched home) keeps OMP's own
 // task and worker behaviour: the House worker protocol never engages. A
 // selected home that is unreachable still counts as a House session, so its
@@ -361,7 +413,10 @@ function ordinarySession(ctx: any, prompt?: string): boolean {
     if (state?.worker || state?.workerFailure) return false;
     if (prompt === undefined) return true;
     const marker = parseEnrollmentMarker(prompt);
-    if (marker.kind === "valid" && slotsByToken.has(sha256(marker.token))) return false;
+    if (marker.kind === "valid") {
+      const hash = sha256(marker.token);
+      if (slotsByToken.has(hash) || parentTokenRoom(ctx, hash) !== null) return false;
+    }
     return !ctx.sessionManager?.getEntries?.().some((entry: any) =>
       entry?.type === "custom" && entry.customType === WORKER_LIFECYCLE_ENTRY && entry.data?.stage === "bound");
   } catch {
@@ -781,6 +836,7 @@ export function installWorkerLifecycle(pi: any): void {
       agentName: reservation.agentName,
       task: reservation.task,
       token: reservation.token,
+      admission: reservation.admission,
       ...(reservation.predecessor ? { predecessor: reservation.predecessor } : {}),
     });
     requireStrings("prepare", prepared, ["swarmId", "bookId", "instanceId"]);
@@ -1011,6 +1067,14 @@ export function installWorkerLifecycle(pi: any): void {
     return bySession ? slotRegistry.get(bySession) : undefined;
   }
 
+  pi.events?.on?.(WORKER_REQUEST_SENT_EVENT, (payload: unknown) => {
+    if (!payload || typeof payload !== "object") return;
+    const hash = text((payload as Record<string, unknown>).tokenHash);
+    const slotKey = hash ? slotsByToken.get(hash) : undefined;
+    const slot = slotKey ? slotRegistry.get(slotKey) : undefined;
+    if (slot) slot.requestSent = true;
+  });
+
   pi.events?.on?.("task:subagent:lifecycle", (payload: unknown) => {
     if (!payload || typeof payload !== "object" || handledLifecycle.has(payload)) return;
     const event = payload as Record<string, any>;
@@ -1107,11 +1171,12 @@ export function installWorkerLifecycle(pi: any): void {
 
   async function openWorker(ctx: any, state: SessionState, token: string, resume: WorkerState | null): Promise<Record<string, any>> {
     state.packetDelivered = false;
-    const slotKey = slotsByToken.get(sha256(token));
+    const tokenHash = sha256(token);
+    const slotKey = slotsByToken.get(tokenHash);
     const record = slotKey ? slotRegistry.get(slotKey) : undefined;
-    const admission = resume?.admission ?? record?.reservation.admission;
-    state.projectPacket = openStagePacket(admission);
-    const known = resume?.binding ?? tokenRooms.get(sha256(token));
+    const localAdmission = resume?.admission ?? record?.reservation.admission;
+    if (localAdmission) state.projectPacket = openStagePacket(localAdmission);
+    const known = resume?.binding ?? tokenRooms.get(tokenHash) ?? parentTokenRoom(ctx, tokenHash);
     const currentHome = roomContext(ctx);
     if (known && currentHome && (currentHome.room !== known.room || currentHome.spirit !== known.spirit)) {
       throw new Error("The child's current House binding differs from the enrollment.");
@@ -1121,7 +1186,7 @@ export function installWorkerLifecycle(pi: any): void {
     const opened = await lifecycleRequest(binding, "open", {
       requestId: resume
         ? lifecycleRequestId("resume", resume.instanceId, randomUUID())
-        : lifecycleRequestId("open", sha256(token).slice(0, 32), binding.session),
+        : lifecycleRequestId("open", tokenHash.slice(0, 32), binding.session),
       token,
       agentId: text(ctx?.agent?.id),
       agentName: text(ctx?.agent?.name),
@@ -1130,8 +1195,15 @@ export function installWorkerLifecycle(pi: any): void {
       ...(transcriptPath ? { transcriptPath } : {}),
     });
     requireStrings("open", opened, ["swarmId", "bookId", "instanceId"]);
-    // Validate before the binding is persisted: a restored binding must never lack its lessons.
+    // Validate before the binding is persisted: a restored binding must never
+    // lack its role lessons or verified project admission.
     const lessons = requireFamiliarLessons(opened);
+    const hostAdmission = parseWorkerAdmission(opened.admission);
+    if (localAdmission && hostAdmission && !sameWorkerAdmission(localAdmission, hostAdmission)) {
+      throw new OrganError("worker_lifecycle open returned a different project binding than reserved", "outcome_unknown", false, { action: "open" });
+    }
+    const admission = hostAdmission ?? localAdmission;
+    state.projectPacket = openStagePacket(admission);
     const openedState = lifecycleState("open", opened.state);
     const worker = resume ?? emptyWorker(token, binding, { swarmId: opened.swarmId, bookId: opened.bookId, instanceId: opened.instanceId });
     if (resume && (resume.bookId !== opened.bookId || resume.instanceId !== opened.instanceId)) {
@@ -1367,9 +1439,11 @@ export function installWorkerLifecycle(pi: any): void {
       }
       if (await providerGate(ctx, state)) {
         state.packetDelivered = true;
-        const slotKey = slotsByToken.get(sha256(state.worker.token));
+        const tokenHash = sha256(state.worker.token);
+        const slotKey = slotsByToken.get(tokenHash);
         const slot = slotKey ? slotRegistry.get(slotKey) : undefined;
         if (slot) slot.requestSent = true;
+        else pi.events?.emit?.(WORKER_REQUEST_SENT_EVENT, { tokenHash });
         if (payload !== event.payload) return payload;
       } else ctx.abort();
     } catch (error) {

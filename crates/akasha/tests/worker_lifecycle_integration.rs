@@ -14,6 +14,8 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const MIGRATION: &str = include_str!("../../../substrate/migrations/0034_worker_lifecycle.sql");
+const ADMISSION_MIGRATION: &str =
+    include_str!("../../../substrate/migrations/0052_worker_lifecycle_admission.sql");
 
 fn isolated_database_url() -> String {
     let url = std::env::var("ATHANOR_SUBSTRATE_TEST_DATABASE_URL")
@@ -48,7 +50,13 @@ async fn migrated() -> TestResult<PgPool> {
         .await?;
     let applied = async {
         sqlx::raw_sql(MIGRATION).execute(&mut *connection).await?;
-        sqlx::raw_sql(MIGRATION).execute(&mut *connection).await
+        sqlx::raw_sql(MIGRATION).execute(&mut *connection).await?;
+        sqlx::raw_sql(ADMISSION_MIGRATION)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::raw_sql(ADMISSION_MIGRATION)
+            .execute(&mut *connection)
+            .await
     }
     .await;
     sqlx::query("SELECT pg_advisory_unlock(hashtext('worker_lifecycle_integration'))")
@@ -523,5 +531,116 @@ async fn familiar_starts_carry_whole_tagged_coding_lessons_or_refuse() -> TestRe
     let opened = room.call(&pool, "child-2", "open-executor", open).await?;
     assert_eq!(opened["wake"]["kind"], "opening");
     assert_eq!(opened["familiarLessons"]["ids"], json!([3, 5, 15]));
+    Ok(())
+}
+
+// Kills: PostgreSQL dropping worker_lifecycle.instance_admissions on prepare,
+// failing to hydrate admission on open/resume from a separate worker isolate,
+// fabricating admission when prepare carried none, or leaving admission rows
+// orphaned after whole-swarm disposal.
+#[tokio::test]
+#[ignore = "requires ATHANOR_SUBSTRATE_TEST_DATABASE_URL; uses its own house id"]
+async fn admission_persists_through_postgres_and_null_stays_unverified() -> TestResult {
+    let pool = migrated().await?;
+    let room = Room::new();
+    let staged_admission = json!({
+        "scope": { "projectRoot": "/tmp/the-athanor-w1-proof", "stages": ["build", "prove"] },
+        "packet": {
+            "file": "/tmp/the-athanor-w1-proof/.athanor-stage-packet.md",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+    });
+    let tok_staged = token(&room, 's');
+    let prepared = room
+        .call(
+            &pool,
+            "parent",
+            "prep-staged",
+            json!({
+                "action": "prepare",
+                "swarmKey": "toolcall-w1",
+                "slotKey": "9",
+                "agentName": "task",
+                "task": "run on w1",
+                "token": tok_staged,
+                "admission": staged_admission
+            }),
+        )
+        .await?;
+    let opened = room
+        .call(
+            &pool,
+            "child-w1",
+            "open-staged",
+            json!({"action": "open", "token": tok_staged, "agentId": "9-task", "agentName": "task"}),
+        )
+        .await?;
+    assert_eq!(opened["admission"], staged_admission);
+    let resumed = room
+        .call(
+            &pool,
+            "child-w1",
+            "resume-staged",
+            json!({"action": "open", "token": tok_staged, "agentId": "9-task", "agentName": "task"}),
+        )
+        .await?;
+    assert_eq!(resumed["wake"]["kind"], "resume");
+    assert_eq!(resumed["admission"], staged_admission);
+
+    // Negative control: a reservation without admission stays null on open.
+    let tok_bare = token(&room, 'n');
+    room.call(
+        &pool,
+        "parent",
+        "prep-bare",
+        json!({
+            "action": "prepare",
+            "swarmKey": "toolcall-w1",
+            "slotKey": "10",
+            "agentName": "task",
+            "task": "bare reservation",
+            "token": tok_bare
+        }),
+    )
+    .await?;
+    let opened_bare = room
+        .call(
+            &pool,
+            "child-bare",
+            "open-bare",
+            json!({"action": "open", "token": tok_bare, "agentId": "10-task", "agentName": "task"}),
+        )
+        .await?;
+    assert_eq!(opened_bare["admission"], Value::Null);
+
+    // Disposal cascades the companion admission row.
+    room.call(
+        &pool,
+        "parent",
+        "settle-staged",
+        json!({"action": "settle", "bookId": prepared["bookId"], "instanceId": prepared["instanceId"], "outcome": "completed", "report": {}}),
+    )
+    .await?;
+    room.call(
+        &pool,
+        "parent",
+        "settle-bare",
+        json!({"action": "settle", "bookId": opened_bare["bookId"], "instanceId": opened_bare["instanceId"], "outcome": "completed", "report": {}}),
+    )
+    .await?;
+    room.call(
+        &pool,
+        "parent",
+        "dispose-w1",
+        json!({"action": "dispose", "swarmId": prepared["swarmId"], "discardReason": "proof complete"}),
+    )
+    .await?;
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM worker_lifecycle.instance_admissions WHERE instance_id = $1",
+    )
+    .bind(prepared["instanceId"].as_str().unwrap())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(remaining, 0);
     Ok(())
 }

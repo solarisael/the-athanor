@@ -5,6 +5,14 @@
 import { OrganError, requestOrgan } from "../organ.ts";
 import { roomBinding } from "../room.ts";
 import { hostSessionIdentity } from "../host.ts";
+import { BOAT_REQUEST } from "../boat-door.ts";
+import {
+  appendSystemPromptAppendix,
+  cachedSystemPromptAppendix,
+  ensureProviderPayloadSystemPart,
+  isAdvisorPayload,
+  isCompactionSummarizerPayload,
+} from "../session-context.ts";
 import { currentTurnOrigin, generatedTurnKey, turnKeysByMessage, type TurnOrigin } from "../turn-origin.ts";
 import { childResolver, errorDetail, notify, preparationTimeout, type OrihonCapture } from "./index.ts";
 import { isPage, lastSourceIdBefore, message as entryMessage, textContent, type Entry } from "./source.ts";
@@ -36,6 +44,9 @@ type Loop = {
   firstPage: { timestamp: number; text: string } | null;
   view: Array<Record<string, unknown>>;
   cacheAnchor: string | null;
+  // Set when an idle wake bypassed before_agent_start, so before_provider_request
+  // appends LIVE_INSTRUCTIONS to the wire payload matching prefix.system.
+  backstopInstructions: string | null;
 };
 
 // OMP's own standing notices: independently authoritative harness context the
@@ -135,11 +146,46 @@ export function keepPrior(message: any): boolean {
   return message?.role === "custom" && message.display !== true && HARNESS_NOTICES.has(String(message.customType ?? ""));
 }
 
+function boatRequestKey(message: any): string | null {
+  if (!message || message.role !== "custom" || message.customType !== BOAT_REQUEST) return null;
+  const sayId = typeof message.details?.sayId === "string" ? message.details.sayId.trim() : "";
+  if (sayId) return `${BOAT_REQUEST}:${sayId}`;
+  const stamp = typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
+    ? String(message.timestamp)
+    : Bun.hash(textContent(message.content)).toString(36);
+  return `${BOAT_REQUEST}:${stamp}`;
+}
+
+function liveTurnKeys(messages: any[]): Map<any, string> {
+  const keys = turnKeysByMessage(messages);
+  for (const message of messages) {
+    const boatKey = boatRequestKey(message);
+    if (boatKey) keys.set(message, boatKey);
+  }
+  return keys;
+}
+
+// Recognize trailing `athanor-boat-before-handoff` locally for live turns
+// without promoting it into `GENERATED_TURN_ORIGINS` (boat turns are internal
+// handoff prep, not room Recall/Presence work turns).
+function liveTurnOrigin(messages: any[], prompt: string | null): TurnOrigin | null {
+  const standard = currentTurnOrigin(messages, prompt);
+  if (prompt) return standard;
+  const standardIndex = standard ? messages.indexOf(standard.message) : -1;
+  for (let index = messages.length - 1; index > standardIndex; index -= 1) {
+    if (boatRequestKey(messages[index])) {
+      return { message: messages[index], native: false };
+    }
+  }
+  return standard;
+}
+
 // The session entry this turn answers, or null for an ephemeral side turn
 // (/btw) whose question OMP never persists. A persisted page is matched by
 // timestamp and text; the newest page matches by text alone.
 function originEntry(entries: Entry[], origin: TurnOrigin): Entry | null {
-  const wanted = origin.native
+  const isBoat = Boolean(boatRequestKey(origin.message));
+  const wanted = origin.native || isBoat
     ? { timestamp: origin.message.timestamp, text: textContent(origin.message.content) }
     : { key: generatedTurnKey(origin.message) };
   let newestPage: Entry | null = null;
@@ -147,7 +193,11 @@ function originEntry(entries: Entry[], origin: TurnOrigin): Entry | null {
     const entry = entries[index];
     const value = entryMessage(entry);
     if (!value) continue;
-    if (origin.native) {
+    if (isBoat) {
+      if (value.role !== "custom" || value.customType !== BOAT_REQUEST) continue;
+      if (value.timestamp === wanted.timestamp && textContent(value.content) === wanted.text) return entry;
+      if (textContent(value.content) === wanted.text) newestPage ??= entry;
+    } else if (origin.native) {
       if (!isPage(entry)) continue;
       newestPage ??= entry;
       if (value.timestamp === wanted.timestamp && textContent(value.content) === wanted.text) return entry;
@@ -155,7 +205,7 @@ function originEntry(entries: Entry[], origin: TurnOrigin): Entry | null {
       return entry;
     }
   }
-  if (origin.native && newestPage && textContent(entryMessage(newestPage).content) === wanted.text) return newestPage;
+  if ((origin.native || isBoat) && newestPage && textContent(entryMessage(newestPage).content) === wanted.text) return newestPage;
   return null;
 }
 
@@ -279,10 +329,10 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
   }
 
   async function openLoop(ctx: any, key: string, messages: any[], token: symbol, deadline: number): Promise<{ loop: Loop; originIndex: number }> {
-    const origin = currentTurnOrigin(messages, activePrompt(ctx));
+    const origin = liveTurnOrigin(messages, activePrompt(ctx));
     if (!origin) throw new Error("this turn's first message could not be identified");
     const originIndex = messages.indexOf(origin.message);
-    const originKey = turnKeysByMessage(messages).get(origin.message);
+    const originKey = liveTurnKeys(messages).get(origin.message);
     if (originIndex < 0 || !originKey) throw new Error("this turn's first message has no stable key");
     const before = capture.identity(ctx);
     if (!before) throw new Error("the room detached before the turn opened");
@@ -290,9 +340,23 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
     const prepared = await capture.captureNow(ctx, { ...(boundary ? { stopBeforeEntryId: boundary.id } : {}), deadline });
     if (!prepared?.scope || !prepared.state || prepared.mode.mode !== "fold") throw new Error("this session is no longer live");
     const instructions = prepared.mode.instructions ?? "";
-    const system = ctx.getSystemPrompt?.();
-    if (!Array.isArray(system) || !system.includes(instructions)) {
+    const baseSystem = ctx.getSystemPrompt?.();
+    if (!instructions.trim() || !Array.isArray(baseSystem)) {
       throw new Error("the Orihon instructions are not in this request's system prompt");
+    }
+    let system = baseSystem;
+    let backstopInstructions: string | null = null;
+    if (!system.includes(instructions)) {
+      // Idle wakes (after-handoff, boat-before-handoff, chat-say, knock, restart)
+      // bypass before_agent_start. Mirror the wire backstop order so the compactor
+      // prefix stays byte-aligned with what before_provider_request sends.
+      const appendix = cachedSystemPromptAppendix(`${prepared.binding.room}\0${prepared.binding.session}`);
+      if (appendix?.text.trim()) {
+        const withAppendix = appendSystemPromptAppendix(system, appendix.text);
+        if (Array.isArray(withAppendix)) system = withAppendix;
+      }
+      system = [...system, instructions];
+      backstopInstructions = instructions;
     }
     const model = ctx?.model && typeof ctx.model.provider === "string" && typeof ctx.model.id === "string"
       ? { provider: ctx.model.provider, id: ctx.model.id } : null;
@@ -310,6 +374,7 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
     const loop: Loop = {
       originKey, firstPage: firstPageAfter(prepared.entries, prepared.state.baselineId),
       view: viewMessages(receipt, null), cacheAnchor: receipt.chat.blocks.at(-1) ?? null,
+      backstopInstructions,
     };
     if (currentToken(ctx, token)) {
       loops.set(key, loop);
@@ -330,8 +395,8 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
     messages = messages.filter((entry) => entry?.role !== "compactionSummary" || entry.summary !== ORIHON_COMPACTION_NOTE);
     const loop = loops.get(key);
     if (loop) {
-      const keys = turnKeysByMessage(messages);
-      const current = currentTurnOrigin(messages, activePrompt(ctx));
+      const keys = liveTurnKeys(messages);
+      const current = liveTurnOrigin(messages, activePrompt(ctx));
       const sameTurn = !current || keys.get(current.message) === loop.originKey;
       const originIndex = messages.findIndex((entry) => keys.get(entry) === loop.originKey);
       if (sameTurn && originIndex >= 0) return replaced(loop, messages, originIndex);
@@ -406,6 +471,10 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
   // Registered last, so the generic context hook has anchored this turn's own blocks first.
   pi.on("context", async (event: any, ctx: any) => {
     const session = hostSessionIdentity(ctx);
+    // Idle wakes (after-handoff, chat-say, knock, restart, boat-before-handoff)
+    // bypass before_agent_start; mark the loop active here so before_provider_request
+    // enforces the fail-closed gate, injects backstop instructions, and pins cache.
+    if (ctx?.agent?.kind !== "sub" || taskChild(ctx)) loopActive.add(session);
     const token = Symbol(session);
     const deadline = Date.now() + TURN_TIMEOUT_MS;
     preparedRequests.delete(session);
@@ -441,8 +510,10 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
     const session = hostSessionIdentity(ctx);
 
     if (!loopActive.has(session)) return undefined;
+    if (isCompactionSummarizerPayload(event?.payload) || isAdvisorPayload(event?.payload)) return undefined;
 
     let anchor: string | null = null;
+    let backstopInstructions: string | null = null;
     try {
       const preparation = preparations.get(session);
       const prepared = preparation ? await within(preparation.promise, 20_000) : false;
@@ -459,7 +530,9 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
         if (!key) return undefined;
 
         required = true;
-        anchor = loops.get(key)?.cacheAnchor ?? null;
+        const loop = loops.get(key);
+        anchor = loop?.cacheAnchor ?? null;
+        backstopInstructions = loop?.backstopInstructions ?? null;
       }
       if (required && (!prepared || !preparation || !currentToken(ctx, preparation.token))) {
         throw new Error("this provider request has no completed live-view preparation");
@@ -470,13 +543,27 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
       refuse(ctx, error);
       return undefined;
     }
-    const observed = wireTools(event?.payload, ctx?.model?.api);
+    let current = event?.payload;
+    let changed = false;
+
+    const observed = wireTools(current, ctx?.model?.api);
     if (observed) observations.set(session, observed);
 
-    if (ctx?.model?.api !== "anthropic-messages") return undefined;
-    const result = markViewCache(event?.payload, anchor);
-    if (result.reason) console.warn(`[athanor] Orihon cache boundary unavailable: ${result.reason}`);
-    return result.changed ? event.payload : undefined;
+    if (backstopInstructions) {
+      const withInstructions = ensureProviderPayloadSystemPart(current, ctx?.model?.api, backstopInstructions);
+      if (withInstructions !== undefined) {
+        current = withInstructions;
+        changed = true;
+      }
+    }
+
+    if (ctx?.model?.api === "anthropic-messages") {
+      const result = markViewCache(current, anchor);
+      if (result.reason) console.warn(`[athanor] Orihon cache boundary unavailable: ${result.reason}`);
+      if (result.changed) changed = true;
+    }
+
+    return changed ? current : undefined;
   });
 
   // The observed tool list outlives the turn: the next turn's prefix is built before its own

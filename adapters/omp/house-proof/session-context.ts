@@ -223,12 +223,18 @@ export type ParsedDoorPrompt = {
 
 const APPENDIX_MARKER = "## Room identity\n- Room:";
 
-function replaceOrAppendString(base: string, appendixText: string): string | undefined {
+function replaceOrAppendString(
+  base: string,
+  appendixText: string,
+  marker: string | null = APPENDIX_MARKER,
+): string | undefined {
   if (base.includes(appendixText)) return undefined;
-  const markerIndex = base.indexOf(APPENDIX_MARKER);
-  if (markerIndex !== -1) {
-    const prefix = base.slice(0, markerIndex).trimEnd();
-    return prefix.length > 0 ? `${prefix}\n\n${appendixText}` : appendixText;
+  if (marker !== null) {
+    const markerIndex = base.indexOf(marker);
+    if (markerIndex !== -1) {
+      const prefix = base.slice(0, markerIndex).trimEnd();
+      return prefix.length > 0 ? `${prefix}\n\n${appendixText}` : appendixText;
+    }
   }
   return base.length > 0 ? `${base}\n\n${appendixText}` : appendixText;
 }
@@ -314,14 +320,21 @@ function contentIncludes(content: unknown, needle: string): boolean {
   return content.some((part: any) => typeof part?.text === "string" && part.text.includes(needle));
 }
 
-function patchAnthropicSystem(wire: Record<string, any>, api: string | undefined, appendixText: string): Record<string, any> | undefined {
+function patchAnthropicSystem(
+  wire: Record<string, any>,
+  api: string | undefined,
+  appendixText: string,
+  marker: string | null,
+): Record<string, any> | undefined {
   if (Array.isArray(wire.system)) {
     if (wire.system.some((block: any) => typeof block?.text === "string" && block.text.includes(appendixText))) {
       return undefined;
     }
-    const existingIndex = wire.system.findIndex((block: any) => typeof block?.text === "string" && block.text.includes(APPENDIX_MARKER));
+    const existingIndex = marker === null
+      ? -1
+      : wire.system.findIndex((block: any) => typeof block?.text === "string" && block.text.includes(marker));
     if (existingIndex !== -1) {
-      const replaced = replaceOrAppendString(wire.system[existingIndex].text, appendixText);
+      const replaced = replaceOrAppendString(wire.system[existingIndex].text, appendixText, marker);
       if (replaced === undefined) return undefined;
       const nextSystem = [...wire.system];
       nextSystem[existingIndex] = { ...wire.system[existingIndex], text: replaced };
@@ -331,7 +344,7 @@ function patchAnthropicSystem(wire: Record<string, any>, api: string | undefined
   }
 
   if (typeof wire.system === "string") {
-    const replaced = replaceOrAppendString(wire.system, appendixText);
+    const replaced = replaceOrAppendString(wire.system, appendixText, marker);
     return replaced === undefined ? undefined : { ...wire, system: replaced };
   }
 
@@ -342,7 +355,12 @@ function patchAnthropicSystem(wire: Record<string, any>, api: string | undefined
   return undefined;
 }
 
-function patchResponsesPayload(wire: Record<string, any>, api: string | undefined, appendixText: string): Record<string, any> | undefined {
+function patchResponsesPayload(
+  wire: Record<string, any>,
+  api: string | undefined,
+  appendixText: string,
+  marker: string | null,
+): Record<string, any> | undefined {
   // Chained Responses / Codex WebSocket frames extend a server-side response
   // that already holds the root system prefix; never mutate `instructions` or
   // re-insert developer items mid-chain.
@@ -352,8 +370,8 @@ function patchResponsesPayload(wire: Record<string, any>, api: string | undefine
 
   if (typeof wire.instructions === "string") {
     if (wire.instructions.includes(appendixText)) return undefined;
-    if (wire.instructions.includes(APPENDIX_MARKER)) {
-      const replaced = replaceOrAppendString(wire.instructions, appendixText);
+    if (marker !== null && wire.instructions.includes(marker)) {
+      const replaced = replaceOrAppendString(wire.instructions, appendixText, marker);
       return replaced === undefined ? undefined : { ...wire, instructions: replaced };
     }
   }
@@ -371,24 +389,24 @@ function patchResponsesPayload(wire: Record<string, any>, api: string | undefine
 
       if (!isSystemRole && !isLeadingTools) break;
       if (isSystemRole && contentIncludes(item.content, appendixText)) return undefined;
-      if (isSystemRole && contentIncludes(item.content, APPENDIX_MARKER)) existingIndex = prefixEnd;
+      if (marker !== null && isSystemRole && contentIncludes(item.content, marker)) existingIndex = prefixEnd;
       if (isSystemRole) lastDeveloper = item;
       prefixEnd += 1;
     }
   }
 
-  if (input && existingIndex !== -1) {
+  if (input && existingIndex !== -1 && marker !== null) {
     const target = input[existingIndex];
     const nextItem = Array.isArray(target.content)
       ? {
           ...target,
           content: target.content.map((part: any) =>
-            typeof part?.text === "string" && part.text.includes(APPENDIX_MARKER)
-              ? { ...part, text: replaceOrAppendString(part.text, appendixText) ?? part.text }
+            typeof part?.text === "string" && part.text.includes(marker)
+              ? { ...part, text: replaceOrAppendString(part.text, appendixText, marker) ?? part.text }
               : part,
           ),
         }
-      : { ...target, content: replaceOrAppendString(String(target.content ?? ""), appendixText) ?? appendixText };
+      : { ...target, content: replaceOrAppendString(String(target.content ?? ""), appendixText, marker) ?? appendixText };
     const nextInput = [...input];
     nextInput[existingIndex] = nextItem;
     return { ...wire, input: nextInput };
@@ -421,9 +439,13 @@ function patchResponsesPayload(wire: Record<string, any>, api: string | undefine
   return undefined;
 }
 
-function patchGoogleInstructionField(instruction: unknown, appendixText: string): { changed: boolean; value: unknown } {
+function patchGoogleInstructionField(
+  instruction: unknown,
+  appendixText: string,
+  marker: string | null,
+): { changed: boolean; value: unknown } {
   if (typeof instruction === "string") {
-    const replaced = replaceOrAppendString(instruction, appendixText);
+    const replaced = replaceOrAppendString(instruction, appendixText, marker);
     return replaced === undefined ? { changed: false, value: instruction } : { changed: true, value: replaced };
   }
 
@@ -434,9 +456,11 @@ function patchGoogleInstructionField(instruction: unknown, appendixText: string)
       return { changed: false, value: instruction };
     }
 
-    const existingIndex = parts.findIndex((part) => typeof part?.text === "string" && part.text.includes(APPENDIX_MARKER));
+    const existingIndex = marker === null
+      ? -1
+      : parts.findIndex((part) => typeof part?.text === "string" && part.text.includes(marker));
     if (existingIndex !== -1) {
-      const replaced = replaceOrAppendString(parts[existingIndex].text, appendixText);
+      const replaced = replaceOrAppendString(parts[existingIndex].text, appendixText, marker);
       if (replaced === undefined) return { changed: false, value: instruction };
       const nextParts = [...parts];
       nextParts[existingIndex] = { ...parts[existingIndex], text: replaced };
@@ -449,10 +473,15 @@ function patchGoogleInstructionField(instruction: unknown, appendixText: string)
   return { changed: true, value: { parts: [{ text: appendixText }] } };
 }
 
-function patchGooglePayload(wire: Record<string, any>, api: string | undefined, appendixText: string): Record<string, any> | undefined {
+function patchGooglePayload(
+  wire: Record<string, any>,
+  api: string | undefined,
+  appendixText: string,
+  marker: string | null,
+): Record<string, any> | undefined {
   if (api === "google-interactions" || typeof wire.system_instruction === "string") {
     const existing = typeof wire.system_instruction === "string" ? wire.system_instruction : "";
-    const replaced = replaceOrAppendString(existing, appendixText);
+    const replaced = replaceOrAppendString(existing, appendixText, marker);
     return replaced === undefined ? undefined : { ...wire, system_instruction: replaced };
   }
 
@@ -463,13 +492,13 @@ function patchGooglePayload(wire: Record<string, any>, api: string | undefined, 
       return undefined;
     }
 
-    const patched = patchGoogleInstructionField(wire.config.systemInstruction, appendixText);
+    const patched = patchGoogleInstructionField(wire.config.systemInstruction, appendixText, marker);
 
     return patched.changed ? { ...wire, config: { ...wire.config, systemInstruction: patched.value } } : undefined;
   }
 
   if (wire.systemInstruction !== undefined) {
-    const patched = patchGoogleInstructionField(wire.systemInstruction, appendixText);
+    const patched = patchGoogleInstructionField(wire.systemInstruction, appendixText, marker);
 
     return patched.changed ? { ...wire, systemInstruction: patched.value } : undefined;
   }
@@ -481,7 +510,12 @@ function patchGooglePayload(wire: Record<string, any>, api: string | undefined, 
   return undefined;
 }
 
-function patchCompletionsMessages(wire: Record<string, any>, api: string | undefined, appendixText: string): Record<string, any> | undefined {
+function patchCompletionsMessages(
+  wire: Record<string, any>,
+  api: string | undefined,
+  appendixText: string,
+  marker: string | null,
+): Record<string, any> | undefined {
   if (!Array.isArray(wire.messages)) return undefined;
 
   let prefixEnd = 0;
@@ -493,24 +527,24 @@ function patchCompletionsMessages(wire: Record<string, any>, api: string | undef
 
     if (message?.role !== "system" && message?.role !== "developer") break;
     if (contentIncludes(message.content, appendixText)) return undefined;
-    if (contentIncludes(message.content, APPENDIX_MARKER)) existingIndex = prefixEnd;
+    if (marker !== null && contentIncludes(message.content, marker)) existingIndex = prefixEnd;
 
     role = message.role;
     prefixEnd += 1;
   }
 
-  if (existingIndex !== -1) {
+  if (existingIndex !== -1 && marker !== null) {
     const target = wire.messages[existingIndex];
     const nextMessage = Array.isArray(target.content)
       ? {
           ...target,
           content: target.content.map((part: any) =>
-            typeof part?.text === "string" && part.text.includes(APPENDIX_MARKER)
-              ? { ...part, text: replaceOrAppendString(part.text, appendixText) ?? part.text }
+            typeof part?.text === "string" && part.text.includes(marker)
+              ? { ...part, text: replaceOrAppendString(part.text, appendixText, marker) ?? part.text }
               : part,
           ),
         }
-      : { ...target, content: replaceOrAppendString(String(target.content ?? ""), appendixText) ?? appendixText };
+      : { ...target, content: replaceOrAppendString(String(target.content ?? ""), appendixText, marker) ?? appendixText };
     const nextMessages = [...wire.messages];
     nextMessages[existingIndex] = nextMessage;
     return { ...wire, messages: nextMessages };
@@ -523,17 +557,13 @@ function patchCompletionsMessages(wire: Record<string, any>, api: string | undef
   return { ...wire, messages: [...wire.messages.slice(0, prefixEnd), appended, ...wire.messages.slice(prefixEnd)] };
 }
 
-/**
- * Ensure `appendixText` appears once in the provider wire payload's system
- * channel. Returns a shallow-copied replacement payload only when missing, or
- * `undefined` when already present (strictly idempotent).
- */
-export function ensureProviderPayloadAppendix(
+function patchProviderPayloadSystem(
   payload: unknown,
   api: string | undefined,
-  appendixText: string,
+  partText: string,
+  marker: string | null,
 ): unknown | undefined {
-  if (!appendixText.trim() || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+  if (!partText.trim() || !payload || typeof payload !== "object" || Array.isArray(payload)) {
     return undefined;
   }
 
@@ -541,29 +571,55 @@ export function ensureProviderPayloadAppendix(
 
   // Explicit model API wins over field-name heuristics (Google Interactions
   // carries `input[]` alongside `system_instruction`, like OpenAI Responses).
-  if (api === "anthropic-messages") return patchAnthropicSystem(wire, api, appendixText);
+  if (api === "anthropic-messages") return patchAnthropicSystem(wire, api, partText, marker);
   if (api === "google-interactions" || api === "google-generative-ai" || api === "google-vertex") {
-    return patchGooglePayload(wire, api, appendixText);
+    return patchGooglePayload(wire, api, partText, marker);
   }
   if (api === "openai-codex-responses" || api === "openai-responses" || api === "azure-openai-responses") {
-    return patchResponsesPayload(wire, api, appendixText);
+    return patchResponsesPayload(wire, api, partText, marker);
   }
-  if (api === "openai-completions") return patchCompletionsMessages(wire, api, appendixText);
+  if (api === "openai-completions") return patchCompletionsMessages(wire, api, partText, marker);
 
-  if (wire.system !== undefined) return patchAnthropicSystem(wire, api, appendixText);
+  if (wire.system !== undefined) return patchAnthropicSystem(wire, api, partText, marker);
   if (
     wire.system_instruction !== undefined
     || wire.systemInstruction !== undefined
     || (wire.config && typeof wire.config === "object" && wire.config.systemInstruction !== undefined)
   ) {
-    return patchGooglePayload(wire, api, appendixText);
+    return patchGooglePayload(wire, api, partText, marker);
   }
   if (wire.instructions !== undefined || Array.isArray(wire.input)) {
-    return patchResponsesPayload(wire, api, appendixText);
+    return patchResponsesPayload(wire, api, partText, marker);
   }
-  if (Array.isArray(wire.messages)) return patchCompletionsMessages(wire, api, appendixText);
+  if (Array.isArray(wire.messages)) return patchCompletionsMessages(wire, api, partText, marker);
 
   return undefined;
+}
+
+/**
+ * Ensure `appendixText` appears once in the provider wire payload's system
+ * channel. Replaces any older Room identity appendix in place and returns
+ * `undefined` when already present (strictly idempotent).
+ */
+export function ensureProviderPayloadAppendix(
+  payload: unknown,
+  api: string | undefined,
+  appendixText: string,
+): unknown | undefined {
+  return patchProviderPayloadSystem(payload, api, appendixText, APPENDIX_MARKER);
+}
+
+/**
+ * Append a distinct system-prompt part (such as Orihon live instructions on an
+ * idle wake) to the provider wire payload's system channel without overwriting
+ * existing sections. Strictly idempotent.
+ */
+export function ensureProviderPayloadSystemPart(
+  payload: unknown,
+  api: string | undefined,
+  partText: string,
+): unknown | undefined {
+  return patchProviderPayloadSystem(payload, api, partText, null);
 }
 
 // ---------------------------------------------------------------------------

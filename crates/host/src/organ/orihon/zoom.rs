@@ -1,6 +1,8 @@
 //! `orihon_zoom` and `orihon_date`: exact reads of the live tree, its units and their stored
 //! records. Nothing here is generated: every text is a stored node, a stored record slice
-//! checked against its unit digest, or a raw record page.
+//! checked against its unit digest, or a raw record page. Live-tree selectors (`{id, n}`,
+//! `{id, n: 1, rawOffset}`, and `orihon_date`) require Orihon `fold` mode; `{name}` reads
+//! stored child-report references from the room book and works in `log` mode too.
 
 use super::{invalid, storage_error};
 use crate::HostConfig;
@@ -28,6 +30,27 @@ pub struct Request {
     pub n: Option<u64>,
     pub name: Option<String>,
     pub raw_offset: Option<u64>,
+}
+
+impl Request {
+    /// True for live-tree selectors (`{id, n}` or `{id, n: 1, rawOffset}`) that read `<chat>`
+    /// view units; false for `{name}` (child-log lookup in the room book) and malformed requests.
+    pub fn requires_live_view(&self) -> bool {
+        matches!(
+            self,
+            Self {
+                id: Some(_),
+                n: Some(_),
+                name: None,
+                raw_offset: None,
+            } | Self {
+                id: Some(_),
+                n: Some(1),
+                name: None,
+                raw_offset: Some(_),
+            }
+        )
+    }
 }
 
 #[derive(Deserialize)]

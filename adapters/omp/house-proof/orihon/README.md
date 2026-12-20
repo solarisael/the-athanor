@@ -185,17 +185,18 @@ Advisors, `/tan` clones, and eval agents receive no view.
 ## Read tools
 
 The model tools are read-only `orihon`, `unfold`, `zoom`, and `date`.
-`orihon` accepts page, sequence, and day bounds, or a separate search query.
+`orihon` stays active in every mode and accepts page, sequence, and day bounds, or a separate search query.
+`zoom`, `date`, and `unfold` are active in OMP only while Orihon is in live `fold` mode (reconciled on session attach and `/orihon` mode changes, never mid-turn, to preserve tool-definition prompt caching).
 To find an older fact without its ID, search with `query`. Use `turnNo` from the matching result to read the original page.
 For `orihon` and `zoom`, omit unused fields or set them to `null`. Zero identifies the first message or page.
 Use one selector per call. Do not send `name` with a message ID.
 `unfold` accepts an exact stored fold revision reference and optional source pagination.
 `zoom` opens a view line: `id` and `n` give the two lines a line was made from; `n` 1 gives the message whole; `rawOffset` pages the audit text behind a fold text.
-`zoom` with `name` opens a task child's own log. The Host returns the verified `{session, sourceSession}` references.
+`zoom` with `name` opens a task child's own log from stored book work records (supported on the Host in `log` and `fold` modes). The Host returns the verified `{session, sourceSession}` references.
 The adapter proves the transcript by its header under the reporting session's artifacts and pages it 30,000 bytes at a time.
 A record above one page is clipped to its head and tail with an explicit `clipped` marker.
 `date` returns the date and time of a message id.
-Outside live mode the Host answers `orihon_not_live`.
+Outside live `fold` mode, the Host answers `orihon_not_live` for `date(id)` and `zoom(id, n)` / `zoom(id, 1, rawOffset)`.
 The Host injects the room identity.
 The response is provenance, not memory or canon authority.
 Capture and mode operations remain internal adapter operations.

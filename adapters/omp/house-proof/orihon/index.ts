@@ -10,6 +10,33 @@ import {
 import { childSessionOf } from "./transcript.ts";
 
 type ModeSettings = { mode: "off" | "log" | "fold"; folder?: unknown };
+export const ORIHON_LIVE_TOOLS = ["zoom", "date", "unfold"] as const;
+const ORIHON_LIVE_TOOL_SET = new Set<string>(ORIHON_LIVE_TOOLS);
+
+// Gate `<chat>`-view tools to Orihon `fold` mode without churning the active
+// tool list across turns (protecting provider tool-definition prompt caching).
+export async function syncOrihonLiveTools(pi: any, live: boolean): Promise<void> {
+  if (typeof pi?.getActiveTools !== "function" || typeof pi?.setActiveTools !== "function") return;
+  const active = pi.getActiveTools();
+  if (!Array.isArray(active)) return;
+  const registered = typeof pi.getAllTools === "function"
+    ? new Set<string>((pi.getAllTools() ?? []).map((tool: any) => String(tool?.name ?? "")))
+    : null;
+  const next = live
+    ? [
+        ...active,
+        ...ORIHON_LIVE_TOOLS.filter((name) => !active.includes(name) && (!registered || registered.has(name))),
+      ]
+    : active.filter((name) => !ORIHON_LIVE_TOOL_SET.has(name));
+  const changed = next.length !== active.length || next.some((name, index) => name !== active[index]);
+  if (!changed) return;
+  try {
+    await pi.setActiveTools(next);
+  } catch (error) {
+    console.warn(`[athanor] Orihon live tool sync degraded: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export type ModeReceipt = ModeSettings & {
   generation: string;
   defaults: ModeSettings;
@@ -155,6 +182,7 @@ export function installOrihon(pi: any): OrihonCapture {
     const current = identity(ctx);
     if (!current || current.key !== initial.key) throw new Error("Orihon session changed before its mode response");
     modes.set(current.key, mode);
+    await syncOrihonLiveTools(pi, mode.mode === "fold");
     if (mode.mode === "off") return { ...current, mode, scope: null, state: null };
     const scope: Scope = { room: current.binding.room, spirit: current.binding.spirit,
       sourceSession: current.session, generation: mode.generation };
@@ -193,6 +221,7 @@ export function installOrihon(pi: any): OrihonCapture {
       }
       if (captureOff(result)) {
         modes.set(prepared.key, { ...mode, mode: "off", generation: result.generation });
+        await syncOrihonLiveTools(pi, false);
         throw new Error("Orihon turned off before acceptance; no checkpoint advanced");
       }
       if (!captureAccepted(result, mode.generation, pending)) {
@@ -252,10 +281,23 @@ export function installOrihon(pi: any): OrihonCapture {
   }
 
   async function attach(_event: unknown, ctx: any): Promise<void> {
+    if (ctx?.agent?.kind === "sub") return;
     try {
-      await prepare(ctx);
+      const prepared = await prepare(ctx);
+      if (!prepared) {
+        await syncOrihonLiveTools(pi, false);
+        return;
+      }
       return schedule(ctx);
     } catch (error) {
+      let knownLive = false;
+      try {
+        const current = identity(ctx);
+        knownLive = Boolean(current && modes.get(current.key)?.mode === "fold");
+      } catch {
+        knownLive = false;
+      }
+      if (!knownLive) await syncOrihonLiveTools(pi, false);
       failure(ctx, new CapturePreparationError(error));
     }
   }

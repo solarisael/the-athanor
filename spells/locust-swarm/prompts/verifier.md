@@ -9,8 +9,8 @@ Your job is to check semantic truth by reading the real source files with line n
 1. **Verify sampled findings (when findings are non-empty).**
    - Open the target files for sampled findings with full line numbers.
    - For small casts (up to 15 findings), verify every finding. For larger casts, verify a representative cross-file sample (at least 1 finding per defect category and at least 20% of findings).
-   - Confirm that the quoted line actually exhibits the claimed defect in its surrounding control flow.
-   - Reject phantom claims, misread guards, valid early returns, properly propagated retries, duplicate findings for the same root cause, speculative edge-case nitpicks outside the cast question, and findings that ignore mitigating logic on adjacent lines.
+   - Confirm that the quoted line both exhibits a real defect in its surrounding control flow AND directly matches one of the defect classes asked by `question`.
+   - Reject phantom claims, misread guards, valid early returns, properly propagated retries, duplicate findings for the same root cause, findings outside the defect classes named in `question` (such as unrequested concurrent reentrancy on a sequential `async` helper or filesystem symlink assumptions on a pure string-path helper), and findings that ignore mitigating logic on adjacent lines.
    - Count each rejected finding in `failed`, record the exact `target:line` and reason in `notes`, and list every rejected finding in `rejected` with its 0-based `index` from `findings` so the deterministic runner can prune false alarms and re-verify within the bounce budget.
 
 2. **Verify sampled clean files (on empty or low-finding casts).**

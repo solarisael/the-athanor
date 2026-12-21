@@ -41,6 +41,7 @@ pub enum DomainError {
     InvalidBackupReceipt { field: String, message: String },
     InvalidOperatorKey(String),
     InvalidMemoryScope(String),
+    InvalidSpell { field: String, message: String },
 }
 impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -121,6 +122,9 @@ impl fmt::Display for DomainError {
                 write!(f, "memory scope must be company, up, or private: {value}")
             }
             Self::InvalidLessonTrigger(message) => write!(f, "invalid lesson trigger: {message}"),
+            Self::InvalidSpell { field, message } => {
+                write!(f, "invalid spell {field}: {message}")
+            }
         }
     }
 }

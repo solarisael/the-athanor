@@ -19,7 +19,66 @@ use sqlx::{PgPool, types::Json};
 
 use crate::AppError;
 
-const MAX_RECENT_CASTS_LIMIT: i64 = 500;
+pub const MAX_RECENT_CASTS_LIMIT: i64 = 500;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_recent_casts_limit() -> i64 {
+    20
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpellListParams {
+    pub room: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpellUpsertParams {
+    pub room: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub definition: SpellDefinition,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpellTierChainsResolveParams {
+    pub room: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpellTierChainUpsertParams {
+    pub room: String,
+    pub tier: String,
+    pub chain: Vec<String>,
+    #[serde(default = "default_true")]
+    pub strict_models: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpellCastsListParams {
+    pub room: String,
+    #[serde(default)]
+    pub spell_id: Option<String>,
+    #[serde(default)]
+    pub all_rooms: bool,
+    #[serde(default = "default_recent_casts_limit")]
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpellEvalLatestParams {
+    pub spell_id: String,
+    #[serde(default)]
+    pub git_sha: Option<String>,
+}
 
 /// Stored row from `spells`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

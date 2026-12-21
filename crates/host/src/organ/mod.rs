@@ -299,6 +299,10 @@ fn bound_request(
                 | OrganOperation::MemoryThreadJoin
                 | OrganOperation::MemoryThreadLeave
                 | OrganOperation::MemoryAmend
+                | OrganOperation::SpellList
+                | OrganOperation::SpellUpsert
+                | OrganOperation::SpellTierChainsResolve
+                | OrganOperation::SpellTierChainUpsert
         )
     {
         return Err(Failure::new(
@@ -370,7 +374,11 @@ fn bind_identity(
 ) -> Result<(), Failure> {
     use OrganOperation::*;
     match operation {
-        DesignDocumentQuery | DesignDocumentWrite | SubstrateHealth => {}
+        DesignDocumentQuery
+        | DesignDocumentWrite
+        | SubstrateHealth
+        | SpellEvalRecord
+        | SpellEvalLatest => {}
         LessonUpdate | LessonDelete => put(params, "room", &host.room),
         RestartRequest | RestartStatus | RestartTransition | RestartVerify => {
             return bind_restart(host, meta, operation, params);

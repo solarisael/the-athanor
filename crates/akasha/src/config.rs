@@ -292,6 +292,10 @@ fn is_write_operation(operation: &str) -> bool {
             | "hallway_knock_policy"
             | "hallway_knock"
             | "worker_lifecycle"
+            | "spell_upsert"
+            | "spell_tier_chain_upsert"
+            | "spell_cast_record"
+            | "spell_eval_record"
     )
 }
 
@@ -331,6 +335,14 @@ fn validation_owner(operation: &str) -> (&'static str, &'static str) {
         "hallway_inbox" => ("src/hallway.rs", "hallway_inbox"),
         "hallway_knock_policy" => ("src/hallway.rs", "hallway_knock_policy"),
         "hallway_knock" => ("src/hallway.rs", "hallway_knock"),
+        "spell_list" => ("src/spells.rs", "list_effective_spells"),
+        "spell_upsert" => ("src/spells.rs", "upsert_spell"),
+        "spell_tier_chains_resolve" => ("src/spells.rs", "resolve_tier_chains"),
+        "spell_tier_chain_upsert" => ("src/spells.rs", "upsert_tier_chain"),
+        "spell_cast_record" => ("src/spells.rs", "record_cast"),
+        "spell_casts_list" => ("src/spells.rs", "list_recent_casts"),
+        "spell_eval_record" => ("src/spells.rs", "record_eval_run"),
+        "spell_eval_latest" => ("src/spells.rs", "latest_eval_run"),
         _ => ("src/main.rs", "decode_line"),
     }
 }
@@ -381,6 +393,14 @@ fn database_owner(operation: &str) -> (&'static str, &'static str) {
         "hallway_knock_policy" => ("src/hallway.rs", "hallway_knock_policy"),
         "hallway_knock" => ("src/hallway.rs", "hallway_knock"),
         "giga_health" => ("src/giga.rs", "giga_health"),
+        "spell_list" => ("src/spells.rs", "list_effective_spells"),
+        "spell_upsert" => ("src/spells.rs", "upsert_spell"),
+        "spell_tier_chains_resolve" => ("src/spells.rs", "resolve_tier_chains"),
+        "spell_tier_chain_upsert" => ("src/spells.rs", "upsert_tier_chain"),
+        "spell_cast_record" => ("src/spells.rs", "record_cast"),
+        "spell_casts_list" => ("src/spells.rs", "list_recent_casts"),
+        "spell_eval_record" => ("src/spells.rs", "record_eval_run"),
+        "spell_eval_latest" => ("src/spells.rs", "latest_eval_run"),
         _ => ("src/config.rs", "Config::pool"),
     }
 }

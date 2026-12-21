@@ -14,6 +14,12 @@ import {
   type SpellRunReceipt as CoreRun,
 } from "../adapters/core/src/spell-grader.ts";
 import { combineModelHonesty, type ModelHonesty } from "../adapters/core/src/model-honesty.ts";
+import {
+  callSubstrateJsonRpc,
+  createOmpHeadlessExecutor,
+  resolveTierChainsFromSubstrate,
+  type TierChainBinding,
+} from "./omp-executor.ts";
 
 export const decideEvalVerdict = defaultSpellGateEvaluator.evaluateEval;
 type CastOutcome = GradeResult["outcome"]["kind"];
@@ -708,7 +714,14 @@ function toCoreReport(report: SpellCastReport, manifest: readonly string[], opti
       disclosedFallbacks: evidence?.disclosedFallbacks,
       verifiableProof: evidence?.verifiableProof,
       workerReceipts: evidence?.workerReceipts,
-      transcripts: evidence?.transcripts?.map(({ workerId, jsonlText }) => ({ workerId, jsonlText })),
+      transcripts: evidence?.transcripts?.map(
+        ({ workerId, jsonlText, expectedChain, disclosedFallbacks }) => ({
+          workerId,
+          jsonlText,
+          expectedChain,
+          disclosedFallbacks,
+        }),
+      ),
       modelHonesty,
       strictModels: options.liveHarness !== undefined || run.strictModels,
     },
@@ -1435,12 +1448,18 @@ function usage(): string {
   return [
     "Usage:",
     "  bun evals/spell-eval.ts --spell <id> --mode dry-run [--private-cases <path>] [--out <receipt.json>]",
-    "  bun evals/spell-eval.ts --spell <id> --mode live --harness omp|agy [--private-cases <path>] [--receipts <a.json,b.json>] [--trials <n>] [--out <receipt.json>]",
+    "  bun evals/spell-eval.ts --spell <id> --mode live --harness omp|agy [--room <room>] [--tier-chains <path>] [--private-cases <path>] [--receipts <a.json,b.json>] [--trials <n>] [--record-db] [--out <receipt.json>]",
     "",
     "Options:",
     "  --spell <id>             Spell ID under spells/<id>/spell.json (e.g. locust-swarm)",
     "  --mode dry-run|live      Execution mode (default: dry-run)",
     "  --harness omp|agy        Target harness for --mode live",
+    "  --room <room>            Room scope for resolving PostgreSQL spell_tier_chains (room over house)",
+    "  --tier-chains <path>     JSON map of tier -> { tier, scope, chain[], strictModels } for live omp runs",
+    "  --omp-bin <path>         Path to omp binary (default: omp)",
+    "  --substrate-bin <path>   Path to athanor-substrate binary for DB tier resolution / --record-db",
+    "  --env-file <path>        Optional substrate.env file for DB tier resolution / --record-db",
+    "  --record-db              Persist live eval scorecard into PostgreSQL spell_eval_runs",
     "  --private-cases <path>   Optional held-out private case JSON (requires private: true)",
     "  --receipts <paths>       Replay comma-separated JSON files; replay cannot prove live execution",
     "  --trials <n>             Trial count override for --mode live",
@@ -1496,6 +1515,37 @@ async function main(): Promise<void> {
     throw new Error("--trials must be a positive integer");
   }
 
+  const room = arg("--room", args);
+  const tierChainsPath = arg("--tier-chains", args);
+  const ompBin = arg("--omp-bin", args) ?? "omp";
+  const substrateBin =
+    arg("--substrate-bin", args) ??
+    path.join(repoRoot, "target", "release", "athanor-substrate");
+  const envFile = arg("--env-file", args);
+  const recordDb = args.includes("--record-db");
+
+  let executor: LiveHarnessExecutor | undefined;
+  if (!receiptPaths && harness === "omp" && (tierChainsPath || room)) {
+    let tierChains: Record<string, TierChainBinding>;
+    if (tierChainsPath) {
+      tierChains = JSON.parse(readFileSync(tierChainsPath, "utf8")) as Record<
+        string,
+        TierChainBinding
+      >;
+    } else {
+      tierChains = resolveTierChainsFromSubstrate({
+        room: room!,
+        substrateBin,
+        envFile,
+      });
+    }
+    executor = createOmpHeadlessExecutor({
+      repoRoot,
+      tierChains,
+      ompBin,
+    });
+  }
+
   const { exitCode, scorecard } = await runLiveEval({
     repoRoot,
     spellId,
@@ -1503,7 +1553,44 @@ async function main(): Promise<void> {
     privateCasesPath,
     receiptPaths,
     trials,
+    executor,
   });
+
+  if (recordDb && scorecard.status === "graded" && typeof scorecard.gitSha === "string") {
+    const agg = scorecard.aggregate as {
+      meanRecallBp: number;
+      maxFalseFindings: number;
+      hardLaws: { fidelity: number; coverage: number; fallback: number };
+    };
+    const verdictMap: Record<string, string> = {
+      Allow: "allow",
+      RetryEval: "retry_eval",
+      Escalate: "escalate",
+      Block: "block",
+    };
+    const evalId = `${spellId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const dbRes = callSubstrateJsonRpc({
+      substrateBin,
+      envFile,
+      method: "spell_eval_record",
+      rpcParams: {
+        evalId,
+        spellId,
+        spellVersion: String(scorecard.spellVersion),
+        gitSha: scorecard.gitSha,
+        verdict: verdictMap[String(scorecard.verdict)] ?? "block",
+        trials: Number(scorecard.trialsCompleted),
+        recallBp: agg.meanRecallBp,
+        falseFindings: agg.maxFalseFindings,
+        fidelityOk: agg.hardLaws.fidelity === 10000,
+        coverageOk: agg.hardLaws.coverage === 10000,
+        fallbackOk: agg.hardLaws.fallback === 10000,
+        scorecard,
+      },
+    });
+    (scorecard as Record<string, unknown>).recordedEvalRun = dbRes.evalRun ?? dbRes;
+  }
+
   const serialized = JSON.stringify(scorecard, null, 2) + "\n";
   if (outPath) writeFileSync(outPath, serialized, "utf8");
   else process.stdout.write(serialized);

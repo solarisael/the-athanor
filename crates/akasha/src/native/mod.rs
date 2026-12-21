@@ -1,6 +1,12 @@
 pub mod retention;
 use crate::insula_writer::{EmitterSpan, system_binding};
 use crate::migrations::{migration_pool, run_migrations_with_starter_pages};
+use crate::spells::{
+    SpellCastsListParams, SpellEvalLatestParams, SpellListParams, SpellTierChainUpsertParams,
+    SpellTierChainsResolveParams, SpellUpsertParams, latest_eval_run, list_effective_spells,
+    list_recent_casts, record_cast, record_eval_run, resolve_tier_chains, upsert_spell,
+    upsert_tier_chain,
+};
 use crate::{
     AppError, Config, DesignDocumentQueryParams, DesignDocumentWriteParams, EntityResolveParams,
     LessonContextParams, LessonDeleteParams, LessonQueryParams, LessonTriggerMatchParams,
@@ -28,6 +34,7 @@ use hearth::{
         HallwayCreateRequest, HallwayInboxRequest, HallwayJoinRequest, HallwayKnockPolicyRequest,
         HallwayKnockRequest, HallwayPostRequest, HallwayReadRequest,
     },
+    spells::{SpellCastInput, SpellEvalRunInput, TierChain},
 };
 use protocol::restart::{
     RestartClaimParams, RestartRequestParams, RestartStatusParams, RestartTransitionParams,
@@ -124,6 +131,14 @@ pub enum ProtocolRequest {
     GigaHealth(GigaHealthRequest),
     SubstrateHealth(SubstrateHealthParams),
     SubstrateMigrations(SubstrateMigrationsParams),
+    SpellList(SpellListParams),
+    SpellUpsert(SpellUpsertParams),
+    SpellTierChainsResolve(SpellTierChainsResolveParams),
+    SpellTierChainUpsert(SpellTierChainUpsertParams),
+    SpellCastRecord(SpellCastInput),
+    SpellCastsList(SpellCastsListParams),
+    SpellEvalRecord(SpellEvalRunInput),
+    SpellEvalLatest(SpellEvalLatestParams),
 }
 
 fn invalid_params(message: impl Into<String>) -> ProtocolError {
@@ -325,6 +340,30 @@ pub fn decode_envelope(
         "cluster_maintenance" => envelope
             .cluster_maintenance_request()
             .map(ProtocolRequest::Cluster),
+        "spell_list" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellList)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_upsert" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellUpsert)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_tier_chains_resolve" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellTierChainsResolve)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_tier_chain_upsert" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellTierChainUpsert)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_cast_record" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellCastRecord)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_casts_list" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellCastsList)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_eval_record" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellEvalRecord)
+            .map_err(|error| invalid_params(error.to_string())),
+        "spell_eval_latest" => serde_json::from_value(envelope.params.clone())
+            .map(ProtocolRequest::SpellEvalLatest)
+            .map_err(|error| invalid_params(error.to_string())),
         method => Err(ProtocolError::UnknownMethod(method.into())),
     };
     (id, request)
@@ -423,6 +462,14 @@ pub fn operation_name(request: &ProtocolRequest) -> &'static str {
         ProtocolRequest::GigaHealth(_) => "giga_health",
         ProtocolRequest::SubstrateHealth(_) => "substrate_health",
         ProtocolRequest::SubstrateMigrations(_) => "substrate_migrations",
+        ProtocolRequest::SpellList(_) => "spell_list",
+        ProtocolRequest::SpellUpsert(_) => "spell_upsert",
+        ProtocolRequest::SpellTierChainsResolve(_) => "spell_tier_chains_resolve",
+        ProtocolRequest::SpellTierChainUpsert(_) => "spell_tier_chain_upsert",
+        ProtocolRequest::SpellCastRecord(_) => "spell_cast_record",
+        ProtocolRequest::SpellCastsList(_) => "spell_casts_list",
+        ProtocolRequest::SpellEvalRecord(_) => "spell_eval_record",
+        ProtocolRequest::SpellEvalLatest(_) => "spell_eval_latest",
     }
 }
 
@@ -643,7 +690,15 @@ pub async fn execute_service(
         | ProtocolRequest::GigaToolReview(_)
         | ProtocolRequest::GigaHealth(_)
         | ProtocolRequest::SubstrateHealth(_)
-        | ProtocolRequest::SubstrateMigrations(_) => Ok(()),
+        | ProtocolRequest::SubstrateMigrations(_)
+        | ProtocolRequest::SpellList(_)
+        | ProtocolRequest::SpellUpsert(_)
+        | ProtocolRequest::SpellTierChainsResolve(_)
+        | ProtocolRequest::SpellTierChainUpsert(_)
+        | ProtocolRequest::SpellCastRecord(_)
+        | ProtocolRequest::SpellCastsList(_)
+        | ProtocolRequest::SpellEvalRecord(_)
+        | ProtocolRequest::SpellEvalLatest(_) => Ok(()),
     };
     let dispatched = if let Err(error) = validation {
         app_error(id, operation, error)
@@ -1034,6 +1089,135 @@ pub async fn execute_service(
                             .await
                             {
                                 Ok(result) => success_json(id, result)?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellList(request) => {
+                            match list_effective_spells(pool, &request.room).await {
+                                Ok(spells) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "room": request.room,
+                                        "spells": spells,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellUpsert(request) => {
+                            match upsert_spell(
+                                pool,
+                                &request.room,
+                                request.enabled,
+                                &request.definition,
+                            )
+                            .await
+                            {
+                                Ok(spell) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "spell": spell,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellTierChainsResolve(request) => {
+                            match resolve_tier_chains(pool, &request.room).await {
+                                Ok(chains) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "room": request.room,
+                                        "chains": chains,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellTierChainUpsert(request) => {
+                            let tc = TierChain {
+                                tier: request.tier,
+                                scope: request.room,
+                                chain: request.chain,
+                                strict_models: request.strict_models,
+                            };
+                            match upsert_tier_chain(pool, &tc).await {
+                                Ok(tier_chain) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "tierChain": tier_chain,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellCastRecord(request) => {
+                            match record_cast(pool, &request).await {
+                                Ok(cast) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "cast": cast,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellCastsList(request) => {
+                            let room_filter = if request.all_rooms {
+                                None
+                            } else {
+                                Some(request.room.as_str())
+                            };
+                            match list_recent_casts(
+                                pool,
+                                request.spell_id.as_deref(),
+                                room_filter,
+                                request.limit,
+                            )
+                            .await
+                            {
+                                Ok(casts) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "casts": casts,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellEvalRecord(request) => {
+                            match record_eval_run(pool, &request).await {
+                                Ok(eval_run) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "evalRun": eval_run,
+                                    }),
+                                )?,
+                                Err(error) => app_error(id, operation, error),
+                            }
+                        }
+                        ProtocolRequest::SpellEvalLatest(request) => {
+                            match latest_eval_run(
+                                pool,
+                                &request.spell_id,
+                                request.git_sha.as_deref(),
+                            )
+                            .await
+                            {
+                                Ok(eval_run) => success_json(
+                                    id,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "evalRun": eval_run,
+                                    }),
+                                )?,
                                 Err(error) => app_error(id, operation, error),
                             }
                         }

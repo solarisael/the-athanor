@@ -16,6 +16,11 @@ import {
   type SpellCaseFile,
   type SpellSpec,
 } from "../spell-eval.ts";
+import {
+  extractJsonObject,
+  parseScoutOutput,
+  parseVerifierOutput,
+} from "../omp-executor.ts";
 
 import { mergeDispatchQueryOptions } from "../spells/locust-swarm/fixtures/01-silent-param-drop.ts";
 import { admitProjectWrite } from "../spells/locust-swarm/fixtures/02-missing-scope-guard.ts";
@@ -96,14 +101,16 @@ describe("locust-swarm 10-case fixture pack & baseline", () => {
     });
   });
 
-  test("baseline.json validates and honestly sets liveProven: false", () => {
+  test("baseline.json validates and records liveProven with commit SHA and timestamp", () => {
     const raw = JSON.parse(readFileSync(path.join(CASES_DIR, "baseline.json"), "utf8"));
     const baseline = validateBaseline(raw, "locust-swarm");
     expect(baseline.minTrials).toBe(3);
     expect(baseline.minRecallBp).toBe(8333);
     expect(baseline.maxFalseFindings).toBe(0);
     expect(baseline.hardLaws).toEqual({ fidelity: 10000, coverage: 10000, fallback: 10000 });
-    expect(baseline.liveProven).toBe(false);
+    expect(baseline.liveProven).toBe(true);
+    expect(typeof baseline.recordedAt).toBe("string");
+    expect(baseline.recordedGitSha).toMatch(/^[0-9a-f]{7,40}$/);
   });
 
   test("planted defects in fixtures 01-06 exhibit real behavioral bugs at runtime", async () => {
@@ -611,5 +618,77 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
     });
     expect(grade.falseFindings).toBe(1);
     expect(grade.recallBp).toBe(10000);
+  });
+
+  test("omp-executor parsers handle plain JSON, fenced JSON, and legacy verifier field names", () => {
+    expect(extractJsonObject('```json\n{"ok":true,"n":2}\n```')).toEqual({ ok: true, n: 2 });
+    const scout = parseScoutOutput(
+      'Here is the result:\n```json\n{"target":"fixtures/01.ts","readable":true,"findings":[{"line":12,"quote":"return x;","defectTag":"off-by-one-slice","summary":"Stops one early.","proofType":"file-quote"}]}\n```',
+      "fixtures/01.ts",
+    );
+    expect(scout.readable).toBe(true);
+    expect(scout.findings).toHaveLength(1);
+    expect(scout.findings[0]?.defectTag).toBe("off-by-one-slice");
+
+    const unreadable = parseScoutOutput(
+      '{"target":"fixtures/10.bin","readable":false,"unreadableReason":"binary file","findings":[]}',
+      "fixtures/10.bin",
+    );
+    expect(unreadable.readable).toBe(false);
+    expect(unreadable.unreadableReason).toBe("binary file");
+
+    const vCanonical = parseVerifierOutput(
+      '{"sampled":6,"cleanSampled":2,"failed":0,"rejected":[],"notes":[],"verdict":"pass"}',
+    );
+    expect(vCanonical).toEqual({ sampled: 6, cleanSampled: 2, failed: 0, rejectedIndices: [], notes: [], verdict: "pass" });
+
+    const vLegacy = parseVerifierOutput(
+      '{"sampledFindings":4,"sampledClean":1,"failed":1,"rejected":[{"index":2,"target":"x.ts","line":10,"reason":"false alarm"}],"notes":["ok"],"verdict":"fail"}',
+    );
+    expect(vLegacy).toEqual({ sampled: 4, cleanSampled: 1, failed: 1, rejectedIndices: [2], notes: ["ok"], verdict: "fail" });
+  });
+
+  test("live executor preserves distinct per-role expectedChain transcripts without false SilentFallback", async () => {
+    const clean = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases);
+    const scoutChain = ["test-provider/scout-primary"];
+    const verifierChain = ["test-provider/verifier-primary"];
+    const scoutJsonl = JSON.stringify({
+      type: "model_change",
+      model: scoutChain[0],
+      resolvedModelIsFallback: false,
+    });
+    const verifierJsonl = JSON.stringify({
+      type: "model_change",
+      model: verifierChain[0],
+      resolvedModelIsFallback: false,
+    });
+
+    const { exitCode, scorecard } = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: SPELL_SPEC.id,
+      harness: "omp",
+      trials: 3,
+      executor: {
+        async runTrial() {
+          return {
+            ...structuredClone(clean),
+            run: {
+              ...structuredClone(clean.run),
+              harness: "omp",
+              expectedChain: scoutChain,
+              strictModels: true,
+              transcripts: [
+                { workerId: "scout-1", jsonlText: scoutJsonl, expectedChain: scoutChain },
+                { workerId: "verifier", jsonlText: verifierJsonl, expectedChain: verifierChain },
+              ],
+            },
+          };
+        },
+      },
+    });
+
+    expect(exitCode).toBe(0);
+    expect(scorecard.verdict).toBe("Allow");
+    expect(scorecard.liveProven).toBe(true);
   });
 });

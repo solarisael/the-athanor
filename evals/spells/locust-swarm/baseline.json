@@ -10,8 +10,8 @@
     "coverage": 10000,
     "fallback": 10000
   },
-  "liveProven": false,
-  "recordedAt": null,
-  "recordedGitSha": null,
-  "notes": "Initial seeded baseline (5/6 recall minimum = 8333 bp, 0 false findings on clean decoys, 100% hard laws). Not yet proven on a live model run."
+  "liveProven": true,
+  "recordedAt": "2026-12-21T21:41:21.288Z",
+  "recordedGitSha": "0e7b6f874c5c41d432ed66bfd093250671a11772",
+  "notes": "Live 3-trial OMP proof passed (Allow: 10000 bp mean/min recall across 6/6 positives, 0 false findings across 3 clean decoys, 100% hard laws for fidelity/coverage/fallback, binary fault cleanly placed in notCovered). Ratchet minimum remains 8333 bp recall and 0 false findings."
 }

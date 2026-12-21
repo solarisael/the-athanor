@@ -271,6 +271,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "0052_worker_lifecycle_admission.sql",
         sql: include_str!("../../../substrate/migrations/0052_worker_lifecycle_admission.sql"),
     },
+    Migration {
+        version: 53,
+        name: "0053_spells.sql",
+        sql: include_str!("../../../substrate/migrations/0053_spells.sql"),
+    },
 ];
 
 /// The consolidated lineage as recorded in `schema_migrations`: every version

@@ -27,6 +27,7 @@ mod remember;
 mod restart;
 pub mod room_marker;
 pub mod settings;
+pub mod spells;
 pub mod spirit_texts;
 pub mod spirits;
 pub mod state;

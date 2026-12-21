@@ -20,6 +20,7 @@ pub mod orihon;
 pub mod recall;
 pub mod remember;
 pub mod room;
+pub mod spells;
 pub mod triggers;
 pub mod worker_lifecycle;
 

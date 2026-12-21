@@ -54,6 +54,45 @@ export {
   type RetryReason,
   type VerifierState,
 } from "./spell-gate.ts";
+export {
+  auditHarnessHonesty,
+  auditOmpTranscriptHonesty,
+  auditOmpTranscriptInput,
+  combineModelHonesty,
+  combineWorkerReceipts,
+  reduceModelHonesty,
+  type HarnessHonestyOptions,
+  type OmpTranscriptCheckInput,
+  type SpellHarness,
+  type VerifiableModelProof,
+  type WorkerModelReceipt,
+} from "./model-honesty.ts";
+export {
+  auditCoverage,
+  bendSpellGateEvaluator,
+  defaultSpellGateEvaluator,
+  gradeCastReport,
+  referenceSpellGateEvaluator,
+  scoreEvalRun,
+  verifyBrowserWalk,
+  verifyCommandRepro,
+  verifyFileQuote,
+  verifyRepoDiff,
+  type CastGateInput,
+  type CastOutcome,
+  type CoverageAuditResult,
+  type EvalGateInput,
+  type EvalScorecard,
+  type GradeResult,
+  type NotCoveredEntry,
+  type ProofType,
+  type RefusalReason,
+  type SpellEvidence,
+  type SpellFinding,
+  type SpellFixtureGroundTruth,
+  type SpellGateEvaluator,
+  type SpellReport,
+} from "./spell-grader.ts";
 export type { PreparedContext } from "../../omp/house-proof/context.ts";
 export type { ConversationCapture } from "../../omp/house-proof/conversation-log.ts";
 export type { HostBinding } from "../../omp/house-proof/host.ts";

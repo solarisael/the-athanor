@@ -86,6 +86,10 @@ jobs:
       - name: Run Antigravity adapter unit tests
         working-directory: adapters/antigravity
         run: bun run test
+      - name: Run spell eval tests and locust-swarm dry-run
+        run: |
+          bun test evals/tests/spell-eval.test.ts
+          bun evals/spell-eval.ts --spell locust-swarm --mode dry-run
 
   bend-laws:
     name: Bend 2.0.41 formal laws
@@ -122,6 +126,9 @@ jobs:
         if: steps.bendtt-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if ! command -v unzstd >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zstd
+          fi
           tmp="$(mktemp -d)"
           curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/lean.tar.zst" \
             "https://github.com/leanprover/lean4/releases/download/v4.34.0/lean-4.34.0-linux.tar.zst"

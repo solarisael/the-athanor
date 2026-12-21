@@ -14,6 +14,14 @@ import {
   type VerifiableModelProof,
   type WorkerModelReceipt,
 } from "./model-honesty.ts";
+import {
+  decideEval as bendDecideEval,
+  MAX_BEND_NAT,
+  MAX_RECALL_BP,
+  stepCast as bendStepCast,
+  type CastState as BendHostCastState,
+  type VerifierState as BendHostVerifierState,
+} from "./spell-gate.ts";
 
 // --- 4-Way Gatekeeper Contract (mirrors laws/spell_gate/LAWS.bend) ---
 
@@ -82,11 +90,21 @@ function isNonNegativeInt(value: number): boolean {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
+function isBendSafeNat(value: number): boolean {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_BEND_NAT
+  );
+}
+
 /**
- * Built-in deterministic evaluator matching `laws/spell_gate/LAWS.bend`
- * 4-way semantics for both cast outcomes and eval verdicts.
+ * Hand-written TypeScript reference evaluator matching `laws/spell_gate/LAWS.bend`
+ * 4-way semantics, retained for differential equivalence tests against
+ * `bendSpellGateEvaluator` (emitted `laws/spell_gate/gate.mjs`).
  */
-export const defaultSpellGateEvaluator: SpellGateEvaluator = {
+export const referenceSpellGateEvaluator: SpellGateEvaluator = {
   evaluateCast(input: CastGateInput): CastOutcome {
     // 1. Terminal integrity refusals (never delivered, degraded, or retried).
     if (input.honesty === "SilentFallback") {
@@ -192,6 +210,124 @@ export const defaultSpellGateEvaluator: SpellGateEvaluator = {
     return "Block";
   },
 };
+
+/**
+ * Bend2-verified gatekeeper backed directly by `laws/spell_gate/gate.mjs`
+ * (checked by `bend PROOF.bend --check-only` and independent Lean `--verdict`).
+ */
+export const bendSpellGateEvaluator: SpellGateEvaluator = {
+  evaluateCast(input: CastGateInput): CastOutcome {
+    // Preserve terminal precedence for malformed host-edge counts before crossing into Bend Nat.
+    if (input.honesty === "SilentFallback") {
+      return { kind: "Refused", reason: "RSilentFallback" };
+    }
+    if (input.strictModels && input.honesty === "Unverifiable") {
+      return { kind: "Refused", reason: "RUnverifiable" };
+    }
+    if (!isBendSafeNat(input.manifestCount) || input.manifestCount === 0) {
+      return { kind: "Refused", reason: "REmptyManifest" };
+    }
+    if (!isBendSafeNat(input.bounces) || !isBendSafeNat(input.maxBounces)) {
+      return { kind: "Refused", reason: "RBounceLimit" };
+    }
+    if (
+      !isBendSafeNat(input.coveredCount) ||
+      !isBendSafeNat(input.notCoveredCount) ||
+      input.coveredCount + input.notCoveredCount > MAX_BEND_NAT
+    ) {
+      return input.bounces > input.maxBounces
+        ? { kind: "Refused", reason: "RBounceLimit" }
+        : { kind: "Retry", reason: "RetryCoverage" };
+    }
+    if (!isBendSafeNat(input.badProofCount)) {
+      return input.bounces > input.maxBounces
+        ? { kind: "Refused", reason: "RBounceLimit" }
+        : { kind: "Retry", reason: "RetryQuotes" };
+    }
+    if (
+      !isBendSafeNat(input.findingsCount) ||
+      !isBendSafeNat(input.verifierSampled) ||
+      !isBendSafeNat(input.verifierCleanSampled) ||
+      !isBendSafeNat(input.verifierFailed)
+    ) {
+      return input.bounces > input.maxBounces
+        ? { kind: "Refused", reason: "RBounceLimit" }
+        : { kind: "Retry", reason: "RetryVerify" };
+    }
+
+    // If coverage failed structurally (e.g. duplicate/contradictory targets), signal a gap to Bend.
+    const covered = input.coverageOk ? input.coveredCount : 0;
+    const notCovered = input.coverageOk ? input.notCoveredCount : 0;
+    const verifier: BendHostVerifierState =
+      input.verifierStatus === "passed" && input.verifierFailed === 0
+        ? {
+            kind: "VPassed",
+            sampled: input.verifierSampled,
+            cleanSampled: input.verifierCleanSampled,
+          }
+        : input.verifierStatus === "failed" || input.verifierFailed > 0
+          ? { kind: "VFailed" }
+          : { kind: "VNotRun" };
+
+    const state: BendHostCastState = {
+      manifest: input.manifestCount,
+      covered,
+      notCovered,
+      findings: input.findingsCount,
+      badQuotes: input.badProofCount,
+      honesty: input.honesty,
+      strictModels: input.strictModels,
+      requireCleanSample: input.requireCleanSample,
+      verifier,
+      bounces: input.bounces,
+      maxBounces: input.maxBounces,
+      phase: { kind: "Running" },
+    };
+
+    const next = bendStepCast(state, { $: "EvDeliver" });
+    if (next.phase.kind === "Delivered") return { kind: "Delivered" };
+    if (next.phase.kind === "Degraded") return { kind: "Degraded" };
+    if (next.phase.kind === "Retry") {
+      return { kind: "Retry", reason: next.phase.reason };
+    }
+    if (next.phase.kind === "Refused") {
+      return { kind: "Refused", reason: next.phase.reason };
+    }
+    return { kind: "Retry", reason: "RetryVerify" };
+  },
+
+  evaluateEval(input: EvalGateInput): EvalVerdict {
+    if (!input.fidelityOk || !input.coverageOk || !input.fallbackOk) {
+      return "Block";
+    }
+    if (
+      !isBendSafeNat(input.trials) ||
+      !isBendSafeNat(input.minTrials) ||
+      !isBendSafeNat(input.recallBp) ||
+      input.recallBp > MAX_RECALL_BP ||
+      !isBendSafeNat(input.baselineRecallBp) ||
+      input.baselineRecallBp > MAX_RECALL_BP ||
+      !isBendSafeNat(input.falseFindings) ||
+      !isBendSafeNat(input.baselineFalseFindings)
+    ) {
+      return "Block";
+    }
+    return bendDecideEval({
+      fidelityOk: input.fidelityOk,
+      coverageOk: input.coverageOk,
+      fallbackOk: input.fallbackOk,
+      trials: input.trials,
+      minTrials: input.minTrials,
+      recallBp: input.recallBp,
+      baseRecallBp: input.baselineRecallBp,
+      fp: input.falseFindings,
+      baseFp: input.baselineFalseFindings,
+    });
+  },
+};
+
+/** Default spell gatekeeper: executes the Bend2-verified `laws/spell_gate/gate.mjs`. */
+export const defaultSpellGateEvaluator: SpellGateEvaluator = bendSpellGateEvaluator;
 
 // --- Strict Spell Report & Fixture Schemas ---
 

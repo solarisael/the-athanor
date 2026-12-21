@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   auditCoverage,
+  bendSpellGateEvaluator,
   defaultSpellGateEvaluator,
   gradeCastReport,
+  referenceSpellGateEvaluator,
   scoreEvalRun,
   verifyBrowserWalk,
   verifyCommandRepro,
@@ -998,5 +1000,91 @@ describe("scoreEvalRun — Layer 2 4-way eval ratchet", () => {
     expect(card.totalExpected).toBe(3);
     expect(card.recallBp).toBe(6666);
     expect(card.verdict).toBe("Allow");
+  });
+
+  test("differential: bendSpellGateEvaluator (emitted gate.mjs) matches referenceSpellGateEvaluator on all Cast & Eval combinations", () => {
+    expect(defaultSpellGateEvaluator).toBe(bendSpellGateEvaluator);
+
+    // Exhaustive Cast grid across all 4 honesty states, strictness, coverage, quotes, verifier, and bounces.
+    const honesties = ["Primary", "DisclosedFallback", "Unverifiable", "SilentFallback"] as const;
+    const verifierStatuses = ["not_run", "passed", "failed"] as const;
+    let castCases = 0;
+    for (const honesty of honesties) {
+      for (const strictModels of [false, true]) {
+        for (const manifestCount of [0, 3]) {
+          for (const coverageCase of [
+            { coveredCount: 3, notCoveredCount: 0, coverageOk: true },
+            { coveredCount: 2, notCoveredCount: 1, coverageOk: true },
+            { coveredCount: 2, notCoveredCount: 0, coverageOk: false },
+          ]) {
+            for (const badProofCount of [0, 1]) {
+              for (const findingsCount of [0, 2]) {
+                for (const requireCleanSample of [false, true]) {
+                  for (const verifierStatus of verifierStatuses) {
+                    for (const verifierSampled of [0, 1]) {
+                      for (const verifierCleanSampled of [0, 1]) {
+                        for (const bounces of [0, 1, 2]) {
+                          const input: CastGateInput = {
+                            manifestCount,
+                            ...coverageCase,
+                            badProofCount,
+                            findingsCount,
+                            honesty,
+                            strictModels,
+                            requireCleanSample,
+                            verifierStatus,
+                            verifierSampled,
+                            verifierCleanSampled,
+                            verifierFailed: verifierStatus === "failed" ? 1 : 0,
+                            bounces,
+                            maxBounces: 1,
+                          };
+                          expect(bendSpellGateEvaluator.evaluateCast(input)).toEqual(
+                            referenceSpellGateEvaluator.evaluateCast(input),
+                          );
+                          castCases += 1;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(castCases).toBeGreaterThan(1000);
+
+    // Exhaustive Eval grid across hard laws, trials, recall deltas, and FP deltas.
+    let evalCases = 0;
+    for (const fidelityOk of [false, true]) {
+      for (const coverageOk of [false, true]) {
+        for (const fallbackOk of [false, true]) {
+          for (const trials of [1, 3]) {
+            for (const recallBp of [7000, 8333, 9500]) {
+              for (const falseFindings of [0, 1, 2]) {
+                const input: EvalGateInput = {
+                  fidelityOk,
+                  coverageOk,
+                  fallbackOk,
+                  trials,
+                  minTrials: 3,
+                  recallBp,
+                  baselineRecallBp: 8333,
+                  falseFindings,
+                  baselineFalseFindings: 1,
+                };
+                expect(bendSpellGateEvaluator.evaluateEval(input)).toEqual(
+                  referenceSpellGateEvaluator.evaluateEval(input),
+                );
+                evalCases += 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(evalCases).toBe(144);
   });
 });

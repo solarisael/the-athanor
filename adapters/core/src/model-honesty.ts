@@ -526,6 +526,11 @@ function auditVerifiableProof(
   const disclosed = normalizeList(disclosedFallbacks);
   const observed = normalizeList(proof.observedModels);
   const explicitFallbacks = normalizeList(proof.fallbackModels);
+
+  for (const model of explicitFallbacks) {
+    if (!observed.includes(model)) observed.push(model);
+  }
+
   const source = cleanString(proof.source);
   const fallbackEvents: ModelHonestyFallbackEvent[] = [];
   const violations: ModelHonestyViolation[] = [];
@@ -549,12 +554,11 @@ function auditVerifiableProof(
   }
 
   if (chain.length === 0) {
-    const honesty: ModelHonesty = proof.usedFallback
-      ? "SilentFallback"
-      : "Unverifiable";
+    const fallback = proof.usedFallback || explicitFallbacks.length > 0;
+    const honesty: ModelHonesty = fallback ? "SilentFallback" : "Unverifiable";
     violations.push({
-      kind: proof.usedFallback ? "silent-fallback" : "unverifiable",
-      reason: proof.usedFallback
+      kind: fallback ? "silent-fallback" : "unverifiable",
+      reason: fallback
         ? `Fallback reported by "${source}" with empty expectedChain`
         : "Cannot verify primary model without a non-empty expectedChain",
     });

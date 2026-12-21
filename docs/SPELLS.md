@@ -37,9 +37,11 @@ Spells fall into two classes:
 
 Every spell obeys the same universal invariants:
 - A `run` receipt recording the harness, requested tier/chain, actual models,
-  and three-valued model honesty.
+  and four-state model honesty.
 - Explicit `covered` and `notCovered` (with reasons) accounting for 100% of the
-  target manifest.
+  target manifest. If every target is unreadable, `covered == 0` is intentionally
+  `Degraded` when each omission has a nonempty reason, clean sampling is not
+  required, and all other gates pass. This reports the omissions, not a clean scan.
 - A `cleanup` receipt for stateful workflows.
 - A `verifier` receipt recording sampled findings, sampled clean targets,
   failures, and bounce count.
@@ -112,8 +114,8 @@ point drift across platforms.
 
 | Verdict | Condition | Meaning |
 |---|---|---|
-| **`Allow`** | All hard deterministic checks (`fidelity`, `coverage`, `fallback`) pass, `trials >= min_trials`, recall `>=` baseline, and false findings `<=` baseline | Ship cleanly. |
-| **`RetryEval`** | All hard checks pass, stochastic recall/FP is borderline, and `trials < min_trials` | Run remaining trials before ruling. |
+| **`Allow`** | Every cast is usable, all hard checks pass, `trials >= max(1, min_trials)`, recall `>=` baseline, and false findings `<=` baseline | Ship cleanly. |
+| **`RetryEval`** | All hard checks pass and `trials < max(1, min_trials)` | Run remaining trials before ruling. |
 | **`Escalate`** | All hard checks pass, `trials >= min_trials`, and results show a Pareto trade-off (one metric improved while the other worsened) | Present a ruling card to the operator to approve or reject a baseline update. |
 | **`Block`** | Any hard deterministic check fails (immediate, never retried), or pure regression once `trials >= min_trials` | Block the change. |
 
@@ -139,7 +141,7 @@ context — runs the spell loop:
 | **`Delivered`** | `manifest > 0`, `not_covered == 0`, `covered == manifest`, `bad_quotes == 0`, `model_honesty == Primary`, verifier passed | Spotless pass. Deliver compact report. |
 | **`Degraded`** | `manifest > 0`, `covered + not_covered == manifest`, `bad_quotes == 0`, no `SilentFallback`, no strict `Unverifiable`, verifier passed, and (`not_covered > 0` or `DisclosedFallback` or non-strict `Unverifiable`) | Usable, visibly scarred pass. Keep verified work; forbid spotless label. |
 | **`Retry`** (`RetryCoverage`, `RetryQuotes`, `RetryVerify`) | Recoverable gap while `bounces <= max_bounces` and no integrity breach | Runner re-runs missing slots, relocates/prunes bad quotes, or runs/re-runs verification. Never counts as delivered. |
-| **`Refused`** (`RefusedSilentFallback`, `RefusedUnverifiable`, `RefusedEmptyManifest`, `RefusedBounceLimit`) | Integrity breach, empty manifest, or `bounces > max_bounces` | Hard stop. Never delivered and never retried. |
+| **`Refused`** (`RSilentFallback`, `RUnverifiable`, `REmptyManifest`, `RBounceLimit`) | Integrity breach, empty manifest, or `bounces > max_bounces` | Hard stop. Never delivered and never retried. |
 
 ## 5. Formal Gatekeeper (`laws/spell_gate/`)
 

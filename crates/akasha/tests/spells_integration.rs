@@ -13,7 +13,7 @@ use akasha::spells::{
 };
 use hearth::spells::{
     CastOutcome, EvalVerdict, HOUSE_SCOPE, ModelHonesty, ProofChecker, SpellCastInput, SpellClass,
-    SpellDefinition, SpellEvalRunInput, SpellRole, TierChain,
+    SpellDefinition, SpellEvalRunInput, TierChain,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -88,21 +88,8 @@ fn spell_def(id: &str, version: &str, sha: Option<&str>) -> SpellDefinition {
         purpose: format!("Run {id} across target manifest with deterministic proof checks"),
         git_sha: sha.map(str::to_owned),
         inputs_schema: Some(json!({"type": "object", "required": ["targets"]})),
-        roles: vec![
-            SpellRole {
-                name: "worker".into(),
-                tier: "swarm-cheap".into(),
-                description: Some("Inspects one manifest target".into()),
-            },
-            SpellRole {
-                name: "verifier".into(),
-                tier: "verifier-sharp".into(),
-                description: Some("Verifies semantic sample".into()),
-            },
-        ],
-        report_schema: Some(json!({"type": "object"})),
-        proof_checkers: vec![ProofChecker::FileQuote],
         eval_suite: Some(format!("evals/spells/{id}")),
+        ..serde_json::from_str(include_str!("../../../spells/locust-swarm/spell.json")).unwrap()
     }
 }
 
@@ -306,7 +293,7 @@ async fn cast_receipts_and_eval_scorecards_persist_by_git_sha() -> TestResult {
                 room: "kodo".into(),
                 harness: "omp".into(),
                 outcome: CastOutcome::Refused,
-                reason: Some("silent_fallback".into()),
+                reason: Some("RSilentFallback".into()),
                 model_honesty: ModelHonesty::SilentFallback,
                 manifest_count: 8,
                 covered_count: 8,
@@ -432,11 +419,11 @@ async fn postgres_constraints_refuse_invalid_rows_directly() -> TestResult {
             "INSERT INTO spell_casts (
                  cast_id, spell_id, spell_version, git_sha, room, harness,
                  outcome, model_honesty, manifest_count, covered_count,
-                 not_covered_count, bounces, receipt
+                 not_covered_count, bounces, reason, receipt
              )
              VALUES (
                  'bad-cast-1', 'locust-swarm', '1.0.0', '293510a', 'tuner', 'omp',
-                 'delivered', 'silent_fallback', 5, 5, 0, 0, '{}'::jsonb
+                 'delivered', 'silent_fallback', 5, 5, 0, 0, 'RSilentFallback', '{}'::jsonb
              )",
         )
         .execute(pool)
@@ -451,11 +438,11 @@ async fn postgres_constraints_refuse_invalid_rows_directly() -> TestResult {
             "INSERT INTO spell_casts (
                  cast_id, spell_id, spell_version, git_sha, room, harness,
                  outcome, model_honesty, manifest_count, covered_count,
-                 not_covered_count, bounces, receipt
+                 not_covered_count, bounces, reason, receipt
              )
              VALUES (
                  'bad-cast-2', 'locust-swarm', '1.0.0', '293510a', 'tuner', 'omp',
-                 'delivered', 'primary', 5, 4, 1, 0, '{}'::jsonb
+                 'delivered', 'primary', 5, 4, 1, 0, NULL, '{}'::jsonb
              )",
         )
         .execute(pool)
@@ -500,7 +487,73 @@ async fn postgres_constraints_refuse_invalid_rows_directly() -> TestResult {
         .await;
         assert!(bad_recall.is_err(), "recall_bp > 10000 must fail DB CHECK");
 
-        // 7. Invalid git_sha rejected by DB CHECK constraint.
+        // 7. Allow with zero trials rejected by DB CHECK constraint.
+        let zero_trial_allow = sqlx::query(
+            "INSERT INTO spell_eval_runs (
+                 eval_id, spell_id, spell_version, git_sha, verdict, trials,
+                 recall_bp, false_findings, fidelity_ok, coverage_ok,
+                 fallback_ok, scorecard
+             ) VALUES (
+                 'bad-eval-zero', 'locust-swarm', '1.0.0', '293510a', 'allow', 0,
+                 10000, 0, true, true, true, '{}'::jsonb
+             )",
+        )
+        .execute(pool)
+        .await;
+        let err = zero_trial_allow.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().constraint(),
+            Some("spell_eval_runs_allow_trials_check")
+        );
+
+        let reason_law = Some("spell_casts_reason_law_check");
+        let silent_law = Some("spell_casts_silent_fallback_law_check");
+        let degraded_law = Some("spell_casts_degraded_law_check");
+
+        for (index, (outcome, honesty, reason, covered, expected)) in [
+            ("retry", "primary", None, 3, reason_law),
+            ("refused", "primary", None, 3, reason_law),
+            ("retry", "primary", Some("RBounceLimit"), 3, reason_law),
+            ("refused", "primary", Some("RetryVerify"), 3, reason_law),
+            ("delivered", "primary", Some("RBounceLimit"), 3, reason_law),
+            ("degraded", "primary", None, 3, degraded_law),
+            ("refused", "silent_fallback", Some("RUnverifiable"), 3, silent_law),
+            ("retry", "silent_fallback", Some("RetryQuotes"), 3, silent_law),
+            ("retry", "primary", Some("RetryCoverage"), 3, None),
+            ("degraded", "primary", None, 0, None),
+            ("degraded", "disclosed_fallback", None, 3, None),
+        ].into_iter().enumerate() {
+            let result = sqlx::query(
+                "INSERT INTO spell_casts (
+                     cast_id, spell_id, spell_version, git_sha, room, harness,
+                     outcome, model_honesty, manifest_count, covered_count,
+                     not_covered_count, bounces, reason, receipt
+                 ) VALUES (
+                     $1, 'locust-swarm', '1', '293510a', 'tuner', 'omp',
+                     $2, $3, 3, $4, 3 - $4, 0, $5, '{}'::jsonb
+                 )",
+            )
+            .bind(format!("cast-law-{index}"))
+            .bind(outcome)
+            .bind(honesty)
+            .bind(covered)
+            .bind(reason)
+            .execute(pool)
+            .await;
+
+            if let Some(constraint) = expected {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.as_database_error().unwrap().constraint(),
+                    Some(constraint),
+                    "{outcome} {honesty} {reason:?}"
+                );
+            } else {
+                result?;
+            }
+        }
+
+        // Invalid git_sha rejected by DB CHECK constraint.
         let bad_sha = sqlx::query(
             "INSERT INTO spells (spell_id, scope, version, git_sha, enabled, definition)
              VALUES ('locust-swarm', 'house', '1.0.0', 'NOT_A_SHA', true, '{}'::jsonb)",

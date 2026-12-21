@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "spellId": "locust-swarm",
-  "spellVersion": 1,
+  "spellVersion": "1",
   "minTrials": 3,
   "minRecallBp": 8333,
   "maxFalseFindings": 0,

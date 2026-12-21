@@ -311,6 +311,10 @@ def eval_decide(
 ) -> EvalVerdict:
   match fidelity_ok coverage_ok fallback_ok:
     case True{} True{} True{}:
-      eval_with_trials(Nat.is_ge(trials, min_trials), recall_bp, base_recall_bp, fp, base_fp)
+      match trials:
+        case 0n:
+          RetryEval{}
+        case 1n+t:
+          eval_with_trials(Nat.is_ge(1n+t, min_trials), recall_bp, base_recall_bp, fp, base_fp)
     case _ _ _:
       Block{}

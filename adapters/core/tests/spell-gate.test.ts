@@ -477,6 +477,13 @@ describe("spell-gate adversarial host-edge boundary refusals (Lesson #737)", () 
     );
   });
 
+  test("never allows an eval with zero observed trials", () => {
+    expect(decideEval({ ...validEval, trials: 0, minTrials: 0 })).toBe("RetryEval");
+    expect(
+      bendGate.eval_decide(true, true, true, 0, 0, validEval.recallBp, validEval.baseRecallBp, validEval.fp, validEval.baseFp).$,
+    ).toBe("RetryEval");
+  });
+
   test("rejects unknown enum tags and malformed booleans explicitly (never falls through JS else)", () => {
     const cast = createCast({ manifest: 1 });
 

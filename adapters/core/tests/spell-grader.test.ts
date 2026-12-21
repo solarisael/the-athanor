@@ -114,8 +114,8 @@ beforeEach(() => {
     "utf8",
   );
 
-  // Fixture 3: unreadable / excluded target placeholder.
-  writeFileSync(path.join(rootDir, "src", "generated.bin"), "binary-blob", "utf8");
+  writeFileSync(path.join(rootDir, "src", "generated.bin"), "text\0");
+  writeFileSync(path.join(rootDir, "src", "invalid.bin"), Buffer.from([0x74, 0x65, 0x78, 0x74, 0xff]));
 
   // Real screenshot artifact on disk.
   writeFileSync(
@@ -225,6 +225,12 @@ describe("Mechanical proof verifiers (100% deterministic, real disk)", () => {
     });
     expect(missing.ok).toBe(false);
     if (!missing.ok) expect(missing.code).toBe("missing-file");
+
+    for (const file of ["src/generated.bin", "src/invalid.bin"]) {
+      const result = verifyFileQuote(rootDir, { path: file, line: 1, quote: "text" });
+
+      expect(result).toMatchObject({ ok: false, code: "unreadable-file" });
+    }
   });
 
   test("verifyFileQuote rejects path traversal (../../etc/passwd, absolute outside, and escaping symlink)", () => {
@@ -261,10 +267,13 @@ describe("Mechanical proof verifiers (100% deterministic, real disk)", () => {
         command: "bun test adapters/core",
         exitCode: 1,
         outputExcerpt: "FAIL timing-leak",
-      }).ok,
-    ).toBe(true);
+      }),
+    ).toMatchObject({ ok: true, mechanicallyVerified: false });
     expect(
       verifyCommandRepro({ command: "bun test", exitCode: 1, outputExcerpt: "   " }).ok,
+    ).toBe(false);
+    expect(
+      verifyCommandRepro({ command: "bun test", exitCode: 0, outputExcerpt: "ok" }).mechanicallyVerified,
     ).toBe(false);
 
     expect(
@@ -482,9 +491,7 @@ describe("gradeCastReport — 4-way mutation-proven cast gate", () => {
 
     const result = gradeCastReport(report, { rootDir });
     expect(result.outcome).toEqual({ kind: "Retry", reason: "RetryQuotes" });
-    expect(result.failures.some((f) => f.category === "proof" && f.message.includes("escapes rootDir"))).toBe(
-      true,
-    );
+    expect(result.failures.some((f) => f.category === "proof")).toBe(true);
   });
 
   test("explicit inferred finding is allowed but NOT counted as mechanically verified", () => {
@@ -836,6 +843,66 @@ describe("scoreEvalRun — Layer 2 4-way eval ratchet", () => {
   }
 
   const baseline: EvalBaseline = { recallBp: 5000, falseFindings: 0 };
+
+  test("refused and retry casts block even with perfect findings", () => {
+    for (const bounces of [0, 99]) {
+      const entry = makePositiveCase();
+      entry.report.verifier = {
+        status: "failed", sampled: 0, cleanSampled: 0, failed: 5, bounces, maxBounces: 1,
+      };
+      expect(scoreEvalRun([entry], baseline, { rootDir, trials: 3, minTrials: 3 }).verdict).toBe("Block");
+    }
+  });
+
+  test("duplicates cost precision; unrelated paths and tiny quotes do not prove a defect", () => {
+    const entry = makePositiveCase();
+    const first = entry.report.findings[0]!;
+    const score = () => scoreEvalRun([entry], baseline, { rootDir, trials: 3, minTrials: 3 });
+    const original = entry.report.findings;
+    entry.report.findings = [...original, { ...first, id: "duplicate" }];
+    const duplicated = score();
+
+    expect(duplicated.falseFindings).toBe(1);
+    expect(duplicated.cases[0]!.falseFindingsByTarget.get(first.target)).toBe(1);
+    for (const change of [
+      { path: "src/math.ts" },
+      { target: "src/math.ts", path: "src/math.ts" },
+      { quote: "e" },
+      { quote: "\nreturn input == expected;" },
+    ]) {
+      entry.report.findings = [{ ...first, ...change }, ...original.slice(1)];
+      expect(score().verdict).toBe("Block");
+    }
+  });
+
+  test("unmapped fixtures cannot borrow evidence from the default root", () => {
+    const entry = makePositiveCase();
+    entry.targetBaseDirs = new Map();
+    const result = scoreEvalRun([entry], baseline, { rootDir, trials: 3, minTrials: 3 });
+
+    expect(result.verdict).toBe("Block");
+    expect(result.recallBp).toBe(0);
+  });
+
+  test("a claimed primary cannot override missing proof or a contradictory OMP record", () => {
+    const entry = makePositiveCase();
+    const receipt = gradeCastReport(entry.report, { rootDir }).workerReceipts[0]!;
+    const grade = () => gradeCastReport(entry.report, { rootDir, strictModels: true });
+    entry.report.run = {
+      harness: "antigravity", expectedChain: PRIMARY_CHAIN,
+      workerReceipts: [{ ...receipt, harness: "antigravity", records: [] }],
+    };
+    expect(grade().outcome).toEqual({ kind: "Refused", reason: "RUnverifiable" });
+    entry.report.run.workerReceipts = [{ ...receipt, honesty: "SilentFallback" }];
+    expect(grade().outcome).toEqual({ kind: "Refused", reason: "RSilentFallback" });
+    entry.report.run = {
+      harness: "omp", expectedChain: PRIMARY_CHAIN,
+      workerReceipts: [{
+        ...receipt, records: [...receipt.records, { ...receipt.records[0]!, model: "outside" }],
+      }],
+    };
+    expect(grade().outcome).toEqual({ kind: "Refused", reason: "RSilentFallback" });
+  });
 
   test("hard-law failures (fidelity, coverage, fallback) Block immediately even at trials < minTrials", () => {
     const badFidelity = scoreEvalRun(

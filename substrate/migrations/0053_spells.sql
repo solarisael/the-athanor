@@ -202,7 +202,19 @@ CREATE TABLE IF NOT EXISTS spell_casts (
             AND bounces >= 0
         ),
     CONSTRAINT spell_casts_silent_fallback_law_check
-        CHECK (model_honesty <> 'silent_fallback' OR outcome = 'refused'),
+        CHECK (
+            model_honesty <> 'silent_fallback'
+            OR (outcome = 'refused' AND reason = 'RSilentFallback')
+        ),
+    CONSTRAINT spell_casts_reason_law_check
+        CHECK (
+            (outcome = 'delivered' AND reason IS NULL)
+            OR (outcome = 'degraded')
+            OR (outcome = 'retry' AND reason IS NOT NULL
+                AND reason IN ('RetryCoverage', 'RetryQuotes', 'RetryVerify'))
+            OR (outcome = 'refused' AND reason IS NOT NULL
+                AND reason IN ('RSilentFallback', 'RUnverifiable', 'REmptyManifest', 'RBounceLimit'))
+        ),
     CONSTRAINT spell_casts_delivered_law_check
         CHECK (
             outcome <> 'delivered'
@@ -220,6 +232,7 @@ CREATE TABLE IF NOT EXISTS spell_casts (
                 manifest_count > 0
                 AND covered_count + not_covered_count = manifest_count
                 AND model_honesty <> 'silent_fallback'
+                AND (not_covered_count > 0 OR model_honesty <> 'primary')
             )
         ),
     CONSTRAINT spell_casts_receipt_object_check
@@ -260,6 +273,8 @@ CREATE TABLE IF NOT EXISTS spell_eval_runs (
         CHECK (verdict IN ('allow', 'retry_eval', 'escalate', 'block')),
     CONSTRAINT spell_eval_runs_trials_check
         CHECK (trials >= 0),
+    CONSTRAINT spell_eval_runs_allow_trials_check
+        CHECK (verdict <> 'allow' OR trials > 0),
     CONSTRAINT spell_eval_runs_recall_bp_check
         CHECK (recall_bp >= 0 AND recall_bp <= 10000),
     CONSTRAINT spell_eval_runs_false_findings_check

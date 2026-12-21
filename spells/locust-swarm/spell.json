@@ -1,7 +1,7 @@
 {
   "id": "locust-swarm",
   "aliases": ["enxame", "the-flock"],
-  "version": 1,
+  "version": "1",
   "class": "map-reduce",
   "purpose": "Fan out one read-only scout per target file with one focused question, verify every quoted finding deterministically, sample findings and clean targets with an independent verifier, and return one compact auditable report.",
   "inputsSchema": {
@@ -86,8 +86,7 @@
         "const": "locust-swarm"
       },
       "spellVersion": {
-        "type": "integer",
-        "minimum": 1
+        "const": "1"
       },
       "outcome": {
         "type": "string",
@@ -100,10 +99,10 @@
       "refusalReason": {
         "type": ["string", "null"],
         "enum": [
-          "RefusedSilentFallback",
-          "RefusedUnverifiable",
-          "RefusedEmptyManifest",
-          "RefusedBounceLimit",
+          "RSilentFallback",
+          "RUnverifiable",
+          "REmptyManifest",
+          "RBounceLimit",
           null
         ]
       },
@@ -209,14 +208,14 @@
       "verifier": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["status", "sampledFindings", "sampledClean", "failed", "bounces", "notes"],
+        "required": ["status", "sampled", "cleanSampled", "failed", "bounces", "notes"],
         "properties": {
           "status": {
             "type": "string",
-            "enum": ["not-run", "passed", "failed"]
+            "enum": ["not_run", "passed", "failed"]
           },
-          "sampledFindings": { "type": "integer", "minimum": 0 },
-          "sampledClean": { "type": "integer", "minimum": 0 },
+          "sampled": { "type": "integer", "minimum": 0 },
+          "cleanSampled": { "type": "integer", "minimum": 0 },
           "failed": { "type": "integer", "minimum": 0 },
           "bounces": { "type": "integer", "minimum": 0 },
           "notes": {

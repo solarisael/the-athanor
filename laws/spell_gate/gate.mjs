@@ -541,7 +541,11 @@ function $eval_decide(_fidelity_ok_0, _coverage_ok_0, _fallback_ok_0, _trials_0,
   if (_fidelity_ok_0) {
     if (_coverage_ok_0) {
       if (_fallback_ok_0) {
-        return $eval_with_trials($$Nat_is_ge(_trials_0, _min_trials_0), _recall_bp_0, _base_recall_bp_0, _fp_0, _base_fp_0);
+        if (_trials_0 == 0) {
+          return {$: "RetryEval"};
+        } else {
+          return $eval_with_trials($$Nat_is_ge(_trials_0, _min_trials_0), _recall_bp_0, _base_recall_bp_0, _fp_0, _base_fp_0);
+        }
       } else {
         return {$: "Block"};
       }

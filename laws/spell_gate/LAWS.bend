@@ -163,7 +163,7 @@ law eval_blocks_pure_recall_drop:
   for d: Nat
   for +bfp: Nat
   for e: Nat
-  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, r, (1n + d + r : Nat), (e + bfp : Nat), bfp) == G.Block{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (1n + ex + mt : Nat), (1n + mt : Nat), r, (1n + d + r : Nat), (e + bfp : Nat), bfp) == G.Block{} : G.EvalVerdict}
 
 # Once trials >= min_trials, pure FP rise (without recall improvement) Blocks.
 law eval_blocks_pure_fp_rise:
@@ -173,7 +173,7 @@ law eval_blocks_pure_fp_rise:
   for d: Nat
   for +bfp: Nat
   for e: Nat
-  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, r, (d + r : Nat), (1n + e + bfp : Nat), bfp) == G.Block{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (1n + ex + mt : Nat), (1n + mt : Nat), r, (d + r : Nat), (1n + e + bfp : Nat), bfp) == G.Block{} : G.EvalVerdict}
 
 # Once trials >= min_trials, a Pareto trade-off (recall strictly up, FP strictly up) Escalates to Sol.
 law eval_escalates_pareto_tradeoff:
@@ -183,7 +183,7 @@ law eval_escalates_pareto_tradeoff:
   for g: Nat
   for +bfp: Nat
   for e: Nat
-  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, (1n + g + br : Nat), br, (1n + e + bfp : Nat), bfp) == G.Escalate{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (1n + ex + mt : Nat), (1n + mt : Nat), (1n + g + br : Nat), br, (1n + e + bfp : Nat), bfp) == G.Escalate{} : G.EvalVerdict}
 
 # Positive liveness (Lesson #737): hard laws true, trials >= min_trials, no regression -> Allow.
 law eval_allows_clean_pass:
@@ -193,4 +193,13 @@ law eval_allows_clean_pass:
   for g: Nat
   for +fp: Nat
   for s: Nat
-  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, (g + br : Nat), br, fp, (s + fp : Nat)) == G.Allow{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (1n + ex + mt : Nat), (1n + mt : Nat), (g + br : Nat), br, fp, (s + fp : Nat)) == G.Allow{} : G.EvalVerdict}
+
+# Zero observed trials can never pass, even when min_trials is zero.
+law eval_zero_trials_retries:
+  for mt: Nat
+  for r: Nat
+  for br: Nat
+  for fp: Nat
+  for bfp: Nat
+  {G.eval_decide(True{}, True{}, True{}, 0n, mt, r, br, fp, bfp) == G.RetryEval{} : G.EvalVerdict}

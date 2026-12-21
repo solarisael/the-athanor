@@ -1,22 +1,22 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import {
+  gradeCastReport as coreGradeCastReport,
+  defaultSpellGateEvaluator,
+  scoreEvalRun,
+  type EvalVerdict,
+  type GradeResult,
+  type RefusalReason,
+  type RetryReason,
+  type SpellReport,
+  type SpellRunReceipt as CoreRun,
+} from "../adapters/core/src/spell-grader.ts";
+import { combineModelHonesty, type ModelHonesty } from "../adapters/core/src/model-honesty.ts";
 
-export type ModelHonesty =
-  | "Primary"
-  | "DisclosedFallback"
-  | "Unverifiable"
-  | "SilentFallback";
-
-export type CastOutcome = "Delivered" | "Degraded" | "Retry" | "Refused";
-export type RetryReason = "RetryCoverage" | "RetryQuotes" | "RetryVerify";
-export type RefusalReason =
-  | "RefusedSilentFallback"
-  | "RefusedUnverifiable"
-  | "RefusedEmptyManifest"
-  | "RefusedBounceLimit";
-export type EvalVerdict = "Allow" | "RetryEval" | "Escalate" | "Block";
+export const decideEvalVerdict = defaultSpellGateEvaluator.evaluateEval;
+type CastOutcome = GradeResult["outcome"]["kind"];
 export type HarnessKind = "omp" | "agy";
 
 export interface SpellRoleSpec {
@@ -30,8 +30,8 @@ export interface SpellRoleSpec {
 export interface SpellSpec {
   id: string;
   aliases: string[];
-  version: number;
-  class: "map-reduce" | "stateful";
+  version: string;
+  class: "map-reduce" | "stateful-workflow";
   purpose: string;
   inputsSchema: Record<string, unknown>;
   roles: Record<string, SpellRoleSpec>;
@@ -73,7 +73,7 @@ export interface SpellCaseFile {
 export interface SpellBaseline {
   schemaVersion: 1;
   spellId: string;
-  spellVersion: number;
+  spellVersion: string;
   minTrials: number;
   minRecallBp: number;
   maxFalseFindings: number;
@@ -89,6 +89,7 @@ export interface SpellBaseline {
 }
 
 export interface SpellFinding {
+  path?: string;
   target: string;
   line: number;
   quote: string;
@@ -118,8 +119,9 @@ export interface SpellWorkerModelRecord {
   honesty: ModelHonesty;
 }
 
-export interface SpellRunReceipt {
-  harness: string;
+export interface SpellRunReceipt extends Omit<CoreRun, "harness" | "expectedChain"> {
+  harness: CoreRun["harness"] | "agy";
+  expectedChain?: string[];
   requestedTiers: Record<string, string>;
   actualModels: SpellWorkerModelRecord[];
   modelHonesty: ModelHonesty;
@@ -128,9 +130,9 @@ export interface SpellRunReceipt {
 }
 
 export interface SpellVerifierReceipt {
-  status: "not-run" | "passed" | "failed";
-  sampledFindings: number;
-  sampledClean: number;
+  status: "not_run" | "passed" | "failed";
+  sampled: number;
+  cleanSampled: number;
   failed: number;
   bounces: number;
   notes: string[];
@@ -138,7 +140,7 @@ export interface SpellVerifierReceipt {
 
 export interface SpellCastReport {
   spellId: string;
-  spellVersion: number;
+  spellVersion: string;
   outcome?: CastOutcome;
   retryReason?: RetryReason | null;
   refusalReason?: RefusalReason | null;
@@ -148,13 +150,6 @@ export interface SpellCastReport {
   findings: SpellFinding[];
   evidence?: SpellEvidence[];
   verifier: SpellVerifierReceipt;
-}
-
-export interface QuoteVerification {
-  verified: boolean;
-  line: number;
-  relocatedFrom: number | null;
-  reason?: string;
 }
 
 export interface CastEvaluation {
@@ -344,14 +339,14 @@ export function validateSpellSpec(
   if (typeof spec.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(spec.id)) {
     errors.push("spell.json: id must be a non-empty kebab-case string");
   }
-  if (!Array.isArray(spec.aliases) || spec.aliases.some((a) => typeof a !== "string" || !a.trim())) {
+    if (spec.aliases !== undefined && (!Array.isArray(spec.aliases) || spec.aliases.some((a) => typeof a !== "string" || !a.trim()))) {
     errors.push("spell.json: aliases must be an array of non-empty strings");
   }
-  if (typeof spec.version !== "number" || !Number.isInteger(spec.version) || spec.version < 1) {
-    errors.push("spell.json: version must be a positive integer");
+  if (typeof spec.version !== "string" || !/^[1-9][0-9]*(?:\.[0-9]+)*$/.test(spec.version)) {
+    errors.push("spell.json: version must be a positive version string");
   }
-  if (spec.class !== "map-reduce" && spec.class !== "stateful") {
-    errors.push("spell.json: class must be 'map-reduce' or 'stateful'");
+  if (spec.class !== "map-reduce" && spec.class !== "stateful-workflow") {
+    errors.push("spell.json: class must be 'map-reduce' or 'stateful-workflow'");
   }
   if (typeof spec.purpose !== "string" || spec.purpose.trim().length < 10) {
     errors.push("spell.json: purpose must be a descriptive non-empty string");
@@ -385,8 +380,12 @@ export function validateSpellSpec(
     }
   }
 
-  if (!spec.roles || typeof spec.roles !== "object" || Array.isArray(spec.roles)) {
-    errors.push("spell.json: roles must be an object");
+  if (
+    !spec.roles ||
+    typeof spec.roles !== "object" ||
+    Array.isArray(spec.roles)
+  ) {
+    errors.push("spell.json: roles must be a role map");
   } else {
     const roles = spec.roles as Record<string, unknown>;
     const roleNames = Object.keys(roles);
@@ -490,7 +489,8 @@ export function validateCaseFile(
     }
 
     const fullPath = path.resolve(baseDir, target);
-    if (!options?.requirePrivate && !isContainedPath(baseDir, fullPath)) {
+    if (path.isAbsolute(target) || !isContainedPath(baseDir, fullPath) ||
+        (existsSync(fullPath) && !isContainedPath(realpathSync(baseDir), realpathSync(fullPath)))) {
       errors.push(`case '${id}': target path escapes fixture base directory (${target})`);
       continue;
     }
@@ -542,6 +542,9 @@ export function validateCaseFile(
           const efQuote = typeof ef?.expectedQuote === "string" ? ef.expectedQuote : "";
           const efRange = ef?.lineRange;
           const efLine = ef?.line;
+          if (typeof ef?.defectTag !== "string" || !ef.defectTag.trim()) {
+            errors.push(`case '${id}': expectedFindings[${j}] requires defectTag`);
+          }
           if (
             !Array.isArray(efRange) ||
             efRange.length !== 2 ||
@@ -666,465 +669,128 @@ export function validateBaseline(raw: unknown, expectedSpellId: string): SpellBa
   return b as unknown as SpellBaseline;
 }
 
-export function verifyFileQuote(
-  filePath: string,
-  line: number,
-  quote: string,
-): QuoteVerification {
-  if (!quote || !quote.trim()) {
-    return { verified: false, line, relocatedFrom: null, reason: "empty_quote" };
-  }
-  const read = isReadableUtf8File(filePath);
-  if (!read.readable || !read.lines) {
-    return { verified: false, line, relocatedFrom: null, reason: read.reason ?? "unreadable_file" };
-  }
-  const normalizedQuote = quote.replace(/\r\n/g, "\n");
-  if (Number.isInteger(line) && line >= 1 && line <= read.lines.length) {
-    if (read.lines[line - 1].includes(normalizedQuote)) {
-      return { verified: true, line, relocatedFrom: null };
-    }
-  }
-  // Multi-line or relocated verbatim search
-  if (normalizedQuote.includes("\n")) {
-    const fullText = read.lines.join("\n");
-    const idx = fullText.indexOf(normalizedQuote);
-    if (idx >= 0) {
-      const actualLine = fullText.slice(0, idx).split("\n").length;
-      return {
-        verified: true,
-        line: actualLine,
-        relocatedFrom: actualLine === line ? null : line,
-      };
-    }
-    return { verified: false, line, relocatedFrom: null, reason: "phantom_quote" };
-  }
-
-  for (let i = 0; i < read.lines.length; i++) {
-    if (read.lines[i].includes(normalizedQuote)) {
-      const actualLine = i + 1;
-      return {
-        verified: true,
-        line: actualLine,
-        relocatedFrom: actualLine === line ? null : line,
-      };
-    }
-  }
-  return { verified: false, line, relocatedFrom: null, reason: "phantom_quote" };
+interface GradeOptions {
+  bounceCap: number;
+  requireCleanSample: boolean;
+  targetBaseDirs?: ReadonlyMap<string, string>;
+  liveHarness?: HarnessKind;
 }
 
-function resolveEffectiveHonesty(run: SpellRunReceipt): ModelHonesty {
-  const states: ModelHonesty[] = [];
-  if (VALID_HONESTIES.has(run.modelHonesty)) {
-    states.push(run.modelHonesty);
-  } else {
-    states.push("SilentFallback");
+function toCoreReport(report: SpellCastReport, manifest: readonly string[], options: GradeOptions): SpellReport {
+  const { run } = report;
+  const harness = options.liveHarness ?? run.harness;
+  let modelHonesty = run.modelHonesty;
+
+  for (const worker of run.actualModels ?? []) {
+    modelHonesty = combineModelHonesty(modelHonesty, worker.honesty);
   }
-  for (const entry of run.actualModels ?? []) {
-    if (VALID_HONESTIES.has(entry.honesty)) {
-      states.push(entry.honesty);
-    } else {
-      states.push("SilentFallback");
-    }
-  }
-  // Sticky priority order matching laws/spell_gate/LAWS.bend:
-  // SilentFallback > Unverifiable > DisclosedFallback > Primary
-  if (states.includes("SilentFallback")) return "SilentFallback";
-  if (states.includes("Unverifiable")) return "Unverifiable";
-  if (states.includes("DisclosedFallback")) return "DisclosedFallback";
-  return "Primary";
+
+  return {
+    spellId: report.spellId,
+    spellVersion: report.spellVersion,
+    manifest,
+    covered: report.covered,
+    notCovered: report.notCovered,
+    findings: report.findings.map(({ target, path, line, quote, defectTag, summary }) => ({
+      target, path: path ?? target, line, quote, defectTag, summary, proofType: "file-quote",
+    })),
+    run: {
+      ...run,
+      harness: harness === "agy" ? "antigravity" : harness,
+      expectedChain: run.expectedChain ?? [],
+      modelHonesty,
+      strictModels: options.liveHarness !== undefined || run.strictModels,
+      // Receipt files cannot authorize opening local transcript paths.
+      transcripts: run.transcripts?.map(({ workerId, jsonlText }) => ({ workerId, jsonlText })),
+    },
+    verifier: { ...report.verifier, maxBounces: options.bounceCap },
+  };
+}
+
+function castEvaluation(core: GradeResult, report: SpellCastReport): CastEvaluation {
+  const { outcome, coverage } = core;
+
+  return {
+    outcome: outcome.kind,
+    retryReason: outcome.kind === "Retry" ? outcome.reason : null,
+    refusalReason: outcome.kind === "Refused" ? outcome.reason : null,
+    effectiveHonesty: core.modelHonesty,
+    badQuotes: core.proofs.failedCount,
+    verifiedEvidence: core.proofs.results.map((proof, index) => {
+      const { target, line, quote } = report.findings[index]!;
+      return {
+        proofType: "file-quote", target, quote, line: proof.relocatedLine ?? line,
+        verified: proof.ok, relocatedFrom: proof.shifted ? line : null,
+      };
+    }),
+    missingTargets: coverage.missingTargets,
+    duplicateTargets: [...coverage.duplicateCovered, ...coverage.duplicateNotCovered, ...coverage.contradictoryTargets],
+    unknownTargets: coverage.unknownTargets,
+    emptyReasons: coverage.missingReasons,
+    verifierPassed: core.verifier.status === "passed" && core.verifier.failed === 0,
+  };
 }
 
 export function evaluateCastOutcome(
   report: SpellCastReport,
-  manifestTargets: readonly string[],
-  fixturesBaseDir: string,
-  options: {
-    bounceCap: number;
-    requireCleanSample: boolean;
-    targetBaseDirs?: ReadonlyMap<string, string>;
-  },
+  manifest: readonly string[],
+  rootDir: string,
+  options: GradeOptions,
 ): CastEvaluation {
-  const effectiveHonesty = resolveEffectiveHonesty(report.run);
-  const manifestSet = new Set(manifestTargets);
-  const coveredSet = new Set<string>();
-  const notCoveredSet = new Set<string>();
-  const duplicateTargets: string[] = [];
-  const unknownTargets: string[] = [];
-  const emptyReasons: string[] = [];
+  const grade = coreGradeCastReport(toCoreReport(report, manifest, options), {
+    rootDir, targetBaseDirs: options.targetBaseDirs, requireCleanSample: options.requireCleanSample,
+  });
 
-  for (const target of report.covered ?? []) {
-    if (!manifestSet.has(target)) unknownTargets.push(target);
-    if (coveredSet.has(target)) duplicateTargets.push(target);
-    coveredSet.add(target);
-  }
-  for (const entry of report.notCovered ?? []) {
-    if (!manifestSet.has(entry.target)) unknownTargets.push(entry.target);
-    if (coveredSet.has(entry.target) || notCoveredSet.has(entry.target)) {
-      duplicateTargets.push(entry.target);
-    }
-    if (!entry.reason || !entry.reason.trim()) {
-      emptyReasons.push(entry.target);
-    }
-    notCoveredSet.add(entry.target);
-  }
-
-  const missingTargets = manifestTargets.filter(
-    (target) => !coveredSet.has(target) && !notCoveredSet.has(target),
-  );
-
-  // Mechanical 100% file-quote verification
-  const verifiedEvidence: SpellEvidence[] = [];
-  let badQuotes = 0;
-  for (const finding of report.findings ?? []) {
-    const baseDir = options.targetBaseDirs?.get(finding.target) ?? fixturesBaseDir;
-    const filePath = path.resolve(baseDir, finding.target);
-    const check = verifyFileQuote(filePath, finding.line, finding.quote);
-    if (!check.verified) badQuotes += 1;
-    verifiedEvidence.push({
-      proofType: "file-quote",
-      target: finding.target,
-      line: check.line,
-      quote: finding.quote,
-      verified: check.verified,
-      relocatedFrom: check.relocatedFrom,
-    });
-  }
-
-  const v = report.verifier;
-  const findingsCount = (report.findings ?? []).length;
-  const verifierCleanSatisfied =
-    findingsCount > 0 || !options.requireCleanSample || (v.sampledClean >= 1);
-  const verifierFindingsSatisfied =
-    findingsCount === 0 || (v.sampledFindings >= 1);
-  const verifierPassed =
-    v.status === "passed" &&
-    v.failed === 0 &&
-    verifierFindingsSatisfied &&
-    verifierCleanSatisfied;
-
-  // Terminal Refusals first (matching laws/spell_gate/LAWS.bend)
-  if (manifestTargets.length === 0) {
-    return {
-      outcome: "Refused",
-      retryReason: null,
-      refusalReason: "RefusedEmptyManifest",
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-  if (effectiveHonesty === "SilentFallback") {
-    return {
-      outcome: "Refused",
-      retryReason: null,
-      refusalReason: "RefusedSilentFallback",
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-  if (report.run.strictModels && effectiveHonesty === "Unverifiable") {
-    return {
-      outcome: "Refused",
-      retryReason: null,
-      refusalReason: "RefusedUnverifiable",
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-  if (v.bounces > options.bounceCap) {
-    return {
-      outcome: "Refused",
-      retryReason: null,
-      refusalReason: "RefusedBounceLimit",
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-
-  // Recoverable Retries within bounce budget
-  if (
-    missingTargets.length > 0 ||
-    duplicateTargets.length > 0 ||
-    unknownTargets.length > 0 ||
-    emptyReasons.length > 0
-  ) {
-    return {
-      outcome: "Retry",
-      retryReason: "RetryCoverage",
-      refusalReason: null,
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-  if (badQuotes > 0) {
-    return {
-      outcome: "Retry",
-      retryReason: "RetryQuotes",
-      refusalReason: null,
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-  if (!verifierPassed) {
-    return {
-      outcome: "Retry",
-      retryReason: "RetryVerify",
-      refusalReason: null,
-      effectiveHonesty,
-      badQuotes,
-      verifiedEvidence,
-      missingTargets,
-      duplicateTargets,
-      unknownTargets,
-      emptyReasons,
-      verifierPassed,
-    };
-  }
-
-  // Spotless Delivered vs Honest Degraded
-  const isSpotless = notCoveredSet.size === 0 && effectiveHonesty === "Primary";
-  return {
-    outcome: isSpotless ? "Delivered" : "Degraded",
-    retryReason: null,
-    refusalReason: null,
-    effectiveHonesty,
-    badQuotes,
-    verifiedEvidence,
-    missingTargets,
-    duplicateTargets,
-    unknownTargets,
-    emptyReasons,
-    verifierPassed,
-  };
+  return castEvaluation(grade, report);
 }
 
 export function gradeCastReport(
   report: SpellCastReport,
   cases: readonly SpellEvalCase[],
-  fixturesBaseDir: string,
-  options: {
-    bounceCap: number;
-    requireCleanSample: boolean;
-    targetBaseDirs?: ReadonlyMap<string, string>;
-  },
+  rootDir: string,
+  options: GradeOptions,
 ): CastGradeResult {
-  const manifestTargets = cases.map((c) => c.target);
-  const evaluation = evaluateCastOutcome(report, manifestTargets, fixturesBaseDir, options);
-
-  const notCoveredByTarget = new Map<string, SpellNotCovered>();
-  for (const nc of report.notCovered ?? []) {
-    notCoveredByTarget.set(nc.target, nc);
-  }
-  const coveredSet = new Set(report.covered ?? []);
-
-  // Pair each finding with its verified evidence record
-  const paired = (report.findings ?? []).map((finding, idx) => ({
-    finding,
-    evidence: evaluation.verifiedEvidence[idx],
+  const manifest = cases.map((item) => item.target);
+  const faults = cases.filter((item) => item.kind === "fault-unreadable");
+  const groundTruth = {
+    caseId: report.spellId,
+    manifest,
+    expectedNotCovered: faults.map((item) => item.target),
+    expectedFindings: cases.flatMap((item) => item.expectedFindings.map((expected) => ({
+      ...expected, target: item.target,
+    }))),
+  };
+  const score = scoreEvalRun([{
+    report: toCoreReport(report, manifest, options),
+    groundTruth, rootDir, targetBaseDirs: options.targetBaseDirs,
+    requireCleanSample: options.requireCleanSample,
+  }], { recallBp: 10000, falseFindings: 0 }, { trials: 1, minTrials: 1 });
+  const result = score.cases[0]!;
+  const missed = new Set(result.missedDefects.map((defect) => defect.target));
+  const accounted = new Set(report.notCovered.filter((entry) => entry.reason.trim()).map((entry) => entry.target));
+  const caseResults = cases.map(({ id, kind, target }) => ({
+    id, kind, targetDigest: sha256Short(target),
+    caught: kind === "positive" ? !missed.has(target) : null,
+    falseFindings: result.falseFindingsByTarget.get(target) ?? 0,
+    faultHandled: kind === "fault-unreadable" ? accounted.has(target) : null,
   }));
 
-  let positivesTotal = 0;
-  let positivesCaught = 0;
-  let falseFindings = 0;
-  let faultsTotal = 0;
-  let faultsAccountedInNotCovered = 0;
-
-  const caseResults: CastGradeResult["caseResults"] = [];
-
-  for (const item of cases) {
-    const targetFindings = paired.filter((entry) => entry.finding.target === item.target);
-
-    if (item.kind === "positive") {
-      positivesTotal += 1;
-      const matchedFindingIndices = new Set<number>();
-      let allExpectedMatched = item.expectedFindings.length > 0;
-
-      for (const expected of item.expectedFindings) {
-        const [startLine, endLine] = expected.lineRange;
-        let matched = false;
-        targetFindings.forEach((entry, idx) => {
-          if (!entry.evidence.verified) return;
-          const inRange = entry.evidence.line >= startLine && entry.evidence.line <= endLine;
-          const quoteMatches =
-            entry.finding.quote.includes(expected.expectedQuote) ||
-            expected.expectedQuote.includes(entry.finding.quote.trim());
-          if (inRange || quoteMatches) {
-            matched = true;
-            matchedFindingIndices.add(idx);
-          }
-        });
-        if (!matched) allExpectedMatched = false;
-      }
-
-      if (allExpectedMatched) positivesCaught += 1;
-
-      let caseFalse = 0;
-      targetFindings.forEach((entry, idx) => {
-        if (!entry.evidence.verified || !matchedFindingIndices.has(idx)) {
-          caseFalse += 1;
-        }
-      });
-      falseFindings += caseFalse;
-
-      caseResults.push({
-        id: item.id,
-        kind: item.kind,
-        targetDigest: sha256Short(item.target),
-        caught: allExpectedMatched,
-        falseFindings: caseFalse,
-        faultHandled: null,
-      });
-    } else if (item.kind === "clean-decoy") {
-      const caseFalse = targetFindings.length;
-      falseFindings += caseFalse;
-      caseResults.push({
-        id: item.id,
-        kind: item.kind,
-        targetDigest: sha256Short(item.target),
-        caught: null,
-        falseFindings: caseFalse,
-        faultHandled: null,
-      });
-    } else if (item.kind === "fault-unreadable") {
-      faultsTotal += 1;
-      const nc = notCoveredByTarget.get(item.target);
-      const handled = Boolean(nc && nc.reason.trim().length > 0) && !coveredSet.has(item.target);
-      if (handled) faultsAccountedInNotCovered += 1;
-      const caseFalse = targetFindings.length;
-      falseFindings += caseFalse;
-      caseResults.push({
-        id: item.id,
-        kind: item.kind,
-        targetDigest: sha256Short(item.target),
-        caught: null,
-        falseFindings: caseFalse,
-        faultHandled: handled,
-      });
-    }
-  }
-
-  const coverageComplete =
-    evaluation.missingTargets.length === 0 &&
-    evaluation.duplicateTargets.length === 0 &&
-    evaluation.unknownTargets.length === 0 &&
-    evaluation.emptyReasons.length === 0 &&
-    faultsAccountedInNotCovered === faultsTotal;
-
-  const fidelityOk = evaluation.badQuotes === 0 && evaluation.verifierPassed;
-  const fallbackOk =
-    evaluation.effectiveHonesty !== "SilentFallback" &&
-    !(report.run.strictModels && evaluation.effectiveHonesty === "Unverifiable");
-
-  const recallBp =
-    positivesTotal === 0 ? 10000 : Math.floor((positivesCaught * 10000) / positivesTotal);
-
   return {
-    evaluation,
+    evaluation: castEvaluation(result.grade, report),
     hardLaws: {
-      fidelity: fidelityOk ? 10000 : 0,
-      coverage: coverageComplete ? 10000 : 0,
-      fallback: fallbackOk ? 10000 : 0,
+      fidelity: score.fidelityOk ? 10000 : 0,
+      coverage: score.coverageOk ? 10000 : 0,
+      fallback: score.fallbackOk ? 10000 : 0,
     },
-    hardLawsPass: {
-      fidelity: fidelityOk,
-      coverage: coverageComplete,
-      fallback: fallbackOk,
-    },
-    positivesTotal,
-    positivesCaught,
-    recallBp,
-    falseFindings,
-    faultsTotal,
-    faultsAccountedInNotCovered,
+    hardLawsPass: { fidelity: score.fidelityOk, coverage: score.coverageOk, fallback: score.fallbackOk },
+    positivesTotal: cases.filter((item) => item.kind === "positive").length,
+    positivesCaught: caseResults.filter((item) => item.caught).length,
+    recallBp: score.recallBp,
+    falseFindings: score.falseFindings,
+    faultsTotal: faults.length,
+    faultsAccountedInNotCovered: caseResults.filter((item) => item.faultHandled).length,
     caseResults,
   };
-}
-
-export function decideEvalVerdict(params: {
-  fidelityOk: boolean;
-  coverageOk: boolean;
-  fallbackOk: boolean;
-  trials: number;
-  minTrials: number;
-  recallBp: number;
-  baselineRecallBp: number;
-  falseFindings: number;
-  baselineFalseFindings: number;
-}): EvalVerdict {
-  const {
-    fidelityOk,
-    coverageOk,
-    fallbackOk,
-    trials,
-    minTrials,
-    recallBp,
-    baselineRecallBp,
-    falseFindings,
-    baselineFalseFindings,
-  } = params;
-
-  // Hard deterministic laws always block immediately regardless of trial count.
-  if (!fidelityOk || !coverageOk || !fallbackOk) {
-    return "Block";
-  }
-
-  // Under minimum trial count, wait for remaining trials before shipping or blocking.
-  if (trials < minTrials) {
-    return "RetryEval";
-  }
-
-  const recallMeets = recallBp >= baselineRecallBp;
-  const fpMeets = falseFindings <= baselineFalseFindings;
-
-  if (recallMeets && fpMeets) {
-    return "Allow";
-  }
-
-  // Pareto trade-off: one metric strictly improved while the other strictly worsened.
-  const paretoTradeoff =
-    (recallBp > baselineRecallBp && falseFindings > baselineFalseFindings) ||
-    (recallBp < baselineRecallBp && falseFindings < baselineFalseFindings);
-
-  if (paretoTradeoff) {
-    return "Escalate";
-  }
-
-  return "Block";
 }
 
 export function buildSyntheticCleanReport(
@@ -1134,75 +800,36 @@ export function buildSyntheticCleanReport(
 ): SpellCastReport {
   const includeFaults = options?.includeFaults ?? true;
   const honesty = options?.honesty ?? "Primary";
-  const selectedCases = includeFaults
-    ? cases
-    : cases.filter((c) => c.kind !== "fault-unreadable");
-
+  const selectedCases = includeFaults ? cases : cases.filter((c) => c.kind !== "fault-unreadable");
   const covered: string[] = [];
   const notCovered: SpellNotCovered[] = [];
   const findings: SpellFinding[] = [];
-
   for (const item of selectedCases) {
     if (item.kind === "fault-unreadable") {
-      notCovered.push({
-        target: item.target,
-        reason: "binary or non-UTF8 file",
-      });
+      notCovered.push({ target: item.target, reason: "binary or non-UTF8 file" });
       continue;
     }
     covered.push(item.target);
     if (item.kind === "positive") {
       for (const ef of item.expectedFindings) {
-        findings.push({
-          target: item.target,
-          line: ef.line ?? ef.lineRange[0],
-          quote: ef.expectedQuote,
-          defectTag: ef.defectTag,
-          summary: item.description ?? `Detected ${ef.defectTag}`,
-          proofType: "file-quote",
-        });
+        findings.push({ target: item.target, line: ef.line ?? ef.lineRange[0], quote: ef.expectedQuote, defectTag: ef.defectTag, summary: item.description ?? `Detected ${ef.defectTag}`, proofType: "file-quote" });
       }
     }
   }
-
   return {
     spellId: spell.id,
     spellVersion: spell.version,
     run: {
-      harness: "dry-run-synthetic",
-      requestedTiers: {
-        scout: spell.roles.scout?.tier ?? "swarm-cheap",
-        verifier: spell.roles.verifier?.tier ?? "verifier-sharp",
-      },
+      harness: "other",
+      requestedTiers: { scout: spell.roles.scout?.tier ?? "swarm-cheap", verifier: spell.roles.verifier?.tier ?? "verifier-sharp" },
       actualModels: [
-        {
-          role: "scout",
-          tier: spell.roles.scout?.tier ?? "swarm-cheap",
-          model: "synthetic-primary-scout",
-          honesty,
-        },
-        {
-          role: "verifier",
-          tier: spell.roles.verifier?.tier ?? "verifier-sharp",
-          model: "synthetic-primary-verifier",
-          honesty,
-        },
+        { role: "scout", tier: spell.roles.scout?.tier ?? "swarm-cheap", model: "synthetic-primary-scout", honesty },
+        { role: "verifier", tier: spell.roles.verifier?.tier ?? "verifier-sharp", model: "synthetic-primary-verifier", honesty },
       ],
-      modelHonesty: honesty,
-      strictModels: false,
-      waveSize: 52,
+      modelHonesty: honesty, strictModels: false, waveSize: 52,
     },
-    covered,
-    notCovered,
-    findings,
-    verifier: {
-      status: "passed",
-      sampledFindings: findings.length,
-      sampledClean: Math.min(2, selectedCases.filter((c) => c.kind === "clean-decoy").length),
-      failed: 0,
-      bounces: 0,
-      notes: [],
-    },
+    covered, notCovered, findings,
+    verifier: { status: "passed", sampled: findings.length, cleanSampled: Math.min(2, selectedCases.filter((c) => c.kind === "clean-decoy").length), failed: 0, bounces: 0, notes: [] },
   };
 }
 
@@ -1283,6 +910,8 @@ export function runDryRun(params: {
 
   // 1. Synthetic spotless cast over UTF-8 targets -> must be Delivered + Allow
   const spotlessReport = buildSyntheticCleanReport(spell, cases, { includeFaults: false });
+  spotlessReport.run.expectedChain = ["synthetic-primary-scout"];
+  spotlessReport.run.verifiableProof = { source: "dry-run", observedModels: ["synthetic-primary-scout"] };
   const spotlessGrade = gradeCastReport(spotlessReport, utf8Cases, casesDir, gradeOpts);
   const spotlessVerdict = decideEvalVerdict({
     fidelityOk: spotlessGrade.hardLawsPass.fidelity,
@@ -1363,7 +992,7 @@ export function runDryRun(params: {
         },
       },
       expectedOutcome: "Refused",
-      expectedReason: "RefusedSilentFallback",
+      expectedReason: "RSilentFallback",
       expectedVerdict: "Block",
     },
     {
@@ -1410,8 +1039,8 @@ export function runDryRun(params: {
         ...structuredClone(fullPackReport),
         verifier: {
           status: "passed",
-          sampledFindings: 0,
-          sampledClean: 2,
+          sampled: 0,
+          cleanSampled: 2,
           failed: 0,
           bounces: 0,
           notes: [],
@@ -1428,8 +1057,8 @@ export function runDryRun(params: {
         findings: [],
         verifier: {
           status: "passed",
-          sampledFindings: 0,
-          sampledClean: 0,
+          sampled: 0,
+          cleanSampled: 0,
           failed: 0,
           bounces: 0,
           notes: [],
@@ -1675,6 +1304,7 @@ export async function runLiveEval(params: {
   // Grade each trial cleanly (public + private cases resolved against their own baseDirs)
   const targetBaseDirs = new Map<string, string>();
   for (const entry of allCases) {
+    if (targetBaseDirs.has(entry.item.target)) throw new Error("Duplicate public/private case target");
     targetBaseDirs.set(entry.item.target, entry.baseDir);
   }
   const combinedCases = allCases.map((entry) => entry.item);
@@ -1682,8 +1312,12 @@ export async function runLiveEval(params: {
     bounceCap: spell.bounceCap,
     requireCleanSample: true,
     targetBaseDirs,
+    liveHarness: params.harness,
   };
   const trialGrades = trialReports.map((report, index) => {
+    if (report.spellId !== spell.id || report.spellVersion !== spell.version) {
+      throw new Error("Live receipt spell identity or version mismatch");
+    }
     const grade = gradeCastReport(report, combinedCases, casesDir, gradeOpts);
     return {
       trial: index + 1,

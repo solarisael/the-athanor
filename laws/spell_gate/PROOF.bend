@@ -236,7 +236,14 @@ def Laws.eval_blocks_bad_fallback(fid, cov, t, mt, r, br, fp, bfp):
       {==}
 
 def Laws.eval_retries_under_min_trials(t, rem, r, d, fp):
-  %cmp_lt_add(t, rem) : {G.eval_with_trials(Cmp.is_ge(_), r, 1n+Nat.add(d, r), fp, fp) == G.RetryEval{} : G.EvalVerdict}
+  match t:
+    case 0n:
+      {==}
+    case 1n+tp:
+      %cmp_lt_add(1n+tp, rem) : {G.eval_with_trials(Cmp.is_ge(_), r, 1n+Nat.add(d, r), fp, fp) == G.RetryEval{} : G.EvalVerdict}
+      {==}
+
+def Laws.eval_zero_trials_retries(mt, r, br, fp, bfp):
   {==}
 
 def Laws.eval_blocks_pure_recall_drop(mt, ex, r, d, bfp, e):

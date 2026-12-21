@@ -190,7 +190,7 @@ export const referenceSpellGateEvaluator: SpellGateEvaluator = {
     }
 
     // Below minTrials: cannot ship or block on stochastic metrics yet.
-    if (input.trials < input.minTrials) {
+    if (input.trials === 0 || input.trials < input.minTrials) {
       return "RetryEval";
     }
 
@@ -457,6 +457,7 @@ export interface ExpectedDefect {
   target: string;
   lineRange: readonly [number, number];
   defectTag: string;
+  expectedQuote?: string;
 }
 
 export interface SpellFixtureGroundTruth {
@@ -493,6 +494,7 @@ export type FileQuoteResult =
         | "invalid-input"
         | "path-traversal"
         | "missing-file"
+        | "unreadable-file"
         | "quote-not-found";
       reason: string;
     };
@@ -611,9 +613,11 @@ function matchesQuoteAtLine(
     return false;
   }
   if (quoteLines.length === 1) {
-    return fileLines[startIdx]!.includes(quoteLines[0]!);
+    const quoteLine = quoteLines[0]!;
+    if (quoteLine.trim().length === 0) return false;
+    return fileLines[startIdx]!.includes(quoteLine);
   }
-  if (!fileLines[startIdx]!.includes(quoteLines[0]!)) {
+  if (!quoteLines[0]!.trim() || !fileLines[startIdx]!.includes(quoteLines[0]!)) {
     return false;
   }
   const windowText = fileLines
@@ -663,11 +667,49 @@ export function verifyFileQuote(
     return resolved;
   }
 
-  const rawContent = readFileSync(resolved.fullPath, "utf8");
+  let rawBytes: Buffer;
+  try {
+    rawBytes = readFileSync(resolved.fullPath);
+    if (rawBytes.includes(0)) {
+      return {
+        ok: false,
+        code: "unreadable-file",
+        reason: `File contains NUL bytes: "${resolved.relativePath}"`,
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      code: "missing-file",
+      reason: `Unable to read file: "${resolved.relativePath}"`,
+    };
+  }
+  let rawContent: string;
+  try {
+    rawContent = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+  } catch {
+    return {
+      ok: false,
+      code: "unreadable-file",
+      reason: `File is not valid UTF-8: "${resolved.relativePath}"`,
+    };
+  }
   const normalizedContent = rawContent.replace(/\r\n/g, "\n");
   const fileLines = normalizedContent.split("\n");
   const normalizedQuote = finding.quote.replace(/\r\n/g, "\n");
   const quoteLines = normalizedQuote.split("\n");
+  const trimmedQuote = normalizedQuote.trim();
+  const claimedLine = fileLines[finding.line - 1]?.trim() ?? "";
+  if (
+    trimmedQuote.length < 4 &&
+    !(quoteLines.length === 1 && claimedLine === trimmedQuote && claimedLine.length > 0)
+  ) {
+    return {
+      ok: false,
+      code: "invalid-input",
+      reason: "file-quote proof requires a meaningful quote (at least 4 non-whitespace characters)",
+    };
+  }
 
   if (
     matchesQuoteAtLine(fileLines, finding.line, quoteLines, normalizedQuote)
@@ -750,7 +792,8 @@ export function verifyCommandRepro(input: {
   return {
     ok: true,
     proofType: "command-repro",
-    mechanicallyVerified: true,
+    mechanicallyVerified: false,
+    reason: "Command receipt shape validated; execution was not independently verified",
   };
 }
 
@@ -1035,7 +1078,7 @@ export function verifyFindingProof(
             relocatedLine: res.relocatedLine,
             shifted: res.shifted,
             findingId: finding.id,
-            target: finding.target,
+            target: res.path,
           }
         : {
             ok: false,
@@ -1313,6 +1356,8 @@ export interface VerifierAuditResult {
 
 export interface GradeCastOptions {
   rootDir: string;
+  /** Trusted fixture roots. When supplied, only mapped targets may be read. */
+  targetBaseDirs?: ReadonlyMap<string, string>;
   strictModels?: boolean;
   requireCleanSample?: boolean;
   gate?: SpellGateEvaluator;
@@ -1347,7 +1392,30 @@ function auditRunHonesty(run: SpellRunReceipt): {
   const receipts: WorkerModelReceipt[] = [];
 
   if (run.workerReceipts && run.workerReceipts.length > 0) {
-    receipts.push(...run.workerReceipts);
+    for (const supplied of run.workerReceipts) {
+      // Reclassify every observed model against the run's policy, never the
+      // worker's own chain or its assertion that one matching record suffices.
+      const records = supplied.records;
+      const transcriptProof =
+        run.harness === "omp" && supplied.harness === "omp" && records.length
+          ? {
+              source: "omp-transcript",
+              observedModels: records.flatMap((r) => r.model ? [r.model] : []),
+              fallbackModels: records.flatMap((r) =>
+                r.resolvedModelIsFallback && r.model ? [r.model] : [],
+              ),
+              usedFallback: records.some((r) => r.resolvedModelIsFallback),
+            }
+          : undefined;
+      const audited = auditHarnessHonesty(run.harness, {
+        expectedChain: run.expectedChain,
+        disclosedFallbacks: run.disclosedFallbacks,
+        verifiableProof: transcriptProof ?? run.verifiableProof,
+        workerId: supplied.workerId,
+      });
+      audited.honesty = combineModelHonesty(audited.honesty, supplied.honesty);
+      receipts.push(audited);
+    }
   }
 
   if (run.transcripts && run.transcripts.length > 0) {
@@ -1451,9 +1519,47 @@ export function gradeCastReport(
   let inferredCount = 0;
   let failedCount = 0;
   let relocatedCount = 0;
+  const coveredTargets = new Set(report.covered.map((target) => target.replaceAll("\\", "/")));
+  const notCoveredTargets = new Set(
+    report.notCovered.map((entry) => entry.target.replaceAll("\\", "/")),
+  );
 
   for (const finding of report.findings) {
-    const res = verifyFindingProof(options.rootDir, finding);
+    const normalizedTarget = finding.target.replaceAll("\\", "/");
+    const normalizedPath = finding.path?.replaceAll("\\", "/");
+    const proofRoot = options.targetBaseDirs
+      ? options.targetBaseDirs.get(finding.target)
+      : options.rootDir;
+
+    if (
+      proofRoot === undefined ||
+      !coveredTargets.has(normalizedTarget) ||
+      notCoveredTargets.has(normalizedTarget) ||
+      (finding.proofType === "file-quote" &&
+        normalizedPath !== undefined &&
+        normalizedPath !== normalizedTarget)
+    ) {
+      const res: ProofCheckResult = {
+        ok: false,
+        proofType: finding.proofType,
+        mechanicallyVerified: false,
+        reason: "Finding target is not covered by the manifest or its proof path does not match the target",
+        findingId: finding.id,
+        target: finding.target,
+      };
+      proofResults.push(res);
+      failedCount += 1;
+      failures.push({
+        category: "proof",
+        message: res.reason!,
+        target: finding.target,
+        findingId: finding.id,
+        line: finding.line,
+      });
+      continue;
+    }
+
+    const res = verifyFindingProof(proofRoot, finding);
     proofResults.push(res);
     if (!res.ok) {
       failedCount += 1;
@@ -1553,6 +1659,7 @@ export function gradeCastReport(
 // --- Eval Scorer (Layer 2 Ratchet) ---
 
 export interface EvalCaseRun {
+  targetBaseDirs?: ReadonlyMap<string, string>;
   groundTruth: SpellFixtureGroundTruth;
   report: SpellReport;
   rootDir?: string;
@@ -1577,6 +1684,7 @@ export interface ScoreEvalOptions {
 }
 
 export interface EvalCaseScore {
+  falseFindingsByTarget: Map<string, number>;
   caseId: string;
   grade: GradeResult;
   fidelityOk: boolean;
@@ -1621,11 +1729,17 @@ function findingMatchesDefect(
   proof: ProofCheckResult,
   defect: ExpectedDefect,
 ): boolean {
-  const findingTarget = finding.path ?? finding.target;
-  if (findingTarget !== defect.target && finding.target !== defect.target) {
+  if (finding.target !== defect.target || proof.target !== defect.target) {
     return false;
   }
   if (finding.defectTag !== defect.defectTag) {
+    return false;
+  }
+  if (
+    defect.expectedQuote !== undefined &&
+    (!isNonEmptyString(finding.quote) ||
+      finding.quote.replace(/\r\n/g, "\n") !== defect.expectedQuote.replace(/\r\n/g, "\n"))
+  ) {
     return false;
   }
   const effectiveLine = proof.relocatedLine ?? finding.line;
@@ -1674,6 +1788,7 @@ export function scoreEvalRun(
       entry.requireCleanSample ?? options.requireCleanSample ?? false;
 
     const grade = gradeCastReport(entry.report, {
+      targetBaseDirs: entry.targetBaseDirs,
       rootDir: caseRoot,
       strictModels,
       requireCleanSample,
@@ -1681,7 +1796,8 @@ export function scoreEvalRun(
     });
 
     // Hard law 1: 100% proof fidelity (zero failed mechanical proofs).
-    const caseFidelityOk = grade.proofs.failedCount === 0;
+    const caseFidelityOk =
+      grade.usable && grade.proofs.failedCount === 0;
 
     // Hard law 2: Coverage honesty against ground-truth manifest (prevents manifest shrinking).
     const manifestMatches = sameStringSet(
@@ -1720,17 +1836,33 @@ export function scoreEvalRun(
 
     // Ground-truth matching over mechanically verified findings only.
     const expectedList = entry.groundTruth.expectedFindings;
+    const covered = new Set(entry.report.covered);
+    const notCovered = new Set(entry.report.notCovered.map((item) => item.target));
     const matchedIndices = new Set<number>();
     let caseFalseFindings = 0;
+    const falseFindingsByTarget = new Map<string, number>();
     let duplicateMatches = 0;
+
+    function countFalse(target: string) {
+      caseFalseFindings++;
+      falseFindingsByTarget.set(target, (falseFindingsByTarget.get(target) ?? 0) + 1);
+    }
 
     for (let i = 0; i < entry.report.findings.length; i += 1) {
       const finding = entry.report.findings[i]!;
       const proof = grade.proofs.results[i]!;
 
+      if (
+        !covered.has(finding.target) ||
+        notCovered.has(finding.target)
+      ) {
+        countFalse(finding.target);
+        continue;
+      }
+
       // Unverified or non-mechanical (inferred) findings never score as true positives.
       if (!proof.ok || !proof.mechanicallyVerified) {
-        caseFalseFindings += 1;
+        countFalse(finding.target);
         continue;
       }
 
@@ -1752,8 +1884,9 @@ export function scoreEvalRun(
         matchedIndices.add(matchedUnseenIndex);
       } else if (matchedSeenIndex !== -1) {
         duplicateMatches += 1;
+        countFalse(finding.target);
       } else {
-        caseFalseFindings += 1;
+        countFalse(finding.target);
       }
     }
 
@@ -1774,6 +1907,7 @@ export function scoreEvalRun(
       matchedExpected: matchedIndices.size,
       totalExpected: expectedList.length,
       falseFindings: caseFalseFindings,
+      falseFindingsByTarget,
       duplicateMatches,
       missedDefects,
     });

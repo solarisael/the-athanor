@@ -258,6 +258,26 @@ describe("auditOmpTranscriptHonesty", () => {
 });
 
 describe("auditHarnessHonesty", () => {
+  test("audits explicit fallbacks omitted from the observed list", () => {
+    const audit = (model: string, expectedChain = ["primary", "backup"]) =>
+      auditHarnessHonesty("other", {
+        expectedChain,
+        disclosedFallbacks: ["backup"],
+        verifiableProof: {
+          source: "runner",
+          observedModels: ["primary"],
+          fallbackModels: [model],
+        },
+      });
+    const outside = audit("unexpected");
+
+    expect(outside.honesty).toBe("SilentFallback");
+    expect(outside.violations[0]?.kind).toBe("out-of-chain");
+    expect(audit("backup").honesty).toBe("DisclosedFallback");
+    expect(audit("primary").honesty).toBe("SilentFallback");
+    expect(audit("backup", []).honesty).toBe("SilentFallback");
+  });
+
   test("reads real OMP transcript file from disk", () => {
     const transcriptFile = path.join(scratch, "kerf-20-nov.jsonl");
     writeFileSync(transcriptFile, buildKerf20NovTranscript(), "utf8");

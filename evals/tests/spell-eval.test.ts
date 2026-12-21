@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -13,7 +13,6 @@ import {
   validateBaseline,
   validateCaseFile,
   validateSpellSpec,
-  verifyFileQuote,
   type SpellCaseFile,
   type SpellSpec,
 } from "../spell-eval.ts";
@@ -215,12 +214,50 @@ describe("locust-swarm 10-case fixture pack & baseline", () => {
 });
 
 describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", () => {
-  test("verifyFileQuote relocates verbatim quotes when line numbers drift", () => {
-    const filePath = path.join(CASES_DIR, "fixtures", "04-path-traversal-gap.ts");
-    const check = verifyFileQuote(filePath, 10, "if (!resolvedTarget.startsWith(resolvedRoot)) {");
-    expect(check.verified).toBe(true);
-    expect(check.line).toBe(25);
-    expect(check.relocatedFrom).toBe(10);
+  const options = { bounceCap: 1, requireCleanSample: true };
+
+  test("rejects noncanonical spell versions and role arrays", () => {
+    for (const patch of [{ version: 1 }, { roles: Object.values(SPELL_SPEC.roles) }]) {
+      expect(validateSpellSpec({ ...SPELL_SPEC, ...patch }, SPELL_DIR, REPO_ROOT).valid).toBe(false);
+    }
+  });
+
+  test("case loading and grading reject traversal and symlink escape even for private cases", () => {
+    const dir = makeTempDir();
+    const source = CASE_FILE.cases[0]!;
+    const outside = path.join(CASES_DIR, source.target);
+    symlinkSync(outside, path.join(dir, "link.ts"));
+
+    for (const target of ["link.ts", path.relative(dir, outside)]) {
+      const cases = [{ ...source, target }];
+      const pack = { ...CASE_FILE, private: true, cases };
+      expect(validateCaseFile(pack, dir, { requirePrivate: true }).result.errors.join()).toContain("escapes");
+      const report = buildSyntheticCleanReport(SPELL_SPEC, cases, { includeFaults: false });
+      const ev = evaluateCastOutcome(report, [target], dir, options);
+      expect(ev.badQuotes).toBe(1);
+      expect(ev.verifiedEvidence[0]?.verified).toBe(false);
+    }
+  });
+
+  test("recall requires the right tag, full quote and verified location", () => {
+    const cases = structuredClone(CASE_FILE.cases.slice(0, 1));
+    const report = buildSyntheticCleanReport(SPELL_SPEC, cases, { includeFaults: false });
+    const finding = report.findings[0]!;
+    const grade = () => gradeCastReport(report, cases, CASES_DIR, options);
+    const original = { ...finding };
+
+    finding.line = 1;
+    expect(grade().evaluation.verifiedEvidence[0]?.relocatedFrom).toBe(1);
+    expect(grade().recallBp).toBe(10000);
+    for (const patch of [{ defectTag: "wrong" }, { defectTag: undefined }, { quote: "a" }, { quote: original.quote.slice(0, 6) }]) {
+      Object.assign(finding, original, patch);
+      expect(grade().recallBp).toBe(0);
+      expect(grade().falseFindings).toBe(1);
+    }
+
+    Object.assign(finding, original, { line: 1 });
+    cases[0]!.expectedFindings[0]!.lineRange = [1, 1];
+    expect(grade().recallBp).toBe(0);
   });
 
   test("sticky SilentFallback on a single worker refuses cast terminally", () => {
@@ -235,7 +272,8 @@ describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", 
       { bounceCap: 1, requireCleanSample: true },
     );
     expect(ev.outcome).toBe("Refused");
-    expect(ev.refusalReason).toBe("RefusedSilentFallback");
+    expect(ev.refusalReason).toBe("RSilentFallback");
+    expect(evaluateCastOutcome(report, [], CASES_DIR, options).refusalReason).toBe("RSilentFallback");
   });
 
   test("strict Unverifiable refuses while non-strict Unverifiable degrades", () => {
@@ -253,7 +291,7 @@ describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", 
       requireCleanSample: true,
     });
     expect(strictEv.outcome).toBe("Refused");
-    expect(strictEv.refusalReason).toBe("RefusedUnverifiable");
+    expect(strictEv.refusalReason).toBe("RUnverifiable");
 
     base.run.strictModels = false;
     const relaxedEv = evaluateCastOutcome(base, utf8Targets, CASES_DIR, {
@@ -270,7 +308,7 @@ describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", 
       requireCleanSample: true,
     });
     expect(emptyEv.outcome).toBe("Refused");
-    expect(emptyEv.refusalReason).toBe("RefusedEmptyManifest");
+    expect(emptyEv.refusalReason).toBe("REmptyManifest");
 
     report.verifier.bounces = 2;
     const bounceEv = evaluateCastOutcome(
@@ -280,7 +318,7 @@ describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", 
       { bounceCap: 1, requireCleanSample: true },
     );
     expect(bounceEv.outcome).toBe("Refused");
-    expect(bounceEv.refusalReason).toBe("RefusedBounceLimit");
+    expect(bounceEv.refusalReason).toBe("RBounceLimit");
   });
 
   test("decideEvalVerdict enforces all 4-way laws from laws/spell_gate/LAWS.bend", () => {
@@ -401,6 +439,19 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
     expect(scorecard.verdict).toBe("Block");
   });
 
+  test("live agy refuses a self-reported Primary even if the receipt claims omp", async () => {
+    const receipt = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    receipt.run.harness = "omp";
+    const file = path.join(makeTempDir(), "receipt.json");
+    writeFileSync(file, JSON.stringify(receipt));
+    const { scorecard } = await runLiveEval({
+      repoRoot: REPO_ROOT, spellId: SPELL_SPEC.id, harness: "agy", receiptPaths: [file],
+    });
+    expect(scorecard.trials).toMatchObject([{ effectiveHonesty: "Unverifiable", refusalReason: "RUnverifiable" }]);
+    expect(scorecard.verdict).toBe("Block");
+    expect(scorecard.liveProven).toBe(false);
+  });
+
   test("runLiveEval supports private: true held-out cases and redacts private paths from scorecard", async () => {
     const tmp = makeTempDir();
     const secretFile = "secret-heldout-case.ts";
@@ -458,7 +509,10 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
       privateCasesPath,
       executor: {
         async runTrial({ spell, cases }) {
-          return buildSyntheticCleanReport(spell, cases, { includeFaults: true });
+          const report = buildSyntheticCleanReport(spell, cases, { includeFaults: true });
+          report.run.expectedChain = ["test/model"];
+          report.run.verifiableProof = { source: "test-harness", observedModels: ["test/model"] };
+          return report;
         },
       },
     });

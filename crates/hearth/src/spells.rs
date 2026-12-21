@@ -353,8 +353,13 @@ impl EvalVerdict {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpellRole {
-    pub name: String,
     pub tier: String,
+    pub tools: Vec<String>,
+    pub prompt_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_findings_per_target: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -371,12 +376,15 @@ pub struct SpellDefinition {
     pub git_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs_schema: Option<Value>,
-    pub roles: Vec<SpellRole>,
+    pub roles: BTreeMap<String, SpellRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_schema: Option<Value>,
     pub proof_checkers: Vec<ProofChecker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eval_suite: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    pub bounce_cap: u32,
 }
 
 impl SpellDefinition {
@@ -405,16 +413,20 @@ impl SpellDefinition {
                 "spell must declare at least one worker role",
             ));
         }
-        let mut seen_roles = HashSet::with_capacity(self.roles.len());
-        for role in &self.roles {
-            validate_slug("roles.name", &role.name)?;
-            if !seen_roles.insert(role.name.as_str()) {
-                return Err(invalid(
-                    "roles.name",
-                    format!("duplicate role '{}'", role.name),
-                ));
-            }
+        for alias in &self.aliases {
+            validate_slug("aliases", alias)?;
+        }
+
+        for (name, role) in &self.roles {
+            validate_slug("roles.name", name)?;
             validate_portable_tier("roles.tier", &role.tier)?;
+
+            if role.prompt_file.trim().is_empty() {
+                return Err(invalid("roles.promptFile", "must not be blank"));
+            }
+            if role.tools.iter().any(|tool| tool.trim().is_empty()) {
+                return Err(invalid("roles.tools", "tool names must not be blank"));
+            }
             if let Some(desc) = role.description.as_deref() {
                 if desc.trim().is_empty() {
                     return Err(invalid("roles.description", "must not be blank"));
@@ -643,6 +655,34 @@ impl SpellCastInput {
                     "degraded requires manifestCount > 0 and coveredCount + notCoveredCount == manifestCount",
                 ));
             }
+            if self.not_covered_count == 0 && self.model_honesty == ModelHonesty::Primary {
+                return Err(invalid(
+                    "outcome",
+                    "degraded requires uncovered targets or non-primary model honesty",
+                ));
+            }
+        }
+
+        let reason = self.reason.as_deref();
+        let valid_reason = match self.outcome {
+            CastOutcome::Delivered => reason.is_none(),
+            CastOutcome::Degraded => true,
+            CastOutcome::Retry => matches!(reason, Some("RetryCoverage" | "RetryQuotes" | "RetryVerify")),
+            CastOutcome::Refused => matches!(
+                reason,
+                Some("RSilentFallback" | "RUnverifiable" | "REmptyManifest" | "RBounceLimit")
+            ),
+        };
+
+        if !valid_reason {
+            return Err(invalid("reason", "reason is not canonical for this outcome"));
+        }
+        if self.model_honesty == ModelHonesty::SilentFallback && reason != Some("RSilentFallback")
+        {
+            return Err(invalid(
+                "reason",
+                "silent_fallback honesty requires refused outcome with silent_fallback reason",
+            ));
         }
         Ok(())
     }
@@ -697,6 +737,9 @@ impl SpellEvalRunInput {
                 "any failed hard deterministic check (fidelity, coverage, fallback) must produce verdict 'block'",
             ));
         }
+        if self.verdict == EvalVerdict::Allow && self.trials == 0 {
+            return Err(invalid("trials", "allow requires at least one trial"));
+        }
         if !self.scorecard.is_object() {
             return Err(invalid("scorecard", "must be a JSON object"));
         }
@@ -710,29 +753,7 @@ mod tests {
     use serde_json::json;
 
     fn sample_spell() -> SpellDefinition {
-        SpellDefinition {
-            id: "locust-swarm".into(),
-            version: "1.0.0".into(),
-            class: SpellClass::MapReduce,
-            purpose: "Fan out stateless target inspection with mechanical quote verification".into(),
-            git_sha: Some("293510a".into()),
-            inputs_schema: Some(json!({"type": "object"})),
-            roles: vec![
-                SpellRole {
-                    name: "scout".into(),
-                    tier: "swarm-cheap".into(),
-                    description: Some("Inspects one target".into()),
-                },
-                SpellRole {
-                    name: "verifier".into(),
-                    tier: "verifier-sharp".into(),
-                    description: None,
-                },
-            ],
-            report_schema: Some(json!({"type": "object"})),
-            proof_checkers: vec![ProofChecker::FileQuote, ProofChecker::RepoDiff],
-            eval_suite: Some("evals/spells/locust-swarm".into()),
-        }
+        serde_json::from_str(include_str!("../../../spells/locust-swarm/spell.json")).unwrap()
     }
 
     fn sample_cast() -> SpellCastInput {
@@ -772,6 +793,14 @@ mod tests {
     }
 
     #[test]
+    fn real_locust_swarm_spell_definition_matches_hearth_schema() {
+        let spell: SpellDefinition =
+            serde_json::from_str(include_str!("../../../spells/locust-swarm/spell.json"))
+                .expect("locust-swarm spell.json must deserialize");
+        assert!(spell.validate().is_ok());
+    }
+
+    #[test]
     fn valid_spell_definition_and_integer_version_pass() {
         let mut spell = sample_spell();
         assert!(spell.validate().is_ok());
@@ -794,7 +823,7 @@ mod tests {
             "openai:gpt-5",
         ] {
             let mut spell = sample_spell();
-            spell.roles[0].tier = leaked.into();
+            spell.roles.get_mut("scout").unwrap().tier = leaked.into();
             let err = spell.validate().unwrap_err();
             assert!(
                 err.to_string().contains("provider or model"),
@@ -834,9 +863,9 @@ mod tests {
         bad.roles.clear();
         assert!(bad.validate().is_err());
 
-        // Duplicate roles
         let mut bad = sample_spell();
-        bad.roles.push(bad.roles[0].clone());
+        let scout = bad.roles.remove("scout").unwrap();
+        bad.roles.insert("invalid role".into(), scout);
         assert!(bad.validate().is_err());
 
         // Empty proof checkers
@@ -856,13 +885,53 @@ mod tests {
     }
 
     #[test]
+    fn cast_and_eval_laws_reject_invalid_zero_trial_and_reason_states() {
+        let mut cast = sample_cast();
+        cast.reason = Some("RBounceLimit".into());
+        assert!(cast.validate().is_err());
+
+        cast.outcome = CastOutcome::Retry;
+        cast.reason = None;
+        assert!(cast.validate().is_err());
+        cast.reason = Some("RetryQuotes".into());
+        assert!(cast.validate().is_ok());
+
+        cast.outcome = CastOutcome::Refused;
+        assert!(cast.validate().is_err());
+        cast.reason = None;
+        assert!(cast.validate().is_err());
+        cast.reason = Some("RUnverifiable".into());
+        cast.model_honesty = ModelHonesty::SilentFallback;
+        assert!(cast.validate().is_err());
+        cast.reason = Some("RSilentFallback".into());
+        assert!(cast.validate().is_ok());
+
+        cast.outcome = CastOutcome::Degraded;
+        cast.manifest_count = 10;
+        cast.covered_count = 10;
+        cast.not_covered_count = 0;
+        cast.model_honesty = ModelHonesty::Primary;
+        cast.reason = None;
+        assert!(cast.validate().is_err());
+
+        cast.covered_count = 0;
+        cast.not_covered_count = 10;
+        assert!(cast.validate().is_ok());
+
+        let mut eval = sample_eval();
+        eval.trials = 0;
+        assert!(eval.validate().is_err());
+    }
+
+    #[test]
     fn serde_denies_unknown_fields_and_invalid_enums() {
         let unknown_field = json!({
             "id": "locust-swarm",
             "version": "1.0.0",
             "class": "map-reduce",
             "purpose": "scan",
-            "roles": [{"name": "scout", "tier": "swarm-cheap"}],
+            "roles": {"scout": {"tier": "swarm-cheap", "tools": ["read"], "promptFile": "scout.md"}},
+            "bounceCap": 1,
             "proofCheckers": ["file-quote"],
             "rogueField": true
         });
@@ -1023,7 +1092,7 @@ mod tests {
         let mut refused = sample_cast();
         refused.model_honesty = ModelHonesty::SilentFallback;
         refused.outcome = CastOutcome::Refused;
-        refused.reason = Some("silent_fallback".into());
+        refused.reason = Some("RSilentFallback".into());
         assert!(refused.validate().is_ok());
 
         // Delivered forbids not_covered > 0 or DisclosedFallback or empty manifest

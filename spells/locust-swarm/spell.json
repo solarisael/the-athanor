@@ -1,0 +1,231 @@
+{
+  "id": "locust-swarm",
+  "aliases": ["enxame", "the-flock"],
+  "version": 1,
+  "class": "map-reduce",
+  "purpose": "Fan out one read-only scout per target file with one focused question, verify every quoted finding deterministically, sample findings and clean targets with an independent verifier, and return one compact auditable report.",
+  "inputsSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["question"],
+    "anyOf": [
+      { "required": ["targets"] },
+      { "required": ["rootDir"] }
+    ],
+    "properties": {
+      "targets": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": "Explicit list of target file paths to inspect (one scout per file)."
+      },
+      "rootDir": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Directory root used to enumerate target files when targets is omitted."
+      },
+      "question": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One focused inspection question given unchanged to every scout."
+      },
+      "waveSize": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64,
+        "default": 52,
+        "description": "Maximum number of scout tasks dispatched per wave."
+      },
+      "strictModels": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, refuse casts on harnesses that cannot verify per-worker model identity."
+      },
+      "requireCleanSample": {
+        "type": "boolean",
+        "default": true,
+        "description": "When true, require the verifier to inspect 1-2 clean targets before accepting an empty-findings cast."
+      }
+    }
+  },
+  "roles": {
+    "scout": {
+      "tier": "swarm-cheap",
+      "tools": ["read", "grep", "glob"],
+      "promptFile": "prompts/scout.md",
+      "unit": "file",
+      "maxFindingsPerTarget": 25
+    },
+    "verifier": {
+      "tier": "verifier-sharp",
+      "tools": ["read", "grep", "glob"],
+      "promptFile": "prompts/verifier.md"
+    }
+  },
+  "proofCheckers": ["file-quote"],
+  "bounceCap": 1,
+  "reportSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "spellId",
+      "spellVersion",
+      "outcome",
+      "run",
+      "covered",
+      "notCovered",
+      "findings",
+      "evidence",
+      "verifier"
+    ],
+    "properties": {
+      "spellId": {
+        "const": "locust-swarm"
+      },
+      "spellVersion": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "outcome": {
+        "type": "string",
+        "enum": ["Delivered", "Degraded", "Retry", "Refused"]
+      },
+      "retryReason": {
+        "type": ["string", "null"],
+        "enum": ["RetryCoverage", "RetryQuotes", "RetryVerify", null]
+      },
+      "refusalReason": {
+        "type": ["string", "null"],
+        "enum": [
+          "RefusedSilentFallback",
+          "RefusedUnverifiable",
+          "RefusedEmptyManifest",
+          "RefusedBounceLimit",
+          null
+        ]
+      },
+      "run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "harness",
+          "requestedTiers",
+          "actualModels",
+          "modelHonesty",
+          "strictModels",
+          "waveSize"
+        ],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "minLength": 1
+          },
+          "requestedTiers": {
+            "type": "object",
+            "additionalProperties": { "type": "string", "minLength": 1 }
+          },
+          "actualModels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["role", "tier", "model", "honesty"],
+              "properties": {
+                "role": { "type": "string", "enum": ["scout", "verifier"] },
+                "tier": { "type": "string", "minLength": 1 },
+                "model": { "type": ["string", "null"] },
+                "honesty": {
+                  "type": "string",
+                  "enum": ["Primary", "DisclosedFallback", "Unverifiable", "SilentFallback"]
+                }
+              }
+            }
+          },
+          "modelHonesty": {
+            "type": "string",
+            "enum": ["Primary", "DisclosedFallback", "Unverifiable", "SilentFallback"]
+          },
+          "strictModels": {
+            "type": "boolean"
+          },
+          "waveSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          }
+        }
+      },
+      "covered": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 }
+      },
+      "notCovered": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target", "reason"],
+          "properties": {
+            "target": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target", "line", "quote", "defectTag", "summary", "proofType"],
+          "properties": {
+            "target": { "type": "string", "minLength": 1 },
+            "line": { "type": "integer", "minimum": 1 },
+            "quote": { "type": "string", "minLength": 1 },
+            "defectTag": { "type": "string", "minLength": 1 },
+            "summary": { "type": "string", "minLength": 1 },
+            "proofType": { "const": "file-quote" }
+          }
+        }
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["proofType", "target", "line", "quote", "verified"],
+          "properties": {
+            "proofType": { "const": "file-quote" },
+            "target": { "type": "string", "minLength": 1 },
+            "line": { "type": "integer", "minimum": 1 },
+            "quote": { "type": "string", "minLength": 1 },
+            "verified": { "type": "boolean" },
+            "relocatedFrom": { "type": ["integer", "null"], "minimum": 1 }
+          }
+        }
+      },
+      "verifier": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "sampledFindings", "sampledClean", "failed", "bounces", "notes"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["not-run", "passed", "failed"]
+          },
+          "sampledFindings": { "type": "integer", "minimum": 0 },
+          "sampledClean": { "type": "integer", "minimum": 0 },
+          "failed": { "type": "integer", "minimum": 0 },
+          "bounces": { "type": "integer", "minimum": 0 },
+          "notes": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  },
+  "evalSuite": "evals/spells/locust-swarm/cases.json"
+}

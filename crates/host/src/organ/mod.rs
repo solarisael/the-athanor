@@ -303,6 +303,7 @@ fn bound_request(
                 | OrganOperation::SpellUpsert
                 | OrganOperation::SpellTierChainsResolve
                 | OrganOperation::SpellTierChainUpsert
+                | OrganOperation::SpellCastsList
         )
     {
         return Err(Failure::new(
@@ -457,4 +458,142 @@ fn bind_restart(
         _ => unreachable!(),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::KnockAutonomy;
+    use akasha::native::ProtocolRequest;
+    use chrono::Utc;
+    use protocol::organ::OrganTargetScope;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn test_host(room: &str) -> HostConfig {
+        HostConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            bearer_token: "test-token".into(),
+            room_dir: PathBuf::from(format!("/tmp/test-{room}")),
+            state_dir: PathBuf::from(format!("/tmp/test-{room}/state")),
+            house_dir: None,
+            house_id: "house-test".into(),
+            room: room.into(),
+            spirit: format!("Spirit-{room}"),
+            session: format!("session-{room}"),
+            database_url: Some("postgres://localhost/test".into()),
+            nats_url: None,
+            nats_auth: None,
+            knock_autonomy: KnockAutonomy::Off,
+            operator: Some("sol".into()),
+        }
+    }
+
+    fn test_meta(room: &str) -> CommandMeta {
+        let now = Utc::now();
+        CommandMeta {
+            schema_version: 1,
+            message_id: "msg-1".into(),
+            correlation_id: "msg-1".into(),
+            causation_id: "msg-1".into(),
+            idempotency_key: "msg-1".into(),
+            source_record_refs: Vec::new(),
+            house_id: "house-test".into(),
+            sender_room: room.into(),
+            sender_spirit: format!("Spirit-{room}"),
+            sender_session: format!("sess-{room}"),
+            recipient: "house-host".into(),
+            reply_target: format!("sess-{room}"),
+            scope: format!("room:{room}:recall_policy"),
+            visibility: "operator".into(),
+            authority_class: "room_state".into(),
+            max_hops: 1,
+            projection_id: "organ".into(),
+            created_at: now.to_rfc3339(),
+            expires_at: (now + chrono::Duration::minutes(5)).to_rfc3339(),
+        }
+    }
+
+    fn map_of(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            other => panic!("expected object, got {other}"),
+        }
+    }
+
+    #[test]
+    fn spell_casts_list_enforces_explicit_room_and_house_scope_policy() {
+        let host_a = test_host("alpha");
+        let meta_a = test_meta("alpha");
+        let host_b = test_host("beta");
+        let meta_b = test_meta("beta");
+
+        let room_req = bound_request(
+            &host_a,
+            &meta_a,
+            OrganRequest {
+                operation: OrganOperation::SpellCastsList,
+                target_scope: OrganTargetScope::Room,
+                params: map_of(json!({ "limit": 10 })),
+            },
+        )
+        .expect("room-scoped spell_casts_list should bind caller room");
+        match room_req {
+            ProtocolRequest::SpellCastsList(p) => assert_eq!(p.room, "alpha"),
+            other => panic!("unexpected request: {other:?}"),
+        }
+
+        let house_req = bound_request(
+            &host_b,
+            &meta_b,
+            OrganRequest {
+                operation: OrganOperation::SpellCastsList,
+                target_scope: OrganTargetScope::House,
+                params: map_of(json!({ "limit": 10 })),
+            },
+        )
+        .expect("house-scoped spell_casts_list should bind house");
+        match house_req {
+            ProtocolRequest::SpellCastsList(p) => assert_eq!(p.room, "house"),
+            other => panic!("unexpected request: {other:?}"),
+        }
+
+        // Legacy allRooms bypass and caller-supplied room must both refuse.
+        let bypass = bound_request(
+            &host_a,
+            &meta_a,
+            OrganRequest {
+                operation: OrganOperation::SpellCastsList,
+                target_scope: OrganTargetScope::Room,
+                params: map_of(json!({ "allRooms": true })),
+            },
+        );
+        assert!(bypass.is_err(), "allRooms parameter must be rejected");
+
+        let spoof = bound_request(
+            &host_a,
+            &meta_a,
+            OrganRequest {
+                operation: OrganOperation::SpellCastsList,
+                target_scope: OrganTargetScope::Room,
+                params: map_of(json!({ "room": "beta" })),
+            },
+        );
+        assert!(spoof.is_err(), "caller-supplied room must be rejected");
+
+        // SpellCastRecord remains strictly room-scoped (cannot forge house casts).
+        let record_house = bound_request(
+            &host_a,
+            &meta_a,
+            OrganRequest {
+                operation: OrganOperation::SpellCastRecord,
+                target_scope: OrganTargetScope::House,
+                params: Map::new(),
+            },
+        );
+        assert!(
+            record_house.is_err(),
+            "House scope on SpellCastRecord must refuse"
+        );
+    }
 }

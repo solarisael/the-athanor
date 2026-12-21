@@ -66,8 +66,6 @@ pub struct SpellCastsListParams {
     pub room: String,
     #[serde(default)]
     pub spell_id: Option<String>,
-    #[serde(default)]
-    pub all_rooms: bool,
     #[serde(default = "default_recent_casts_limit")]
     pub limit: i64,
 }

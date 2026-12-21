@@ -91,6 +91,7 @@ export interface SpellBaseline {
   liveProven: boolean;
   recordedAt: string | null;
   recordedGitSha: string | null;
+  recordedEvalId?: string | null;
   notes?: string;
 }
 
@@ -125,6 +126,31 @@ export interface SpellWorkerModelRecord {
   honesty: ModelHonesty;
 }
 
+export interface SpellAttemptEvidence {
+  workerId: string;
+  role: "scout" | "verifier";
+  attempt: number;
+  opaqueTarget?: string;
+  tier: string;
+  model: string | null;
+  honesty: ModelHonesty;
+  exitCode: number;
+  status:
+    | "ok"
+    | "worker_error"
+    | "schema_error"
+    | "quote_error"
+    | "sample_error"
+    | "verifier_rejected";
+  findingsCount?: number;
+  sampled?: number;
+  cleanSampled?: number;
+  failed?: number;
+  prunedCount?: number;
+  bouncesAfter?: number;
+  error?: string;
+}
+
 export interface SpellRunReceipt extends Omit<CoreRun, "harness" | "expectedChain"> {
   harness: CoreRun["harness"] | "agy";
   expectedChain?: string[];
@@ -133,6 +159,8 @@ export interface SpellRunReceipt extends Omit<CoreRun, "harness" | "expectedChai
   modelHonesty: ModelHonesty;
   strictModels: boolean;
   waveSize: number;
+  attemptEvidence?: SpellAttemptEvidence[];
+  prunedFindings?: number;
 }
 
 export interface SpellVerifierReceipt {
@@ -222,6 +250,7 @@ export interface LiveHarnessExecutor {
     spell: SpellSpec;
     cases: SpellEvalCase[];
     fixturesBaseDir: string;
+    targetBaseDirs?: ReadonlyMap<string, string>;
     question: string;
     harness: HarnessKind;
     trialIndex: number;
@@ -760,7 +789,10 @@ export function evaluateCastOutcome(
   options: GradeOptions,
 ): CastEvaluation {
   const grade = coreGradeCastReport(toCoreReport(report, manifest, options), {
-    rootDir, targetBaseDirs: options.targetBaseDirs, requireCleanSample: options.requireCleanSample,
+    rootDir,
+    targetBaseDirs: options.targetBaseDirs,
+    requireCleanSample: options.requireCleanSample,
+    enforcePromptSampleRequirements: true,
   });
 
   return castEvaluation(grade, report);
@@ -786,7 +818,11 @@ export function gradeCastReport(
     report: toCoreReport(report, manifest, options),
     groundTruth, rootDir, targetBaseDirs: options.targetBaseDirs,
     requireCleanSample: options.requireCleanSample,
-  }], { recallBp: 10000, falseFindings: 0 }, { trials: 1, minTrials: 1 });
+  }], { recallBp: 10000, falseFindings: 0 }, {
+    trials: 1,
+    minTrials: 1,
+    enforcePromptSampleRequirements: true,
+  });
   const result = score.cases[0]!;
   const missed = new Set(result.missedDefects.map((defect) => defect.target));
   const accounted = new Set(report.notCovered.filter((entry) => entry.reason.trim()).map((entry) => entry.target));
@@ -1053,6 +1089,10 @@ export function runDryRun(params: {
             proofType: "file-quote",
           },
         ],
+        verifier: {
+          ...structuredClone(fullPackReport.verifier),
+          sampled: fullPackReport.findings.length + 1,
+        },
       },
       expectedOutcome: "Degraded",
       expectedVerdict: "Escalate",
@@ -1192,15 +1232,22 @@ export function runDryRun(params: {
   };
 }
 
-function readGitSha(repoRoot: string): string | null {
+function readGitTreeState(repoRoot: string): { sha: string | null; dirty: boolean } {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], {
+    const sha =
+      execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || null;
+    const status = execFileSync("git", ["status", "--porcelain"], {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-    }).trim() || null;
+    }).trim();
+    return { sha, dirty: status.length > 0 };
   } catch {
-    return null;
+    return { sha: null, dirty: true };
   }
 }
 
@@ -1212,6 +1259,8 @@ export async function runLiveEval(params: {
   receiptPaths?: string[];
   trials?: number;
   executor?: LiveHarnessExecutor;
+  /** Optional override for deterministic unit tests; CLI always inspects real git state. */
+  gitStateOverride?: { sha: string | null; dirty: boolean };
 }): Promise<{ exitCode: number; scorecard: Record<string, unknown> }> {
   const spellDir = path.join(params.repoRoot, "spells", params.spellId);
   const spellPath = path.join(spellDir, "spell.json");
@@ -1260,8 +1309,16 @@ export async function runLiveEval(params: {
     }
   }
 
+  const targetBaseDirs = new Map<string, string>();
+  for (const entry of allCases) {
+    if (targetBaseDirs.has(entry.item.target)) throw new Error("Duplicate public/private case target");
+    targetBaseDirs.set(entry.item.target, entry.baseDir);
+  }
+
   const requestedTrials = params.trials ?? baseline.minTrials;
-  const gitSha = readGitSha(params.repoRoot);
+  const gitState = params.gitStateOverride ?? readGitTreeState(params.repoRoot);
+  const gitSha = gitState.sha;
+  const gitDirty = gitState.dirty;
   const startedAt = new Date().toISOString();
   const question = publicCheck.parsed.defaultQuestion ?? spell.purpose;
 
@@ -1281,6 +1338,7 @@ export async function runLiveEval(params: {
         spell,
         cases: allCases.map((entry) => entry.item),
         fixturesBaseDir: casesDir,
+        targetBaseDirs,
         question,
         harness: params.harness,
         trialIndex: i,
@@ -1297,6 +1355,7 @@ export async function runLiveEval(params: {
         startedAt,
         completedAt: new Date().toISOString(),
         gitSha,
+        gitDirty,
         spellId: spell.id,
         spellVersion: spell.version,
         harness: params.harness,
@@ -1330,11 +1389,6 @@ export async function runLiveEval(params: {
   }
 
   // Grade each trial cleanly (public + private cases resolved against their own baseDirs)
-  const targetBaseDirs = new Map<string, string>();
-  for (const entry of allCases) {
-    if (targetBaseDirs.has(entry.item.target)) throw new Error("Duplicate public/private case target");
-    targetBaseDirs.set(entry.item.target, entry.baseDir);
-  }
   const combinedCases = allCases.map((entry) => entry.item);
   const gradeOpts = {
     bounceCap: spell.bounceCap,
@@ -1358,6 +1412,32 @@ export async function runLiveEval(params: {
       falseFindings: grade.falseFindings,
       hardLaws: grade.hardLaws,
       hardLawsPass: grade.hardLawsPass,
+      verifier: {
+        status: report.verifier.status,
+        sampled: report.verifier.sampled,
+        cleanSampled: report.verifier.cleanSampled,
+        failed: report.verifier.failed,
+        bounces: report.verifier.bounces,
+      },
+      prunedFindings: report.run.prunedFindings ?? 0,
+      attempts: (report.run.attemptEvidence ?? []).map((entry) => ({
+        workerId: entry.workerId,
+        role: entry.role,
+        attempt: entry.attempt,
+        ...(entry.opaqueTarget ? { opaqueTarget: entry.opaqueTarget } : {}),
+        tier: entry.tier,
+        model: entry.model,
+        honesty: entry.honesty,
+        exitCode: entry.exitCode,
+        status: entry.status,
+        ...(entry.findingsCount !== undefined ? { findingsCount: entry.findingsCount } : {}),
+        ...(entry.sampled !== undefined ? { sampled: entry.sampled } : {}),
+        ...(entry.cleanSampled !== undefined ? { cleanSampled: entry.cleanSampled } : {}),
+        ...(entry.failed !== undefined ? { failed: entry.failed } : {}),
+        ...(entry.prunedCount !== undefined ? { prunedCount: entry.prunedCount } : {}),
+        ...(entry.bouncesAfter !== undefined ? { bouncesAfter: entry.bouncesAfter } : {}),
+        ...(entry.error ? { error: entry.error } : {}),
+      })),
       caseDigests: grade.caseResults.map((c) => ({
         id: c.id,
         kind: c.kind,
@@ -1401,11 +1481,12 @@ export async function runLiveEval(params: {
     startedAt,
     completedAt: new Date().toISOString(),
     gitSha,
+    gitDirty,
     spellId: spell.id,
     spellVersion: spell.version,
     harness: params.harness,
     verdict,
-    liveProven: verdict === "Allow" && trialsCompleted >= baseline.minTrials,
+    liveProven: !gitDirty && verdict === "Allow" && trialsCompleted >= baseline.minTrials,
     trialsCompleted,
     minTrials: baseline.minTrials,
     aggregate: {
@@ -1557,6 +1638,11 @@ async function main(): Promise<void> {
   });
 
   if (recordDb && scorecard.status === "graded" && typeof scorecard.gitSha === "string") {
+    if (scorecard.gitDirty === true) {
+      throw new Error(
+        "Refusing to record release eval proof from a dirty git worktree; commit the tested runner first so gitSha matches the executed tree.",
+      );
+    }
     const agg = scorecard.aggregate as {
       meanRecallBp: number;
       maxFalseFindings: number;

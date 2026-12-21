@@ -1349,19 +1349,26 @@ export function registerSolarisaelTools(pi, release) {
   registerHouseTool(pi, {
     name: "spell_casts",
     label: "Athanor Spell Casts",
-    description: "List recent spell cast receipts from PostgreSQL.",
+    description: "List recent spell cast receipts from PostgreSQL for this room or explicitly across the House.",
     parameters: z.object({
+      scope: z.enum(["room", "house"]).default("room").describe("Target scope: 'room' (default, this room only) or 'house' (House-wide history)."),
       spellId: z.string().optional().describe("Optional spell slug filter."),
-      allRooms: z.boolean().default(false).describe("Include casts from all rooms instead of only this room."),
       limit: z.number().int().min(1).max(500).default(20).describe("Maximum rows (1..500)."),
     }),
     approval: "read",
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const result = await requestRustDomain(hostBinding(ctx).binding, "spell_casts_list", {
-        spellId: params.spellId,
-        allRooms: params.allRooms === true,
-        limit: params.limit ?? 20,
-      }, signal);
+      const targetRoom = params.scope === "house" ? "house" : undefined;
+      const result = await requestRustDomain(
+        hostBinding(ctx).binding,
+        "spell_casts_list",
+        {
+          spellId: params.spellId,
+          limit: params.limit ?? 20,
+        },
+        signal,
+        false,
+        targetRoom,
+      );
       return {
         isError: !result.ok,
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],

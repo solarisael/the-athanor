@@ -44,5 +44,5 @@ Field requirements:
   - `defectTag`: short kebab-case defect label (for example `silent-param-drop`, `missing-scope-guard`, `swallowed-async-error`, `path-traversal-gap`, `stale-overwrite-race`, `off-by-one-slice`).
   - `summary`: one clear sentence describing the observed defect.
   - `proofType`: always `"file-quote"`.
-- `readable` (optional, defaults to `true`): set to `false` only when the file cannot be read as UTF-8 text.
-- `unreadableReason` (optional, `null` when readable): concise reason when `readable` is `false`.
+- `readable`: required boolean (`true` for UTF-8 text files; `false` only when the file cannot be read as UTF-8 text).
+- `unreadableReason`: required string when `readable` is `false`, or `null` when `readable` is `true`.

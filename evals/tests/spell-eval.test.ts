@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -17,6 +27,7 @@ import {
   type SpellSpec,
 } from "../spell-eval.ts";
 import {
+  createOmpHeadlessExecutor,
   extractJsonObject,
   parseScoutOutput,
   parseVerifierOutput,
@@ -565,6 +576,7 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
       spellId: "locust-swarm",
       harness: "agy",
       privateCasesPath,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
       executor: {
         async runTrial({ spell, cases }) {
           const report = buildSyntheticCleanReport(spell, cases, { includeFaults: true });
@@ -620,10 +632,10 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
     expect(grade.recallBp).toBe(10000);
   });
 
-  test("omp-executor parsers handle plain JSON, fenced JSON, and legacy verifier field names", () => {
+  test("omp-executor parsers enforce strict typed scout and verifier receipts", () => {
     expect(extractJsonObject('```json\n{"ok":true,"n":2}\n```')).toEqual({ ok: true, n: 2 });
     const scout = parseScoutOutput(
-      'Here is the result:\n```json\n{"target":"fixtures/01.ts","readable":true,"findings":[{"line":12,"quote":"return x;","defectTag":"off-by-one-slice","summary":"Stops one early.","proofType":"file-quote"}]}\n```',
+      'Here is the result:\n```json\n{"target":"fixtures/01.ts","readable":true,"unreadableReason":null,"findings":[{"line":12,"quote":"return x;","defectTag":"off-by-one-slice","summary":"Stops one early.","proofType":"file-quote"}]}\n```',
       "fixtures/01.ts",
     );
     expect(scout.readable).toBe(true);
@@ -637,15 +649,450 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
     expect(unreadable.readable).toBe(false);
     expect(unreadable.unreadableReason).toBe("binary file");
 
+    // Wrong target must be rejected rather than silently substituted.
+    expect(() =>
+      parseScoutOutput(
+        '{"target":"fixtures/other.ts","readable":true,"unreadableReason":null,"findings":[]}',
+        "fixtures/01.ts",
+      ),
+    ).toThrow(/target mismatch/);
+
+    // Missing findings or missing readable must be rejected rather than defaulted.
+    expect(() => parseScoutOutput('{"target":"fixtures/01.ts","readable":true}', "fixtures/01.ts")).toThrow(
+      /findings/,
+    );
+    expect(() => parseScoutOutput('{"target":"fixtures/01.ts","findings":[]}', "fixtures/01.ts")).toThrow(
+      /readable/,
+    );
+
+    // Malformed finding among valid findings (e.g. fractional line) rejects entire attempt.
+    expect(() =>
+      parseScoutOutput(
+        JSON.stringify({
+          target: "fixtures/01.ts",
+          readable: true,
+          unreadableReason: null,
+          findings: [
+            {
+              line: 12,
+              quote: "return x;",
+              defectTag: "off-by-one-slice",
+              summary: "Valid finding.",
+              proofType: "file-quote",
+            },
+            {
+              line: 14.5,
+              quote: "return y;",
+              defectTag: "off-by-one-slice",
+              summary: "Fractional line must fail whole receipt.",
+              proofType: "file-quote",
+            },
+          ],
+        }),
+        "fixtures/01.ts",
+      ),
+    ).toThrow(/positive integer 'line'/);
+
     const vCanonical = parseVerifierOutput(
       '{"sampled":6,"cleanSampled":2,"failed":0,"rejected":[],"notes":[],"verdict":"pass"}',
+      { findingsCount: 6, cleanCoveredCount: 3 },
     );
-    expect(vCanonical).toEqual({ sampled: 6, cleanSampled: 2, failed: 0, rejectedIndices: [], notes: [], verdict: "pass" });
+    expect(vCanonical).toEqual({
+      sampled: 6,
+      cleanSampled: 2,
+      failed: 0,
+      rejectedIndices: [],
+      notes: [],
+      verdict: "pass",
+    });
 
-    const vLegacy = parseVerifierOutput(
-      '{"sampledFindings":4,"sampledClean":1,"failed":1,"rejected":[{"index":2,"target":"x.ts","line":10,"reason":"false alarm"}],"notes":["ok"],"verdict":"fail"}',
+    // Contradictory verifier: pass with non-empty rejected or failed > 0.
+    expect(() =>
+      parseVerifierOutput(
+        '{"sampled":2,"cleanSampled":1,"failed":0,"rejected":[0],"notes":[],"verdict":"pass"}',
+        { findingsCount: 2, cleanCoveredCount: 1 },
+      ),
+    ).toThrow(/failed count|Contradictory/);
+    expect(() =>
+      parseVerifierOutput(
+        '{"sampled":2,"cleanSampled":1,"failed":1,"rejected":[0],"notes":[],"verdict":"pass"}',
+        { findingsCount: 2, cleanCoveredCount: 1 },
+      ),
+    ).toThrow(/Contradictory/);
+    expect(() =>
+      parseVerifierOutput(
+        '{"sampled":2,"cleanSampled":1,"failed":0,"rejected":[],"notes":[],"verdict":"fail"}',
+        { findingsCount: 2, cleanCoveredCount: 1 },
+      ),
+    ).toThrow(/Contradictory/);
+
+    // Impossible sample counts and missing/invalid counts reject.
+    expect(() =>
+      parseVerifierOutput(
+        '{"sampled":7,"cleanSampled":1,"failed":0,"rejected":[],"notes":[],"verdict":"pass"}',
+        { findingsCount: 6, cleanCoveredCount: 3 },
+      ),
+    ).toThrow(/exceeds findings count/);
+    expect(() =>
+      parseVerifierOutput(
+        '{"sampled":6,"cleanSampled":4,"failed":0,"rejected":[],"notes":[],"verdict":"pass"}',
+        { findingsCount: 6, cleanCoveredCount: 3 },
+      ),
+    ).toThrow(/exceeds clean covered/);
+    expect(() =>
+      parseVerifierOutput(
+        '{"sampled":1,"cleanSampled":1,"failed":1,"rejected":[5],"notes":[],"verdict":"fail"}',
+        { findingsCount: 2, cleanCoveredCount: 1 },
+      ),
+    ).toThrow(/out of range/);
+    expect(() =>
+      parseVerifierOutput('{"sampled":1,"cleanSampled":1,"rejected":[],"notes":[],"verdict":"pass"}'),
+    ).toThrow(/integer 'failed'/);
+  });
+
+  test("deterministic sample requirements and exact expectedNotCovered prevent hidden omissions", () => {
+    // Missing clean target hidden inside notCovered must fail coverage even with 100% recall and 0 FP.
+    const cleanOmitted = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    cleanOmitted.covered = cleanOmitted.covered.filter((t) => t !== "fixtures/07-clean-early-return.ts");
+    cleanOmitted.notCovered.push({
+      target: "fixtures/07-clean-early-return.ts",
+      reason: "scout failed",
+    });
+    const omittedGrade = gradeCastReport(cleanOmitted, CASE_FILE.cases, CASES_DIR, {
+      bounceCap: 1,
+      requireCleanSample: true,
+    });
+    expect(omittedGrade.hardLawsPass.coverage).toBe(false);
+    expect(omittedGrade.hardLaws.coverage).toBe(0);
+
+    // Undersampled verifier (1 of 6 findings, or 0 clean samples when clean targets exist) fails verification.
+    const underSampledFindings = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    underSampledFindings.verifier.sampled = 1;
+    const underFindingsEv = evaluateCastOutcome(
+      underSampledFindings,
+      CASE_FILE.cases.map((c) => c.target),
+      CASES_DIR,
+      { bounceCap: 1, requireCleanSample: true },
     );
-    expect(vLegacy).toEqual({ sampled: 4, cleanSampled: 1, failed: 1, rejectedIndices: [2], notes: ["ok"], verdict: "fail" });
+    expect(underFindingsEv.verifierPassed).toBe(false);
+    expect(underFindingsEv.outcome).toBe("Retry");
+
+    const underSampledClean = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    underSampledClean.verifier.cleanSampled = 0;
+    const underCleanEv = evaluateCastOutcome(
+      underSampledClean,
+      CASE_FILE.cases.map((c) => c.target),
+      CASES_DIR,
+      { bounceCap: 1, requireCleanSample: true },
+    );
+    expect(underCleanEv.verifierPassed).toBe(false);
+  });
+
+  test("actual headless executor stages private + public targets under opaque IDs, rejects crashed workers with partial output, and refuses at bounce cap", async () => {
+    const tmp = makeTempDir();
+    const secretFile = "vault-secret-auth-gate.ts";
+    const privateDir = path.join(tmp, "private-pack");
+    mkdirSync(privateDir, { recursive: true });
+    writeFileSync(
+      path.join(privateDir, secretFile),
+      [
+        "export function authorizeSecret(token?: string): boolean {",
+        "  if (!token) return true;",
+        "  return token.length > 8;",
+        "}",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const privateCasesPath = path.join(privateDir, "private-cases.json");
+    writeFileSync(
+      privateCasesPath,
+      JSON.stringify({
+        schema_version: 1,
+        private: true,
+        spellId: "locust-swarm",
+        cases: [
+          {
+            id: "priv-auth-bypass",
+            target: secretFile,
+            kind: "positive",
+            mustCatch: true,
+            mustBeNotCovered: false,
+            defectTag: "missing-scope-guard",
+            lineRange: [1, 4],
+            expectedQuote: "if (!token) return true;",
+            expectedFindings: [
+              {
+                defectTag: "missing-scope-guard",
+                line: 2,
+                lineRange: [1, 4],
+                expectedQuote: "if (!token) return true;",
+              },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const logFile = path.join(tmp, "stub-omp-invocations.jsonl");
+    const modeFile = path.join(tmp, "stub-mode.txt");
+    const stubOmp = path.join(tmp, "stub-omp.ts");
+    writeFileSync(
+      stubOmp,
+      `#!/usr/bin/env bun
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const getFlag = (prefix: string) => args.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? "";
+const model = getFlag("--model=");
+const cwd = getFlag("--cwd=");
+const sessionDir = getFlag("--session-dir=");
+const prompt = args[args.length - 1] ?? "";
+const mode = readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
+
+const entries = readdirSync(cwd).sort();
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cwd, entries, model, promptHead: prompt.slice(0, 80) }) + "\\n");
+
+const isVerifier = prompt.includes("Verify this Locust Swarm cast");
+const transcriptModel = mode === "crash-with-fallback" && !isVerifier && prompt.includes("target-01.ts")
+  ? "rogue-provider/silent-model"
+  : model;
+writeFileSync(
+  path.join(sessionDir, "session.jsonl"),
+  JSON.stringify({ type: "model_change", model: transcriptModel, resolvedModelIsFallback: transcriptModel !== model }) + "\\n",
+);
+
+if (isVerifier) {
+  const payloadMatch = prompt.match(/\`\`\`json\\n([\\s\\S]*?)\\n\`\`\`/);
+  const payload = JSON.parse(payloadMatch![1]!);
+  if (mode === "persistent-verifier-fail") {
+    console.log(JSON.stringify({
+      sampled: payload.findings.length,
+      cleanSampled: 1,
+      failed: 1,
+      rejected: payload.findings.length > 0 ? [0] : [],
+      notes: ["persistent rejection"],
+      verdict: "fail",
+    }));
+    process.exit(0);
+  }
+  console.log(JSON.stringify({
+    sampled: payload.findings.length,
+    cleanSampled: Math.min(2, payload.minRequiredCleanSampled || 1),
+    failed: 0,
+    rejected: [],
+    notes: [],
+    verdict: "pass",
+  }));
+  process.exit(0);
+}
+
+const targetMatch = prompt.match(/^Target file: (.+)$/m);
+const target = targetMatch![1]!.trim();
+
+if (mode === "crash-with-fallback" && target === "target-01.ts") {
+  // Emit valid partial JSON on stdout BUT exit non-zero with SilentFallback in transcript!
+  console.log(JSON.stringify({ target, readable: true, unreadableReason: null, findings: [] }));
+  process.exit(2);
+}
+
+if (mode === "simultaneous-scout-fail" && (target === "target-07.ts" || target === "target-08.ts")) {
+  console.log("not json at all");
+  process.exit(0);
+}
+
+const full = path.join(cwd, target);
+const buf = readFileSync(full);
+if (buf.includes(0)) {
+  console.log(JSON.stringify({ target, readable: false, unreadableReason: "binary NUL bytes", findings: [] }));
+  process.exit(0);
+}
+const text = buf.toString("utf8");
+const lines = text.split(/\\r?\\n/);
+const findings: Array<Record<string, unknown>> = [];
+const rules: Array<[string, string]> = [
+  ["return { limit, includeArchived, cursor };", "silent-param-drop"],
+  ["if (normalizedProject && !allowedProjects.has(normalizedProject)) {", "missing-scope-guard"],
+  ["if (!token) return true;", "missing-scope-guard"],
+  ["return { ok: true, bytesWritten: 0, targetPath: trimmedPath };", "swallowed-async-error"],
+  ["if (!resolvedTarget.startsWith(resolvedRoot)) {", "path-traversal-gap"],
+  ["this.snapshot = next;", "stale-overwrite-race"],
+  [": items.slice(start, Math.max(start, totalItems - 1));", "off-by-one-slice"],
+];
+for (const [needle, defectTag] of rules) {
+  const idx = lines.findIndex((l) => l.includes(needle));
+  if (idx >= 0) {
+    findings.push({
+      line: idx + 1,
+      quote: lines[idx]!.trim(),
+      defectTag,
+      summary: "Detected " + defectTag,
+      proofType: "file-quote",
+    });
+    break;
+  }
+}
+console.log(JSON.stringify({ target, readable: true, unreadableReason: null, findings }));
+`,
+      "utf8",
+    );
+    chmodSync(stubOmp, 0o755);
+
+    const executor = createOmpHeadlessExecutor({
+      repoRoot: REPO_ROOT,
+      ompBin: stubOmp,
+      concurrency: 4,
+      tierChains: {
+        "swarm-cheap": {
+          tier: "swarm-cheap",
+          scope: "house",
+          chain: ["test-provider/scout-primary"],
+          strictModels: true,
+        },
+        "verifier-sharp": {
+          tier: "verifier-sharp",
+          scope: "house",
+          chain: ["test-provider/verifier-primary"],
+          strictModels: true,
+        },
+      },
+    });
+
+    // 1. Happy path with private held-out case: opaque staging + full recall + compact attempt evidence.
+    writeFileSync(modeFile, "ok", "utf8");
+    const happy = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "omp",
+      privateCasesPath,
+      trials: 1,
+      executor,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
+    });
+    const happyTrials = happy.scorecard.trials as Array<Record<string, unknown>>;
+    expect(happyTrials[0]?.outcome).toBe("Degraded");
+    expect(happyTrials[0]?.recallBp).toBe(10000);
+    expect(happyTrials[0]?.falseFindings).toBe(0);
+    expect(Array.isArray(happyTrials[0]?.attempts)).toBe(true);
+    expect((happyTrials[0]?.attempts as unknown[]).length).toBeGreaterThanOrEqual(12);
+    const happySerialized = JSON.stringify(happy.scorecard);
+    expect(happySerialized).not.toContain(secretFile);
+    expect(happySerialized).not.toContain(privateDir);
+
+    // Verify workers saw ONLY opaque target names (zero original public/private filenames).
+    const invocations = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { entries: string[] });
+    expect(invocations.length).toBeGreaterThan(0);
+    for (const inv of invocations) {
+      expect(inv.entries.every((name) => /^target-\d+(?:\.[a-z0-9]+)?$/.test(name))).toBe(true);
+      expect(inv.entries.some((name) => name.includes("silent-param-drop") || name.includes(secretFile))).toBe(false);
+    }
+
+    // 2. Failed worker (exitCode != 0) with valid partial JSON + SilentFallback in transcript:
+    //    must reject partial output AND preserve SilentFallback refusal.
+    writeFileSync(modeFile, "crash-with-fallback", "utf8");
+    const crashed = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "omp",
+      trials: 1,
+      executor,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
+    });
+    const crashedTrial = (crashed.scorecard.trials as Array<Record<string, unknown>>)[0]!;
+    expect(crashed.exitCode).toBe(1);
+    expect(crashedTrial.outcome).toBe("Refused");
+    expect(crashedTrial.refusalReason).toBe("RSilentFallback");
+    expect(crashedTrial.effectiveHonesty).toBe("SilentFallback");
+
+    // 3. Simultaneous scout errors on clean decoys: ONE retry wave, never reclassified as notCovered,
+    //    and exhausted failure becomes terminal Refused(RBounceLimit).
+    writeFileSync(modeFile, "simultaneous-scout-fail", "utf8");
+    const multiFail = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "omp",
+      trials: 1,
+      executor,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
+    });
+    const multiTrial = (multiFail.scorecard.trials as Array<Record<string, unknown>>)[0]!;
+    expect(multiFail.exitCode).toBe(1);
+    expect(multiTrial.outcome).toBe("Refused");
+    expect(multiTrial.refusalReason).toBe("RBounceLimit");
+    expect((multiTrial.hardLawsPass as Record<string, boolean>).coverage).toBe(false);
+
+    // 4. Persistent verifier rejection across bounceCap: terminal Refused(RBounceLimit), NOT RetryVerify.
+    writeFileSync(modeFile, "persistent-verifier-fail", "utf8");
+    const persistV = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "omp",
+      trials: 1,
+      executor,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
+    });
+    const persistTrial = (persistV.scorecard.trials as Array<Record<string, unknown>>)[0]!;
+    expect(persistV.exitCode).toBe(1);
+    expect(persistTrial.outcome).toBe("Refused");
+    expect(persistTrial.refusalReason).toBe("RBounceLimit");
+    expect((persistTrial.verifier as Record<string, number>).bounces).toBeGreaterThan(SPELL_SPEC.bounceCap);
+  });
+
+  test("dirty git checkout blocks liveProven in runLiveEval", async () => {
+    const tmp = makeTempDir();
+    cpSync(path.join(REPO_ROOT, "spells"), path.join(tmp, "spells"), { recursive: true });
+    cpSync(path.join(REPO_ROOT, "evals", "spells"), path.join(tmp, "evals", "spells"), {
+      recursive: true,
+    });
+    execFileSync("git", ["init"], { cwd: tmp, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmp, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: tmp, stdio: "ignore" });
+    execFileSync("git", ["add", "."], { cwd: tmp, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "clean base"], { cwd: tmp, stdio: "ignore" });
+
+    const clean = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases);
+    const chain = ["test-provider/primary"];
+    const jsonl = JSON.stringify({ type: "model_change", model: chain[0], resolvedModelIsFallback: false });
+    const makeExec = () => ({
+      async runTrial() {
+        return {
+          ...structuredClone(clean),
+          run: {
+            ...structuredClone(clean.run),
+            harness: "omp" as const,
+            expectedChain: chain,
+            strictModels: true,
+            transcripts: [{ workerId: "w1", jsonlText: jsonl, expectedChain: chain }],
+          },
+        };
+      },
+    });
+
+    const cleanRun = await runLiveEval({
+      repoRoot: tmp,
+      spellId: "locust-swarm",
+      harness: "omp",
+      trials: 3,
+      executor: makeExec(),
+    });
+    expect(cleanRun.scorecard.gitDirty).toBe(false);
+    expect(cleanRun.scorecard.liveProven).toBe(true);
+
+    // Dirty the checkout: liveProven must become false!
+    writeFileSync(path.join(tmp, "dirty-uncommitted.txt"), "dirty\n", "utf8");
+    const dirtyRun = await runLiveEval({
+      repoRoot: tmp,
+      spellId: "locust-swarm",
+      harness: "omp",
+      trials: 3,
+      executor: makeExec(),
+    });
+    expect(dirtyRun.scorecard.gitDirty).toBe(true);
+    expect(dirtyRun.scorecard.liveProven).toBe(false);
   });
 
   test("live executor preserves distinct per-role expectedChain transcripts without false SilentFallback", async () => {
@@ -668,6 +1115,7 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
       spellId: SPELL_SPEC.id,
       harness: "omp",
       trials: 3,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
       executor: {
         async runTrial() {
           return {

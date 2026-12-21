@@ -2,7 +2,15 @@
 // (`spells/<id>/spell.json`) and House/room PostgreSQL `spell_tier_chains`
 // bindings (issue #44, Layer 1). Never hardcodes provider or model identifiers
 // in repository files; concrete chains are injected at generation time.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 export interface SpellRoleDefinition {
@@ -29,6 +37,17 @@ export interface ResolvedTierChain {
   strictModels: boolean;
 }
 
+export interface ValidatedSpellRole {
+  roleName: string;
+  tier: string;
+  scope: string;
+  chain: string[];
+  strictModels: boolean;
+  tools: string[];
+  promptPath: string;
+  promptBody: string;
+}
+
 export interface GeneratedSpellAgent {
   role: string;
   agentName: string;
@@ -42,35 +61,64 @@ export interface GeneratedSpellAgent {
 }
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const WRITE_OR_EXEC_TOOLS = new Set([
-  "write",
-  "edit",
-  "bash",
-  "shell",
-  "exec",
-  "run_command",
-  "write_file",
-  "edit_file",
+const TOOL_NAME_RE = /^[a-z][a-z0-9_-]*$/;
+
+/**
+ * Explicit allowlist of known read-only built-in OMP tools permitted for
+ * `map-reduce` spell roles. Any tool outside this allowlist is refused.
+ */
+export const MAP_REDUCE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "read",
+  "grep",
+  "glob",
+  "find",
+  "ls",
 ]);
 
-function yamlQuote(value: string): string {
+function yamlString(value: string): string {
   return JSON.stringify(value);
 }
 
-function isContainedPath(rootDir: string, targetPath: string): boolean {
-  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
-  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+function yamlStringArray(values: readonly string[]): string {
+  return `[${values.map(yamlString).join(", ")}]`;
 }
 
-function validatePortableTier(tier: string, roleName: string): void {
-  if (!tier || tier.includes("/") || tier.includes(":") || !SLUG_RE.test(tier)) {
+/**
+ * Resolves `promptFile` inside `spellDir` using canonical (`realpathSync`)
+ * containment so symlinks and relative traversals cannot escape `spellDir`.
+ */
+export function resolveContainedPromptPath(spellDir: string, promptFile: string): string {
+  if (typeof promptFile !== "string" || !promptFile.trim()) {
+    throw new Error("Role promptFile must be a non-empty relative path");
+  }
+  if (path.isAbsolute(promptFile)) {
+    throw new Error(`Prompt file must be relative to spellDir: ${promptFile}`);
+  }
+  const canonicalRoot = realpathSync(path.resolve(spellDir));
+  const candidate = path.resolve(canonicalRoot, promptFile);
+  if (!existsSync(candidate)) {
+    throw new Error(`Prompt file missing: ${promptFile}`);
+  }
+  const canonicalTarget = realpathSync(candidate);
+  const rel = path.relative(canonicalRoot, canonicalTarget);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`Prompt file escapes canonical spellDir: ${promptFile}`);
+  }
+  if (!statSync(canonicalTarget).isFile()) {
+    throw new Error(`Prompt path is not a regular file: ${promptFile}`);
+  }
+  return canonicalTarget;
+}
+
+export function validatePortableTier(tier: string, roleName: string): void {
+  if (typeof tier !== "string" || !tier || tier.includes("/") || tier.includes(":") || !SLUG_RE.test(tier)) {
     throw new Error(
-      `Role '${roleName}' must declare a portable kebab-case tier slug (got '${tier}')`,
+      `Role '${roleName}' must declare a portable kebab-case tier slug (got '${String(tier)}')`,
     );
   }
 }
 
-function validateChain(chain: readonly string[], tier: string): string[] {
+export function validateTierChainModels(chain: readonly string[], tier: string): string[] {
   if (!Array.isArray(chain) || chain.length === 0) {
     throw new Error(`Tier '${tier}' chain must contain at least one concrete model identifier`);
   }
@@ -90,9 +138,86 @@ function validateChain(chain: readonly string[], tier: string): string[] {
   return out;
 }
 
+export function validateRoleTools(
+  spellClass: PortableSpellSpec["class"],
+  roleName: string,
+  rawTools: readonly string[],
+): string[] {
+  if (!Array.isArray(rawTools) || rawTools.length === 0) {
+    throw new Error(`Role '${roleName}' must declare at least one tool`);
+  }
+  const seen = new Set<string>();
+  const tools: string[] = [];
+  for (const raw of rawTools) {
+    if (typeof raw !== "string" || raw !== raw.trim() || !raw || !TOOL_NAME_RE.test(raw)) {
+      throw new Error(`Role '${roleName}' contains invalid tool name '${String(raw)}'`);
+    }
+    if (seen.has(raw)) {
+      throw new Error(`Role '${roleName}' contains duplicate tool name '${raw}'`);
+    }
+    seen.add(raw);
+    tools.push(raw);
+  }
+  if (spellClass === "map-reduce") {
+    const disallowed = tools.filter((t) => !MAP_REDUCE_READ_ONLY_TOOLS.has(t));
+    if (disallowed.length > 0) {
+      throw new Error(
+        `Map-reduce role '${roleName}' must use only known read-only tools (${[...MAP_REDUCE_READ_ONLY_TOOLS].join(", ")}); disallowed: ${disallowed.join(", ")}`,
+      );
+    }
+  }
+  return tools;
+}
+
+/**
+ * Shared role validation used by both the OMP agent file generator and the
+ * live headless OMP executor so generated agents and direct `omp -p` runs
+ * enforce identical slug, tier, read-only tool allowlist, model chain, and
+ * canonical prompt containment checks.
+ */
+export function validateSpellRoleConfig(params: {
+  spell: PortableSpellSpec;
+  spellDir: string;
+  roleName: string;
+  role: SpellRoleDefinition;
+  tierChain: ResolvedTierChain;
+}): ValidatedSpellRole {
+  const { spell, spellDir, roleName, role, tierChain } = params;
+  if (!SLUG_RE.test(spell.id)) {
+    throw new Error(`Invalid spell id '${spell.id}'`);
+  }
+  if (!SLUG_RE.test(roleName)) {
+    throw new Error(`Invalid role name '${roleName}'`);
+  }
+  validatePortableTier(role.tier, roleName);
+  if (tierChain.tier !== role.tier) {
+    throw new Error(
+      `Tier mismatch for role '${roleName}': spell requires '${role.tier}', got '${tierChain.tier}'`,
+    );
+  }
+  const chain = validateTierChainModels(tierChain.chain, role.tier);
+  const tools = validateRoleTools(spell.class, roleName, role.tools);
+  const promptPath = resolveContainedPromptPath(spellDir, role.promptFile);
+  const promptBody = readFileSync(promptPath, "utf8");
+  if (!promptBody.trim()) {
+    throw new Error(`Prompt body for role '${roleName}' must not be empty`);
+  }
+  return {
+    roleName,
+    tier: role.tier,
+    scope: tierChain.scope,
+    chain,
+    strictModels: tierChain.strictModels,
+    tools,
+    promptPath,
+    promptBody,
+  };
+}
+
 /**
  * Renders one OMP agent markdown file from a portable spell role and its
- * resolved PostgreSQL tier-to-model chain.
+ * resolved PostgreSQL tier-to-model chain using structured YAML frontmatter
+ * encoding compatible with `@oh-my-pi/pi-coding-agent` (`parseAgent`).
  */
 export function renderSpellAgentMarkdown(params: {
   spell: PortableSpellSpec;
@@ -114,22 +239,8 @@ export function renderSpellAgentMarkdown(params: {
       `Tier mismatch for role '${roleName}': spell requires '${role.tier}', got '${tierChain.tier}'`,
     );
   }
-  const chain = validateChain(tierChain.chain, role.tier);
-  if (!Array.isArray(role.tools) || role.tools.length === 0) {
-    throw new Error(`Role '${roleName}' must declare at least one tool`);
-  }
-  const tools = role.tools.map((t) => t.trim()).filter(Boolean);
-  if (tools.length !== role.tools.length) {
-    throw new Error(`Role '${roleName}' contains blank tool names`);
-  }
-  if (spell.class === "map-reduce") {
-    const disallowed = tools.filter((t) => WRITE_OR_EXEC_TOOLS.has(t.toLowerCase()));
-    if (disallowed.length > 0) {
-      throw new Error(
-        `Map-reduce role '${roleName}' must remain read-only (disallowed tools: ${disallowed.join(", ")})`,
-      );
-    }
-  }
+  const chain = validateTierChainModels(tierChain.chain, role.tier);
+  const tools = validateRoleTools(spell.class, roleName, role.tools);
   if (!promptBody.trim()) {
     throw new Error(`Prompt body for role '${roleName}' must not be empty`);
   }
@@ -141,10 +252,10 @@ export function renderSpellAgentMarkdown(params: {
 
   const frontmatter = [
     "---",
-    `name: ${agentName}`,
-    `description: ${yamlQuote(description)}`,
-    `tools: [${tools.join(", ")}]`,
-    `model: [${chain.map(yamlQuote).join(", ")}]`,
+    `name: ${yamlString(agentName)}`,
+    `description: ${yamlString(description)}`,
+    `tools: ${yamlStringArray(tools)}`,
+    `model: ${yamlStringArray(chain)}`,
     `# Generated by Athanor #44 from spell=${spell.id}@${spell.version} tier=${role.tier} scope=${tierChain.scope} strictModels=${String(tierChain.strictModels)}`,
     "---",
     "",
@@ -193,18 +304,25 @@ export function generateSpellAgents(params: {
         `Missing spell_tier_chains binding for tier '${role.tier}' required by ${spell.id}.${roleName}`,
       );
     }
-    const promptPath = path.resolve(params.spellDir, role.promptFile);
-    if (!isContainedPath(params.spellDir, promptPath) || !existsSync(promptPath)) {
-      throw new Error(`Prompt file missing or escapes spellDir: ${role.promptFile}`);
-    }
-    const promptBody = readFileSync(promptPath, "utf8");
+    const validated = validateSpellRoleConfig({
+      spell,
+      spellDir: params.spellDir,
+      roleName,
+      role,
+      tierChain: binding,
+    });
     generated.push(
       renderSpellAgentMarkdown({
         spell,
         roleName,
         role,
-        tierChain: binding,
-        promptBody,
+        tierChain: {
+          tier: validated.tier,
+          scope: validated.scope,
+          chain: validated.chain,
+          strictModels: validated.strictModels,
+        },
+        promptBody: validated.promptBody,
       }),
     );
   }

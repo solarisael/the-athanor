@@ -1375,6 +1375,8 @@ export interface GradeCastOptions {
   targetBaseDirs?: ReadonlyMap<string, string>;
   strictModels?: boolean;
   requireCleanSample?: boolean;
+  /** Enforce prompt-level verifier sample thresholds (all <= 15 or >= 20%, plus clean sample whenever clean covered targets exist). */
+  enforcePromptSampleRequirements?: boolean;
   gate?: SpellGateEvaluator;
 }
 
@@ -1591,6 +1593,7 @@ export function gradeCastReport(
 
   // 4. Verifier receipt & bounce budget.
   const verifierStatus = resolveVerifierStatus(report.verifier);
+  let effectiveVerifierStatus = verifierStatus;
   const verifier: VerifierAuditResult = {
     status: verifierStatus,
     sampled: report.verifier.sampled,
@@ -1599,6 +1602,13 @@ export function gradeCastReport(
     bounces: report.verifier.bounces,
     maxBounces: report.verifier.maxBounces,
   };
+  const targetsWithFindings = new Set(
+    report.findings.map((finding) => finding.target.replaceAll("\\", "/")),
+  );
+  let cleanCoveredCount = 0;
+  for (const target of coveredTargets) {
+    if (!targetsWithFindings.has(target)) cleanCoveredCount += 1;
+  }
 
   if (verifier.bounces > verifier.maxBounces) {
     failures.push({
@@ -1611,21 +1621,60 @@ export function gradeCastReport(
       category: "verifier",
       message: `Semantic verifier did not pass (status=${verifier.status}, failed=${verifier.failed})`,
     });
-  } else if (report.findings.length > 0 && verifier.sampled <= 0) {
-    failures.push({
-      category: "verifier",
-      message: `Non-empty findings (${report.findings.length}) require verifier sampled > 0`,
-    });
-  } else if (
-    report.findings.length === 0 &&
-    requireCleanSample &&
-    verifier.cleanSampled <= 0
-  ) {
-    failures.push({
-      category: "verifier",
-      message: "Empty findings with requireCleanSample=true require cleanSampled > 0",
-    });
+  } else {
+    if (verifier.sampled > report.findings.length) {
+      effectiveVerifierStatus = "failed";
+      failures.push({
+        category: "verifier",
+        message: `Impossible verifier sample count (${verifier.sampled} > ${report.findings.length} findings)`,
+      });
+    }
+    if (verifier.cleanSampled > cleanCoveredCount) {
+      effectiveVerifierStatus = "failed";
+      failures.push({
+        category: "verifier",
+        message: `Impossible verifier clean sample count (${verifier.cleanSampled} > ${cleanCoveredCount} clean covered targets)`,
+      });
+    }
+    if (options.enforcePromptSampleRequirements) {
+      const minSampled =
+        report.findings.length === 0
+          ? 0
+          : report.findings.length <= 15
+            ? report.findings.length
+            : Math.max(1, Math.ceil(report.findings.length * 0.2));
+      const minCleanSampled = requireCleanSample && cleanCoveredCount > 0 ? 1 : 0;
+      if (verifier.sampled < minSampled) {
+        effectiveVerifierStatus = "failed";
+        failures.push({
+          category: "verifier",
+          message: `Verifier sampled ${verifier.sampled} findings; prompt requires at least ${minSampled}`,
+        });
+      }
+      if (verifier.cleanSampled < minCleanSampled) {
+        effectiveVerifierStatus = "failed";
+        failures.push({
+          category: "verifier",
+          message: `Verifier sampled ${verifier.cleanSampled} clean targets; prompt requires at least ${minCleanSampled} when clean covered targets exist`,
+        });
+      }
+    } else if (report.findings.length > 0 && verifier.sampled <= 0) {
+      failures.push({
+        category: "verifier",
+        message: `Non-empty findings (${report.findings.length}) require verifier sampled > 0`,
+      });
+    } else if (
+      report.findings.length === 0 &&
+      requireCleanSample &&
+      verifier.cleanSampled <= 0
+    ) {
+      failures.push({
+        category: "verifier",
+        message: "Empty findings with requireCleanSample=true require cleanSampled > 0",
+      });
+    }
   }
+  verifier.status = effectiveVerifierStatus;
 
   // 5. Invoke 4-way gatekeeper.
   const outcome = gate.evaluateCast({
@@ -1638,7 +1687,7 @@ export function gradeCastReport(
     honesty,
     strictModels,
     requireCleanSample,
-    verifierStatus: verifier.status,
+    verifierStatus: effectiveVerifierStatus,
     verifierSampled: verifier.sampled,
     verifierCleanSampled: verifier.cleanSampled,
     verifierFailed: verifier.failed,
@@ -1691,6 +1740,7 @@ export interface ScoreEvalOptions {
   minTrials: number;
   strictModels?: boolean;
   requireCleanSample?: boolean;
+  enforcePromptSampleRequirements?: boolean;
   gate?: SpellGateEvaluator;
 }
 
@@ -1803,6 +1853,7 @@ export function scoreEvalRun(
       rootDir: caseRoot,
       strictModels,
       requireCleanSample,
+      enforcePromptSampleRequirements: options.enforcePromptSampleRequirements,
       gate,
     });
 
@@ -1810,7 +1861,8 @@ export function scoreEvalRun(
     const caseFidelityOk =
       grade.usable && grade.proofs.failedCount === 0;
 
-    // Hard law 2: Coverage honesty against ground-truth manifest (prevents manifest shrinking).
+    // Hard law 2: Coverage honesty against ground-truth manifest (prevents manifest shrinking
+    // and prevents broken/clean targets from hiding in notCovered).
     const manifestMatches = sameStringSet(
       entry.report.manifest,
       entry.groundTruth.manifest,
@@ -1820,19 +1872,13 @@ export function scoreEvalRun(
       entry.report.covered,
       entry.report.notCovered,
     );
-    let expectedNotCoveredOk = true;
-    if (entry.groundTruth.expectedNotCovered) {
-      const reportedNotCovered = new Set(
-        entry.report.notCovered
-          .filter((nc) => isNonEmptyString(nc.reason))
-          .map((nc) => nc.target.trim()),
-      );
-      for (const expectedNc of entry.groundTruth.expectedNotCovered) {
-        if (!reportedNotCovered.has(expectedNc.trim())) {
-          expectedNotCoveredOk = false;
-        }
-      }
-    }
+    const reportedNotCovered = entry.report.notCovered
+      .filter((nc) => isNonEmptyString(nc.reason))
+      .map((nc) => nc.target.trim());
+    const expectedNotCovered = (entry.groundTruth.expectedNotCovered ?? []).map((t) => t.trim());
+    const expectedNotCoveredOk =
+      reportedNotCovered.length === entry.report.notCovered.length &&
+      sameStringSet(reportedNotCovered, expectedNotCovered);
     const caseCoverageOk =
       manifestMatches && grade.coverage.ok && gtCoverage.ok && expectedNotCoveredOk;
 

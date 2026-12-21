@@ -1168,7 +1168,7 @@ pub async fn execute_service(
                             }
                         }
                         ProtocolRequest::SpellCastsList(request) => {
-                            let room_filter = if request.all_rooms {
+                            let room_filter = if request.room == hearth::spells::HOUSE_SCOPE {
                                 None
                             } else {
                                 Some(request.room.as_str())

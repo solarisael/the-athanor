@@ -26,10 +26,10 @@ Your job is to check semantic truth by reading the real source files with line n
 ## Verdict Rules
 
 - Set `verdict` to `"pass"` ONLY when:
-  - `failed === 0`, AND
-  - if `findings.length > 0`, then `sampled > 0`, AND
-  - if `findings.length === 0` and `requireCleanSample` is true, then `cleanSampled > 0`.
-- Otherwise, set `verdict` to `"fail"`.
+  - `failed === 0` AND `rejected` is empty (`[]`), AND
+  - if `findings.length > 0`, then `sampled` meets the required threshold (all findings when `findings.length <= 15`, or at least 20% when larger) and `sampled <= findings.length`, AND
+  - if `requireCleanSample` is true and any covered file has zero findings, then `cleanSampled >= 1` and `cleanSampled <= cleanCoveredCount`.
+- Otherwise, set `verdict` to `"fail"` with `failed >= rejected.length` and `failed >= 1`.
 
 ## Output Format
 

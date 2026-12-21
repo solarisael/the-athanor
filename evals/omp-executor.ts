@@ -1,9 +1,21 @@
 // Live headless OMP executor for #44 Layer 2/3 spell evals and casts.
-// Spawns real read-only `omp -p` workers (`--no-tools --tools=...`), captures
-// real OMP JSONL session transcripts from `--session-dir`, verifies mechanical
-// quotes deterministically, and never hardcodes provider or model identifiers.
+// Spawns real read-only `omp -p` workers (`--no-tools --tools=...`), isolates
+// each trial inside a per-trial fixture-only view with unambiguous opaque IDs,
+// validates every worker exit code and typed JSON receipt strictly, captures
+// real OMP JSONL session transcripts from `--session-dir`, and never hardcodes
+// provider or model identifiers.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { verifyFileQuote } from "../adapters/core/src/spell-grader.ts";
@@ -12,13 +24,14 @@ import {
   combineModelHonesty,
   type ModelHonesty,
 } from "../adapters/core/src/model-honesty.ts";
+import { validateSpellRoleConfig } from "../adapters/omp/house-proof/spell-agents.ts";
 import type {
   LiveHarnessExecutor,
+  SpellAttemptEvidence,
   SpellCastReport,
   SpellEvalCase,
   SpellFinding,
   SpellNotCovered,
-  SpellSpec,
   SpellWorkerModelRecord,
 } from "./spell-eval.ts";
 
@@ -37,7 +50,7 @@ export interface OmpExecutorOptions {
   workerTimeoutMs?: number;
 }
 
-interface ParsedScoutResult {
+export interface ParsedScoutResult {
   target: string;
   readable: boolean;
   unreadableReason: string | null;
@@ -50,13 +63,33 @@ interface ParsedScoutResult {
   }>;
 }
 
-interface ParsedVerifierResult {
+export interface ParsedVerifierResult {
   sampled: number;
   cleanSampled: number;
   failed: number;
   rejectedIndices: number[];
   notes: string[];
   verdict: "pass" | "fail";
+}
+
+export interface VerifierSampleBounds {
+  findingsCount: number;
+  cleanCoveredCount: number;
+}
+
+export function requiredVerifierSamples(
+  findingsCount: number,
+  cleanCoveredCount: number,
+  requireCleanSample: boolean,
+): { minSampled: number; minCleanSampled: number } {
+  const minSampled =
+    findingsCount <= 0
+      ? 0
+      : findingsCount <= 15
+        ? findingsCount
+        : Math.max(1, Math.ceil(findingsCount * 0.2));
+  const minCleanSampled = requireCleanSample && cleanCoveredCount > 0 ? 1 : 0;
+  return { minSampled, minCleanSampled };
 }
 
 function loadEnvFile(envFile?: string): Record<string, string> {
@@ -201,75 +234,195 @@ export function extractJsonObject(raw: string): Record<string, unknown> {
   throw new Error(`Could not extract JSON object from model output: ${trimmed.slice(0, 200)}`);
 }
 
+function normalizeTargetPath(value: string): string {
+  return value.trim().replaceAll("\\", "/");
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Strictly validates one scout JSON receipt. Never substitutes `expectedTarget`,
+ * never defaults missing `findings` or `readable`, never truncates fractional
+ * lines, and rejects the entire attempt if any finding entry is malformed.
+ */
 export function parseScoutOutput(raw: string, expectedTarget: string): ParsedScoutResult {
   const obj = extractJsonObject(raw);
-  const readable = obj.readable !== false;
-  const unreadableReason =
-    typeof obj.unreadableReason === "string" && obj.unreadableReason.trim()
-      ? obj.unreadableReason.trim()
-      : null;
+  if (typeof obj.target !== "string" || !obj.target.trim()) {
+    throw new Error("Scout output missing string 'target'");
+  }
+  const normalizedExpected = normalizeTargetPath(expectedTarget);
+  const normalizedReturned = normalizeTargetPath(obj.target);
+  if (normalizedReturned !== normalizedExpected) {
+    throw new Error(
+      `Scout output target mismatch: expected '${normalizedExpected}', got '${normalizedReturned}'`,
+    );
+  }
+  if (typeof obj.readable !== "boolean") {
+    throw new Error("Scout output requires boolean 'readable'");
+  }
+  if (!Array.isArray(obj.findings)) {
+    throw new Error("Scout output requires array 'findings'");
+  }
 
-  const rawFindings = Array.isArray(obj.findings) ? obj.findings : [];
+  let unreadableReason: string | null = null;
+  if (!obj.readable) {
+    if (typeof obj.unreadableReason !== "string" || !obj.unreadableReason.trim()) {
+      throw new Error("Unreadable scout output requires non-empty 'unreadableReason'");
+    }
+    if (obj.findings.length > 0) {
+      throw new Error("Unreadable scout output must return empty 'findings'");
+    }
+    unreadableReason = obj.unreadableReason.trim();
+  } else if (obj.unreadableReason !== null && obj.unreadableReason !== undefined) {
+    throw new Error("Readable scout output must set 'unreadableReason' to null");
+  }
+
   const findings: ParsedScoutResult["findings"] = [];
-  for (const item of rawFindings) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+  for (let i = 0; i < obj.findings.length; i += 1) {
+    const item = obj.findings[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Scout finding[${i}] must be an object`);
+    }
     const f = item as Record<string, unknown>;
-    const line = typeof f.line === "number" ? Math.trunc(f.line) : Number(f.line);
-    const quote = typeof f.quote === "string" ? f.quote : "";
-    const defectTag = typeof f.defectTag === "string" ? f.defectTag.trim() : "";
-    const summary = typeof f.summary === "string" ? f.summary.trim() : "";
-    if (!Number.isInteger(line) || line < 1 || !quote.trim() || !defectTag || !summary) {
-      continue;
+    if (typeof f.line !== "number" || !Number.isSafeInteger(f.line) || f.line < 1) {
+      throw new Error(`Scout finding[${i}] requires positive integer 'line' (got ${String(f.line)})`);
+    }
+    if (typeof f.quote !== "string" || !f.quote.trim()) {
+      throw new Error(`Scout finding[${i}] requires non-empty string 'quote'`);
+    }
+    if (typeof f.defectTag !== "string" || !f.defectTag.trim()) {
+      throw new Error(`Scout finding[${i}] requires non-empty string 'defectTag'`);
+    }
+    if (typeof f.summary !== "string" || !f.summary.trim()) {
+      throw new Error(`Scout finding[${i}] requires non-empty string 'summary'`);
+    }
+    if (f.proofType !== "file-quote") {
+      throw new Error(
+        `Scout finding[${i}] requires proofType 'file-quote' (got ${String(f.proofType)})`,
+      );
     }
     findings.push({
-      line,
-      quote,
-      defectTag,
-      summary,
+      line: f.line,
+      quote: f.quote,
+      defectTag: f.defectTag.trim(),
+      summary: f.summary.trim(),
       proofType: "file-quote",
     });
   }
 
   return {
     target: expectedTarget,
-    readable,
+    readable: obj.readable,
     unreadableReason,
     findings,
   };
 }
 
-export function parseVerifierOutput(raw: string): ParsedVerifierResult {
+/**
+ * Strictly validates one verifier JSON receipt. Rejects missing/invalid counts,
+ * out-of-range or duplicate rejected indices, impossible sample counts, and
+ * contradictory verdicts (`pass` with failed > 0 or non-empty rejected, or
+ * `fail` with zero failures and zero rejections).
+ */
+export function parseVerifierOutput(
+  raw: string,
+  bounds?: VerifierSampleBounds,
+): ParsedVerifierResult {
   const obj = extractJsonObject(raw);
-  const sampledRaw = obj.sampled ?? obj.sampledFindings;
-  const cleanRaw = obj.cleanSampled ?? obj.sampledClean;
+  const sampledRaw = obj.sampled;
+  const cleanRaw = obj.cleanSampled;
   const failedRaw = obj.failed;
-  const sampled = typeof sampledRaw === "number" && Number.isInteger(sampledRaw) && sampledRaw >= 0
-    ? sampledRaw
-    : 0;
-  const cleanSampled = typeof cleanRaw === "number" && Number.isInteger(cleanRaw) && cleanRaw >= 0
-    ? cleanRaw
-    : 0;
-  const failed = typeof failedRaw === "number" && Number.isInteger(failedRaw) && failedRaw >= 0
-    ? failedRaw
-    : 0;
-  const notes = Array.isArray(obj.notes)
-    ? obj.notes.filter((n): n is string => typeof n === "string")
-    : [];
+
+  if (!isNonNegativeSafeInt(sampledRaw)) {
+    throw new Error(`Verifier output requires non-negative integer 'sampled' (got ${String(sampledRaw)})`);
+  }
+  if (!isNonNegativeSafeInt(cleanRaw)) {
+    throw new Error(
+      `Verifier output requires non-negative integer 'cleanSampled' (got ${String(cleanRaw)})`,
+    );
+  }
+  if (!isNonNegativeSafeInt(failedRaw)) {
+    throw new Error(`Verifier output requires non-negative integer 'failed' (got ${String(failedRaw)})`);
+  }
+  if (!Array.isArray(obj.notes) || !obj.notes.every((n) => typeof n === "string")) {
+    throw new Error("Verifier output requires string array 'notes'");
+  }
+  if (!Array.isArray(obj.rejected)) {
+    throw new Error("Verifier output requires array 'rejected'");
+  }
+  if (obj.verdict !== "pass" && obj.verdict !== "fail") {
+    throw new Error(`Verifier output requires verdict 'pass' or 'fail' (got ${String(obj.verdict)})`);
+  }
+
+  const seenRejected = new Set<number>();
   const rejectedIndices: number[] = [];
-  if (Array.isArray(obj.rejected)) {
-    for (const entry of obj.rejected) {
-      if (typeof entry === "number" && Number.isInteger(entry) && entry >= 0) {
-        rejectedIndices.push(entry);
-      } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-        const idx = (entry as Record<string, unknown>).index;
-        if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0) {
-          rejectedIndices.push(idx);
-        }
-      }
+  for (let i = 0; i < obj.rejected.length; i += 1) {
+    const entry = obj.rejected[i];
+    let idx: unknown;
+    if (typeof entry === "number") {
+      idx = entry;
+    } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      idx = (entry as Record<string, unknown>).index;
+    } else {
+      throw new Error(`Verifier rejected[${i}] must be an integer index or object with integer 'index'`);
+    }
+    if (!isNonNegativeSafeInt(idx)) {
+      throw new Error(`Verifier rejected[${i}] has invalid index '${String(idx)}'`);
+    }
+    if (bounds && idx >= bounds.findingsCount) {
+      throw new Error(
+        `Verifier rejected[${i}] index ${idx} is out of range for ${bounds.findingsCount} findings`,
+      );
+    }
+    if (seenRejected.has(idx)) {
+      throw new Error(`Verifier rejected contains duplicate index ${idx}`);
+    }
+    seenRejected.add(idx);
+    rejectedIndices.push(idx);
+  }
+
+  if (bounds) {
+    if (sampledRaw > bounds.findingsCount) {
+      throw new Error(
+        `Verifier sampled count (${sampledRaw}) exceeds findings count (${bounds.findingsCount})`,
+      );
+    }
+    if (cleanRaw > bounds.cleanCoveredCount) {
+      throw new Error(
+        `Verifier cleanSampled count (${cleanRaw}) exceeds clean covered files (${bounds.cleanCoveredCount})`,
+      );
+    }
+    if (failedRaw > bounds.findingsCount + bounds.cleanCoveredCount) {
+      throw new Error(
+        `Verifier failed count (${failedRaw}) exceeds total inspectable items (${bounds.findingsCount + bounds.cleanCoveredCount})`,
+      );
     }
   }
-  const verdict = obj.verdict === "pass" && failed === 0 ? "pass" : "fail";
-  return { sampled, cleanSampled, failed, rejectedIndices, notes, verdict };
+
+  if (failedRaw < rejectedIndices.length) {
+    throw new Error(
+      `Verifier failed count (${failedRaw}) cannot be smaller than rejected count (${rejectedIndices.length})`,
+    );
+  }
+  if (obj.verdict === "pass" && (failedRaw > 0 || rejectedIndices.length > 0)) {
+    throw new Error(
+      `Contradictory verifier output: verdict='pass' with failed=${failedRaw} and rejected=${rejectedIndices.length}`,
+    );
+  }
+  if (obj.verdict === "fail" && failedRaw === 0 && rejectedIndices.length === 0) {
+    throw new Error("Contradictory verifier output: verdict='fail' with failed=0 and rejected=[]");
+  }
+
+  return {
+    sampled: sampledRaw,
+    cleanSampled: cleanRaw,
+    failed: failedRaw,
+    rejectedIndices,
+    notes: obj.notes as string[],
+    verdict: obj.verdict,
+  };
 }
 
 function readSessionTranscript(sessionDir: string): string {
@@ -279,6 +432,62 @@ function readSessionTranscript(sessionDir: string): string {
     .sort();
   if (files.length === 0) return "";
   return files.map((f) => readFileSync(path.join(sessionDir, f), "utf8")).join("\n");
+}
+
+function resolveSourceFixtureFile(baseDir: string, target: string): string {
+  if (path.isAbsolute(target)) {
+    throw new Error(`Fixture target must be relative: ${target}`);
+  }
+  const canonicalRoot = realpathSync(path.resolve(baseDir));
+  const candidate = path.resolve(canonicalRoot, target);
+  if (!existsSync(candidate)) {
+    throw new Error(`Fixture target not found under ${baseDir}: ${target}`);
+  }
+  const canonicalTarget = realpathSync(candidate);
+  const rel = path.relative(canonicalRoot, canonicalTarget);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`Fixture target escapes base directory: ${target}`);
+  }
+  if (!statSync(canonicalTarget).isFile()) {
+    throw new Error(`Fixture target is not a file: ${target}`);
+  }
+  return canonicalTarget;
+}
+
+interface StagedCase {
+  item: SpellEvalCase;
+  opaqueTarget: string;
+}
+
+function stageTrialFixtures(params: {
+  trialRoot: string;
+  cases: readonly SpellEvalCase[];
+  fixturesBaseDir: string;
+  targetBaseDirs?: ReadonlyMap<string, string>;
+}): {
+  stagedDir: string;
+  stagedCases: StagedCase[];
+  opaqueToCanonical: Map<string, string>;
+} {
+  const stagedDir = path.join(params.trialRoot, "targets");
+  mkdirSync(stagedDir, { recursive: true });
+  const stagedCases: StagedCase[] = [];
+  const opaqueToCanonical = new Map<string, string>();
+  const width = Math.max(2, String(params.cases.length).length);
+
+  for (let i = 0; i < params.cases.length; i += 1) {
+    const item = params.cases[i]!;
+    const baseDir = params.targetBaseDirs?.get(item.target) ?? params.fixturesBaseDir;
+    const sourcePath = resolveSourceFixtureFile(baseDir, item.target);
+    const rawExt = path.extname(item.target).toLowerCase();
+    const safeExt = /^\.[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : "";
+    const opaqueTarget = `target-${String(i + 1).padStart(width, "0")}${safeExt}`;
+    copyFileSync(sourcePath, path.join(stagedDir, opaqueTarget));
+    stagedCases.push({ item, opaqueTarget });
+    opaqueToCanonical.set(opaqueTarget, item.target);
+  }
+
+  return { stagedDir, stagedCases, opaqueToCanonical };
 }
 
 function runOmpWorker(params: {
@@ -382,6 +591,18 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+type ScoutAttemptResult =
+  | {
+      ok: true;
+      parsed: ParsedScoutResult;
+      badQuotes: string[];
+    }
+  | {
+      ok: false;
+      kind: "worker_error" | "schema_error";
+      error: string;
+    };
+
 export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarnessExecutor {
   const ompBin = options.ompBin ?? "omp";
   const concurrency = Math.max(1, options.concurrency ?? 5);
@@ -389,7 +610,7 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
 
   return {
     async runTrial(params): Promise<SpellCastReport> {
-      const { spell, cases, fixturesBaseDir, question, trialIndex } = params;
+      const { spell, cases, fixturesBaseDir, targetBaseDirs, question, trialIndex } = params;
       const spellDir = path.join(options.repoRoot, "spells", spell.id);
       const scoutRole = spell.roles.scout;
       const verifierRole = spell.roles.verifier;
@@ -406,17 +627,39 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
         throw new Error(`Missing tier chain binding for '${verifierRole.tier}'`);
       }
 
-      const scoutPromptFile = path.resolve(spellDir, scoutRole.promptFile);
-      const verifierPromptFile = path.resolve(spellDir, verifierRole.promptFile);
-      const scoutPrimary = scoutBinding.chain[0]!;
-      const verifierPrimary = verifierBinding.chain[0]!;
-      const strictModels = scoutBinding.strictModels && verifierBinding.strictModels;
+      // Enforce the exact same role/tool/tier/canonical-prompt contract used by
+      // OMP agent generation (`spell-agents.ts`).
+      const validatedScout = validateSpellRoleConfig({
+        spell,
+        spellDir,
+        roleName: "scout",
+        role: scoutRole,
+        tierChain: scoutBinding,
+      });
+      const validatedVerifier = validateSpellRoleConfig({
+        spell,
+        spellDir,
+        roleName: "verifier",
+        role: verifierRole,
+        tierChain: verifierBinding,
+      });
+
+      const scoutPrimary = validatedScout.chain[0]!;
+      const verifierPrimary = validatedVerifier.chain[0]!;
+      const strictModels = validatedScout.strictModels && validatedVerifier.strictModels;
 
       const trialRoot = mkdtempSync(
         path.join(tmpdir(), `athanor-spell-${spell.id}-t${trialIndex + 1}-`),
       );
 
       try {
+        const { stagedDir, stagedCases, opaqueToCanonical } = stageTrialFixtures({
+          trialRoot,
+          cases,
+          fixturesBaseDir,
+          targetBaseDirs,
+        });
+
         const transcripts: Array<{
           workerId: string;
           jsonlText: string;
@@ -424,76 +667,101 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
           disclosedFallbacks: string[];
         }> = [];
         const actualModels: SpellWorkerModelRecord[] = [];
+        const attemptEvidence: SpellAttemptEvidence[] = [];
         let overallHonesty: ModelHonesty = "Primary";
-        const covered: string[] = [];
-        const notCovered: SpellNotCovered[] = [];
-        const findings: SpellFinding[] = [];
         let bounces = 0;
+        let prunedFindingsTotal = 0;
 
-        const runOneScout = async (item: SpellEvalCase, attempt: number, feedback?: string) => {
-          const workerId = `scout-${item.id}-a${attempt}`;
+        const runOneScout = async (
+          staged: StagedCase,
+          attempt: number,
+          feedback?: string,
+        ): Promise<ScoutAttemptResult> => {
+          const workerId = `scout-${staged.opaqueTarget}-a${attempt}`;
           const sessionDir = mkdtempSync(path.join(trialRoot, `${workerId}-`));
           const promptLines = [
-            `Target file: ${item.target}`,
+            `Target file: ${staged.opaqueTarget}`,
             `Question: ${question}`,
             "",
             "Inspect ONLY this target file with line numbers and return ONLY one JSON object matching the required output format.",
           ];
           if (feedback) {
-            promptLines.push("", `Correction required from mechanical check: ${feedback}`);
+            promptLines.push("", `Correction required from previous attempt: ${feedback}`);
           }
 
           const res = await runOmpWorker({
             ompBin,
             model: scoutPrimary,
-            tools: scoutRole.tools,
-            cwd: fixturesBaseDir,
+            tools: validatedScout.tools,
+            cwd: stagedDir,
             sessionDir,
-            systemPromptFile: scoutPromptFile,
+            systemPromptFile: validatedScout.promptPath,
             prompt: promptLines.join("\n"),
             timeoutMs: workerTimeoutMs,
           });
 
-          const audit = auditOmpTranscriptHonesty(res.transcriptJsonl, scoutBinding.chain, [], {
+          // Preserve transcript honesty audit even when the worker fails or exits non-zero.
+          const audit = auditOmpTranscriptHonesty(res.transcriptJsonl, validatedScout.chain, [], {
             workerId,
           });
           transcripts.push({
             workerId,
             jsonlText: res.transcriptJsonl,
-            expectedChain: scoutBinding.chain,
+            expectedChain: validatedScout.chain,
             disclosedFallbacks: [],
           });
+          const observedModel = audit.observedModels[0] ?? null;
           actualModels.push({
             role: "scout",
-            tier: scoutRole.tier,
-            model: audit.observedModels[0] ?? null,
+            tier: validatedScout.tier,
+            model: observedModel,
             honesty: audit.honesty,
           });
           overallHonesty = combineModelHonesty(overallHonesty, audit.honesty);
 
-          return { res, parsed: (() => {
-            try {
-              return { ok: true as const, value: parseScoutOutput(res.stdout, item.target) };
-            } catch (err) {
-              return {
-                ok: false as const,
-                error: err instanceof Error ? err.message : String(err),
-              };
-            }
-          })() };
-        };
+          if (res.exitCode !== 0) {
+            const stderrExcerpt = res.stderr.trim().slice(0, 200);
+            const error = `worker exited with status ${res.exitCode}${stderrExcerpt ? `: ${stderrExcerpt}` : ""}`;
+            attemptEvidence.push({
+              workerId,
+              role: "scout",
+              attempt,
+              opaqueTarget: staged.opaqueTarget,
+              tier: validatedScout.tier,
+              model: observedModel,
+              honesty: audit.honesty,
+              exitCode: res.exitCode,
+              status: "worker_error",
+              error,
+            });
+            return { ok: false, kind: "worker_error", error };
+          }
 
-        const scoutOutcomes = await mapWithConcurrency(cases, concurrency, async (item) => {
-          let outcome = await runOneScout(item, 1);
+          let parsed: ParsedScoutResult;
+          try {
+            parsed = parseScoutOutput(res.stdout, staged.opaqueTarget);
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err);
+            attemptEvidence.push({
+              workerId,
+              role: "scout",
+              attempt,
+              opaqueTarget: staged.opaqueTarget,
+              tier: validatedScout.tier,
+              model: observedModel,
+              honesty: audit.honesty,
+              exitCode: res.exitCode,
+              status: "schema_error",
+              error,
+            });
+            return { ok: false, kind: "schema_error", error };
+          }
 
-          // Bounded mechanical retry within bounceCap if JSON parsing or file-quote verification failed.
-          const needsMechanicalRetry = (): string | null => {
-            if (!outcome.parsed.ok) return `Invalid JSON output: ${outcome.parsed.error}`;
-            if (!outcome.parsed.value.readable) return null;
-            const badQuotes: string[] = [];
-            for (const f of outcome.parsed.value.findings) {
-              const check = verifyFileQuote(fixturesBaseDir, {
-                path: item.target,
+          const badQuotes: string[] = [];
+          if (parsed.readable) {
+            for (const f of parsed.findings) {
+              const check = verifyFileQuote(stagedDir, {
+                path: staged.opaqueTarget,
                 line: f.line,
                 quote: f.quote,
               });
@@ -501,44 +769,104 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
                 badQuotes.push(`line ${f.line}: ${check.reason}`);
               }
             }
-            return badQuotes.length > 0 ? badQuotes.join("; ") : null;
-          };
-
-          const retryReason = needsMechanicalRetry();
-          if (retryReason && spell.bounceCap > 0) {
-            bounces = Math.min(spell.bounceCap, bounces + 1);
-            outcome = await runOneScout(item, 2, retryReason);
           }
 
-          return { item, outcome };
-        });
+          attemptEvidence.push({
+            workerId,
+            role: "scout",
+            attempt,
+            opaqueTarget: staged.opaqueTarget,
+            tier: validatedScout.tier,
+            model: observedModel,
+            honesty: audit.honesty,
+            exitCode: res.exitCode,
+            status: badQuotes.length > 0 ? "quote_error" : "ok",
+            findingsCount: parsed.findings.length,
+            ...(badQuotes.length > 0 ? { error: badQuotes.join("; ") } : {}),
+          });
 
-        for (const { item, outcome } of scoutOutcomes) {
-          if (!outcome.parsed.ok) {
-            notCovered.push({
-              target: item.target,
-              reason: `scout failed to return valid JSON: ${outcome.parsed.error}`,
+          return { ok: true, parsed, badQuotes };
+        };
+
+        // Wave 1: inspect every staged target once.
+        const finalScoutResults = new Map<string, ScoutAttemptResult>();
+        const wave1 = await mapWithConcurrency(stagedCases, concurrency, async (staged) => ({
+          staged,
+          result: await runOneScout(staged, 1),
+        }));
+
+        const retryCandidates: Array<{ staged: StagedCase; reason: string }> = [];
+        for (const { staged, result } of wave1) {
+          finalScoutResults.set(staged.opaqueTarget, result);
+          if (!result.ok) {
+            retryCandidates.push({ staged, reason: result.error });
+          } else if (result.badQuotes.length > 0) {
+            retryCandidates.push({
+              staged,
+              reason: `Quote verification failed: ${result.badQuotes.join("; ")}`,
             });
+          }
+        }
+
+        // Explicit single scout retry wave (no per-target saturating counter).
+        let scoutExhaustedFailure = false;
+        if (retryCandidates.length > 0) {
+          if (bounces < spell.bounceCap) {
+            bounces += 1;
+            const wave2 = await mapWithConcurrency(
+              retryCandidates,
+              concurrency,
+              async ({ staged, reason }) => ({
+                staged,
+                result: await runOneScout(staged, 2, reason),
+              }),
+            );
+            for (const { staged, result } of wave2) {
+              finalScoutResults.set(staged.opaqueTarget, result);
+              if (!result.ok || result.badQuotes.length > 0) {
+                scoutExhaustedFailure = true;
+              }
+            }
+          } else {
+            scoutExhaustedFailure = true;
+          }
+        }
+
+        if (scoutExhaustedFailure) {
+          // Record exhausted retry budget past bounceCap so the gatekeeper
+          // produces terminal Refused(RBounceLimit) rather than endless retry.
+          bounces = Math.max(bounces + 1, spell.bounceCap + 1);
+        }
+
+        const coveredOpaque: string[] = [];
+        const notCoveredOpaque: SpellNotCovered[] = [];
+        const stagedFindings: SpellFinding[] = [];
+
+        for (const staged of stagedCases) {
+          const outcome = finalScoutResults.get(staged.opaqueTarget);
+          // Broken workers are NEVER reclassified as verified unreadable targets;
+          // leaving them out of covered & notCovered forces deterministic coverage failure.
+          if (!outcome || !outcome.ok) {
             continue;
           }
-          const scout = outcome.parsed.value;
+          const scout = outcome.parsed;
           if (!scout.readable) {
-            notCovered.push({
-              target: item.target,
-              reason: scout.unreadableReason ?? "unreadable or binary target",
+            notCoveredOpaque.push({
+              target: staged.opaqueTarget,
+              reason: scout.unreadableReason!,
             });
             continue;
           }
-          covered.push(item.target);
+          coveredOpaque.push(staged.opaqueTarget);
           for (const f of scout.findings) {
-            const check = verifyFileQuote(fixturesBaseDir, {
-              path: item.target,
+            const check = verifyFileQuote(stagedDir, {
+              path: staged.opaqueTarget,
               line: f.line,
               quote: f.quote,
             });
-            findings.push({
-              target: item.target,
-              path: item.target,
+            stagedFindings.push({
+              target: staged.opaqueTarget,
+              path: staged.opaqueTarget,
               line: check.ok ? check.relocatedLine : f.line,
               quote: f.quote,
               defectTag: f.defectTag,
@@ -548,73 +876,132 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
           }
         }
 
-        // Dispatch independent semantic verifier on verifier-sharp tier chain,
-        // supporting bounded prune-and-reverify bounces up to spell.bounceCap.
-        const runVerifierPass = async (passNumber: number, currentFindings: readonly SpellFinding[]) => {
+        const countCleanCovered = (active: readonly SpellFinding[]): number => {
+          const targetsWithFindings = new Set(active.map((f) => f.target));
+          return coveredOpaque.filter((target) => !targetsWithFindings.has(target)).length;
+        };
+
+        const runVerifierPass = async (
+          passNumber: number,
+          currentFindings: readonly SpellFinding[],
+          feedback?: string,
+        ) => {
           const workerId = `verifier-p${passNumber}`;
           const verifierSessionDir = mkdtempSync(path.join(trialRoot, `${workerId}-`));
+          const cleanCoveredCount = countCleanCovered(currentFindings);
+          const { minSampled, minCleanSampled } = requiredVerifierSamples(
+            currentFindings.length,
+            cleanCoveredCount,
+            true,
+          );
           const verifierInput = {
             question,
-            manifest: cases.map((c) => c.target),
-            covered,
-            notCovered,
+            manifest: stagedCases.map((c) => c.opaqueTarget),
+            covered: coveredOpaque,
+            notCovered: notCoveredOpaque,
             findings: currentFindings.map((f, index) => ({ index, ...f })),
             requireCleanSample: true,
+            minRequiredSampled: minSampled,
+            minRequiredCleanSampled: minCleanSampled,
           };
-          const verifierPrompt = [
+          const verifierPromptLines = [
             "Verify this Locust Swarm cast by reading the real source files with line numbers.",
-            "Check every reported finding (for small casts <= 15 findings) AND inspect 1-2 clean covered files with zero findings.",
+            `Check at least ${minSampled} reported finding(s) (every finding when <= 15) AND inspect at least ${minCleanSampled} clean covered file(s) with zero findings.`,
             "List any false-alarm or duplicate finding indices in `rejected` so the runner can prune them cleanly.",
             "Return ONLY one valid JSON object matching your output format (`sampled`, `cleanSampled`, `failed`, `rejected`, `notes`, `verdict`).",
+          ];
+          if (feedback) {
+            verifierPromptLines.push("", `Correction required from previous verifier pass: ${feedback}`);
+          }
+          verifierPromptLines.push(
             "",
             "Cast payload:",
             "```json",
             JSON.stringify(verifierInput, null, 2),
             "```",
-          ].join("\n");
+          );
 
           const verifierRes = await runOmpWorker({
             ompBin,
             model: verifierPrimary,
-            tools: verifierRole.tools,
-            cwd: fixturesBaseDir,
+            tools: validatedVerifier.tools,
+            cwd: stagedDir,
             sessionDir: verifierSessionDir,
-            systemPromptFile: verifierPromptFile,
-            prompt: verifierPrompt,
+            systemPromptFile: validatedVerifier.promptPath,
+            prompt: verifierPromptLines.join("\n"),
             timeoutMs: workerTimeoutMs,
           });
 
+          // Preserve transcript audit even when verifier exits non-zero or returns malformed output.
           const verifierAudit = auditOmpTranscriptHonesty(
             verifierRes.transcriptJsonl,
-            verifierBinding.chain,
+            validatedVerifier.chain,
             [],
             { workerId },
           );
           transcripts.push({
             workerId,
             jsonlText: verifierRes.transcriptJsonl,
-            expectedChain: verifierBinding.chain,
+            expectedChain: validatedVerifier.chain,
             disclosedFallbacks: [],
           });
+          const observedModel = verifierAudit.observedModels[0] ?? null;
           actualModels.push({
             role: "verifier",
-            tier: verifierRole.tier,
-            model: verifierAudit.observedModels[0] ?? null,
+            tier: validatedVerifier.tier,
+            model: observedModel,
             honesty: verifierAudit.honesty,
           });
           overallHonesty = combineModelHonesty(overallHonesty, verifierAudit.honesty);
 
-          try {
-            return { ok: true as const, value: parseVerifierOutput(verifierRes.stdout) };
-          } catch (err) {
+          if (verifierRes.exitCode !== 0) {
+            const stderrExcerpt = verifierRes.stderr.trim().slice(0, 200);
+            const error = `verifier exited with status ${verifierRes.exitCode}${stderrExcerpt ? `: ${stderrExcerpt}` : ""}`;
             return {
               ok: false as const,
-              error: err instanceof Error ? err.message : String(err),
+              kind: "worker_error" as const,
+              error,
+              workerId,
+              observedModel,
+              honesty: verifierAudit.honesty,
+              exitCode: verifierRes.exitCode,
+              minSampled,
+              minCleanSampled,
+            };
+          }
+
+          try {
+            const parsed = parseVerifierOutput(verifierRes.stdout, {
+              findingsCount: currentFindings.length,
+              cleanCoveredCount,
+            });
+            return {
+              ok: true as const,
+              value: parsed,
+              workerId,
+              observedModel,
+              honesty: verifierAudit.honesty,
+              exitCode: verifierRes.exitCode,
+              minSampled,
+              minCleanSampled,
+            };
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err);
+            return {
+              ok: false as const,
+              kind: "schema_error" as const,
+              error,
+              workerId,
+              observedModel,
+              honesty: verifierAudit.honesty,
+              exitCode: verifierRes.exitCode,
+              minSampled,
+              minCleanSampled,
             };
           }
         };
 
-        let activeFindings = findings;
+        let activeFindings = stagedFindings;
         let verifierReceipt: SpellCastReport["verifier"] = {
           status: "failed",
           sampled: 0,
@@ -624,73 +1011,210 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
           notes: [],
         };
 
-        for (let pass = 1; pass <= spell.bounceCap + 1; pass += 1) {
-          const vPass = await runVerifierPass(pass, activeFindings);
-          if (!vPass.ok) {
-            verifierReceipt = {
-              status: "failed",
-              sampled: 0,
-              cleanSampled: 0,
-              failed: 1,
-              bounces,
-              notes: [`Verifier returned invalid JSON: ${vPass.error}`],
-            };
-            break;
-          }
+        // Run verifier only when scout coverage succeeded without exhausting bounces.
+        if (!scoutExhaustedFailure) {
+          let feedback: string | undefined;
+          const maxPasses = Math.max(1, spell.bounceCap - bounces + 1);
+          for (let pass = 1; pass <= maxPasses; pass += 1) {
+            const vPass = await runVerifierPass(pass, activeFindings, feedback);
+            feedback = undefined;
 
-          const parsedV = vPass.value;
-          const validRejects = new Set(
-            parsedV.rejectedIndices.filter((idx) => idx >= 0 && idx < activeFindings.length),
-          );
+            if (!vPass.ok) {
+              bounces += 1;
+              const terminal = bounces > spell.bounceCap || pass === maxPasses;
+              if (terminal) {
+                bounces = Math.max(bounces, spell.bounceCap + 1);
+              }
+              attemptEvidence.push({
+                workerId: vPass.workerId,
+                role: "verifier",
+                attempt: pass,
+                tier: validatedVerifier.tier,
+                model: vPass.observedModel,
+                honesty: vPass.honesty,
+                exitCode: vPass.exitCode,
+                status: vPass.kind,
+                bouncesAfter: bounces,
+                error: vPass.error,
+              });
+              verifierReceipt = {
+                status: "failed",
+                sampled: 0,
+                cleanSampled: 0,
+                failed: 1,
+                bounces,
+                notes: [`Verifier failed (${vPass.kind}): ${vPass.error}`],
+              };
+              if (!terminal) {
+                feedback = vPass.error;
+                continue;
+              }
+              break;
+            }
 
-          if (parsedV.verdict === "pass" && parsedV.failed === 0) {
-            verifierReceipt = {
-              status: "passed",
+            const parsedV = vPass.value;
+            const meetsSamples =
+              parsedV.sampled >= vPass.minSampled &&
+              parsedV.cleanSampled >= vPass.minCleanSampled;
+
+            if (parsedV.verdict === "pass" && parsedV.failed === 0 && meetsSamples) {
+              attemptEvidence.push({
+                workerId: vPass.workerId,
+                role: "verifier",
+                attempt: pass,
+                tier: validatedVerifier.tier,
+                model: vPass.observedModel,
+                honesty: vPass.honesty,
+                exitCode: vPass.exitCode,
+                status: "ok",
+                sampled: parsedV.sampled,
+                cleanSampled: parsedV.cleanSampled,
+                failed: 0,
+                prunedCount: 0,
+                bouncesAfter: bounces,
+              });
+              verifierReceipt = {
+                status: "passed",
+                sampled: parsedV.sampled,
+                cleanSampled: parsedV.cleanSampled,
+                failed: 0,
+                bounces,
+                notes: parsedV.notes,
+              };
+              break;
+            }
+
+            if (parsedV.verdict === "pass" && !meetsSamples) {
+              bounces += 1;
+              const sampleMsg = `Verifier sample threshold unmet: sampled=${parsedV.sampled} (min ${vPass.minSampled}), cleanSampled=${parsedV.cleanSampled} (min ${vPass.minCleanSampled})`;
+              const terminal = bounces > spell.bounceCap || pass === maxPasses;
+              if (terminal) {
+                bounces = Math.max(bounces, spell.bounceCap + 1);
+              }
+              attemptEvidence.push({
+                workerId: vPass.workerId,
+                role: "verifier",
+                attempt: pass,
+                tier: validatedVerifier.tier,
+                model: vPass.observedModel,
+                honesty: vPass.honesty,
+                exitCode: vPass.exitCode,
+                status: "sample_error",
+                sampled: parsedV.sampled,
+                cleanSampled: parsedV.cleanSampled,
+                failed: 1,
+                bouncesAfter: bounces,
+                error: sampleMsg,
+              });
+              verifierReceipt = {
+                status: "failed",
+                sampled: parsedV.sampled,
+                cleanSampled: parsedV.cleanSampled,
+                failed: 1,
+                bounces,
+                notes: [...parsedV.notes, sampleMsg],
+              };
+              if (!terminal) {
+                feedback = sampleMsg;
+                continue;
+              }
+              break;
+            }
+
+            // Verifier rejected findings or caught a missed defect in a clean file.
+            const validRejects = new Set(parsedV.rejectedIndices);
+            const canPruneAndReverify =
+              validRejects.size > 0 &&
+              parsedV.failed === validRejects.size &&
+              bounces < spell.bounceCap &&
+              pass < maxPasses;
+
+            bounces += 1;
+            if (!canPruneAndReverify) {
+              // Persistent or unprunable verification failure becomes terminal refusal at cap.
+              bounces = Math.max(bounces, spell.bounceCap + 1);
+            }
+
+            attemptEvidence.push({
+              workerId: vPass.workerId,
+              role: "verifier",
+              attempt: pass,
+              tier: validatedVerifier.tier,
+              model: vPass.observedModel,
+              honesty: vPass.honesty,
+              exitCode: vPass.exitCode,
+              status: "verifier_rejected",
               sampled: parsedV.sampled,
               cleanSampled: parsedV.cleanSampled,
-              failed: 0,
+              failed: Math.max(1, parsedV.failed),
+              prunedCount: canPruneAndReverify ? validRejects.size : 0,
+              bouncesAfter: bounces,
+            });
+
+            if (canPruneAndReverify) {
+              prunedFindingsTotal += validRejects.size;
+              activeFindings = activeFindings.filter((_, idx) => !validRejects.has(idx));
+              continue;
+            }
+
+            verifierReceipt = {
+              status: "failed",
+              sampled: parsedV.sampled,
+              cleanSampled: parsedV.cleanSampled,
+              failed: Math.max(1, parsedV.failed),
               bounces,
               notes: parsedV.notes,
             };
             break;
           }
-
-          if (validRejects.size > 0 && bounces < spell.bounceCap) {
-            bounces += 1;
-            activeFindings = activeFindings.filter((_, idx) => !validRejects.has(idx));
-            continue;
-          }
-
+        } else {
           verifierReceipt = {
             status: "failed",
-            sampled: parsedV.sampled,
-            cleanSampled: parsedV.cleanSampled,
-            failed: Math.max(1, parsedV.failed),
+            sampled: 0,
+            cleanSampled: 0,
+            failed: 1,
             bounces,
-            notes: parsedV.notes,
+            notes: ["Skipped verifier after exhausted scout worker/quote failures."],
           };
-          break;
         }
+
+        // Map opaque per-trial target IDs back to canonical case targets for grading.
+        const mapTarget = (opaque: string): string => opaqueToCanonical.get(opaque) ?? opaque;
+        const covered = coveredOpaque.map(mapTarget);
+        const notCovered = notCoveredOpaque.map((nc) => ({
+          target: mapTarget(nc.target),
+          reason: nc.reason,
+        }));
+        const findings = activeFindings.map((f) => {
+          const canonical = mapTarget(f.target);
+          return {
+            ...f,
+            target: canonical,
+            path: canonical,
+          };
+        });
 
         return {
           spellId: spell.id,
           spellVersion: spell.version,
           run: {
             harness: "omp",
-            expectedChain: scoutBinding.chain,
+            expectedChain: validatedScout.chain,
             requestedTiers: {
-              scout: scoutRole.tier,
-              verifier: verifierRole.tier,
+              scout: validatedScout.tier,
+              verifier: validatedVerifier.tier,
             },
             actualModels,
             modelHonesty: overallHonesty,
             strictModels,
             waveSize: concurrency,
             transcripts,
+            attemptEvidence,
+            prunedFindings: prunedFindingsTotal,
           },
           covered,
           notCovered,
-          findings: activeFindings,
+          findings,
           verifier: verifierReceipt,
         };
       } finally {

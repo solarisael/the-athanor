@@ -474,6 +474,21 @@ describe("gradeCastReport — 4-way mutation-proven cast gate", () => {
     expect(result.proofs.results[0]?.shifted).toBe(true);
   });
 
+  test("a real repo-diff hunk from another covered file cannot prove the target", () => {
+    const diff = {
+      target: "src/math.ts",
+      path: "src/math.ts",
+      proofType: "repo-diff" as const,
+      summary: "Lower bound check",
+      hunk: "+  if (value < min) return min;",
+    };
+    const grade = (target: string) =>
+      gradeCastReport(buildSpotlessReport({ findings: [{ ...diff, target }] }), { rootDir });
+
+    expect(grade(diff.target).outcome.kind).toBe("Delivered");
+    expect(grade("src/auth.ts").outcome).toEqual({ kind: "Retry", reason: "RetryQuotes" });
+  });
+
   test("path traversal finding (../../etc/passwd) -> rejected with Retry(RetryQuotes)", () => {
     const report = buildSpotlessReport({
       findings: [

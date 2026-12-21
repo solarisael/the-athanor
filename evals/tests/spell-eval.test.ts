@@ -239,6 +239,23 @@ describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", 
     }
   });
 
+  test("recall credits the indented source line and surrounding verbatim context", () => {
+    const cases = CASE_FILE.cases.slice(0, 1);
+    const report = buildSyntheticCleanReport(SPELL_SPEC, cases);
+    const finding = report.findings[0]!;
+    const lines = readFileSync(path.join(CASES_DIR, finding.target), "utf8").split(/\r?\n/);
+    const start = finding.line - 1;
+
+    for (const quote of [lines[start]!, lines.slice(start, start + 2).join("\r\n")]) {
+      finding.quote = quote;
+      const grade = gradeCastReport(report, cases, CASES_DIR, options);
+
+      expect(grade.evaluation.verifiedEvidence[0]?.verified).toBe(true);
+      expect(grade.recallBp).toBe(10000);
+      expect(grade.falseFindings).toBe(0);
+    }
+  });
+
   test("recall requires the right tag, full quote and verified location", () => {
     const cases = structuredClone(CASE_FILE.cases.slice(0, 1));
     const report = buildSyntheticCleanReport(SPELL_SPEC, cases, { includeFaults: false });
@@ -450,6 +467,40 @@ describe("dry-run & live-mode scaffold + private cases privacy", () => {
     expect(scorecard.trials).toMatchObject([{ effectiveHonesty: "Unverifiable", refusalReason: "RUnverifiable" }]);
     expect(scorecard.verdict).toBe("Block");
     expect(scorecard.liveProven).toBe(false);
+  });
+
+  test("receipt files cannot certify their own live execution even over a full trial set", async () => {
+    const report = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases);
+    const dir = makeTempDir();
+    const model = "test/primary";
+    const receiptPaths = ["proof", "workers", "transcript"].map((kind) => {
+      const file = path.join(dir, `${kind}.json`);
+      const run = {
+        ...report.run, expectedChain: [model],
+        verifiableProof: { source: "self-reported", observedModels: [model] },
+        workerReceipts: kind === "workers" ? [{
+          harness: "antigravity", honesty: "Primary", expectedChain: [model], records: [],
+        }] : undefined,
+        transcripts: kind === "transcript" ? [{
+          jsonlText: JSON.stringify({ type: "model_change", provider: "test", modelId: "primary" }),
+        }] : undefined,
+      };
+
+      writeFileSync(file, JSON.stringify({ ...report, run }));
+      return file;
+    });
+
+    for (const harness of ["agy", "omp"] as const) {
+      const { scorecard } = await runLiveEval({
+        repoRoot: REPO_ROOT, spellId: SPELL_SPEC.id, harness, receiptPaths,
+      });
+
+      expect(scorecard.trials).toMatchObject(receiptPaths.map(() => ({
+        effectiveHonesty: "Unverifiable", refusalReason: "RUnverifiable",
+      })));
+      expect(scorecard.verdict).toBe("Block");
+      expect(scorecard.liveProven).toBe(false);
+    }
   });
 
   test("runLiveEval supports private: true held-out cases and redacts private paths from scorecard", async () => {

@@ -103,9 +103,10 @@ The gate runs at two speeds:
    PostgreSQL migration checks, Bend2 `--check-only` + `--verdict` + mutation
    proofs, host-edge validation, and mutation-tested grader checks over
    poisoned reports.
-2. **Live model eval (`bun evals/spell-eval.ts --spell <id>`):** runs when a
-   spell's definition, prompt, or runner changes, compares against
-   `baseline.json`, and records a scorecard row in PostgreSQL.
+2. **Live model eval (`--mode live --harness omp|agy`):** compares trials
+   against `baseline.json`. Only a harness executor can supply execution proof.
+   `--receipts` replays findings for inspection; model claims, transcripts and
+   worker receipts in those files cannot establish `liveProven`.
 
 Recall is represented in integer basis points (`0..10000`) to avoid floating
 point drift across platforms.

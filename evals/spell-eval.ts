@@ -674,15 +674,23 @@ interface GradeOptions {
   requireCleanSample: boolean;
   targetBaseDirs?: ReadonlyMap<string, string>;
   liveHarness?: HarnessKind;
+  executionSource?: "executor" | "dry-run";
 }
 
 function toCoreReport(report: SpellCastReport, manifest: readonly string[], options: GradeOptions): SpellReport {
   const { run } = report;
   const harness = options.liveHarness ?? run.harness;
+  // Only in-process producers supply execution evidence. A replayed file
+  // may report a failure, but it cannot attest to its own execution.
+  const evidence = options.executionSource ? run : undefined;
   let modelHonesty = run.modelHonesty;
 
   for (const worker of run.actualModels ?? []) {
     modelHonesty = combineModelHonesty(modelHonesty, worker.honesty);
+  }
+
+  if (!evidence && run.workerReceipts?.some((worker) => worker.honesty === "SilentFallback")) {
+    modelHonesty = "SilentFallback";
   }
 
   return {
@@ -695,13 +703,14 @@ function toCoreReport(report: SpellCastReport, manifest: readonly string[], opti
       target, path: path ?? target, line, quote, defectTag, summary, proofType: "file-quote",
     })),
     run: {
-      ...run,
       harness: harness === "agy" ? "antigravity" : harness,
-      expectedChain: run.expectedChain ?? [],
+      expectedChain: evidence?.expectedChain ?? [],
+      disclosedFallbacks: evidence?.disclosedFallbacks,
+      verifiableProof: evidence?.verifiableProof,
+      workerReceipts: evidence?.workerReceipts,
+      transcripts: evidence?.transcripts?.map(({ workerId, jsonlText }) => ({ workerId, jsonlText })),
       modelHonesty,
       strictModels: options.liveHarness !== undefined || run.strictModels,
-      // Receipt files cannot authorize opening local transcript paths.
-      transcripts: run.transcripts?.map(({ workerId, jsonlText }) => ({ workerId, jsonlText })),
     },
     verifier: { ...report.verifier, maxBounces: options.bounceCap },
   };
@@ -906,7 +915,9 @@ export function runDryRun(params: {
 
   const cases = publicCaseCheck.parsed.cases;
   const utf8Cases = cases.filter((c) => c.kind !== "fault-unreadable");
-  const gradeOpts = { bounceCap: spell.bounceCap, requireCleanSample: true };
+  const gradeOpts: GradeOptions = {
+    bounceCap: spell.bounceCap, requireCleanSample: true, executionSource: "dry-run",
+  };
 
   // 1. Synthetic spotless cast over UTF-8 targets -> must be Delivered + Allow
   const spotlessReport = buildSyntheticCleanReport(spell, cases, { includeFaults: false });
@@ -1242,12 +1253,16 @@ export async function runLiveEval(params: {
   const question = publicCheck.parsed.defaultQuestion ?? spell.purpose;
 
   const trialReports: SpellCastReport[] = [];
+  let executionSource: GradeOptions["executionSource"];
+
   if (params.receiptPaths && params.receiptPaths.length > 0) {
     for (const receiptPath of params.receiptPaths) {
       const parsed = JSON.parse(readFileSync(receiptPath, "utf8")) as SpellCastReport;
       trialReports.push(parsed);
     }
   } else if (params.executor) {
+    executionSource = "executor";
+
     for (let i = 0; i < requestedTrials; i++) {
       const report = await params.executor.runTrial({
         spell,
@@ -1313,6 +1328,7 @@ export async function runLiveEval(params: {
     requireCleanSample: true,
     targetBaseDirs,
     liveHarness: params.harness,
+    executionSource,
   };
   const trialGrades = trialReports.map((report, index) => {
     if (report.spellId !== spell.id || report.spellVersion !== spell.version) {
@@ -1426,7 +1442,7 @@ function usage(): string {
     "  --mode dry-run|live      Execution mode (default: dry-run)",
     "  --harness omp|agy        Target harness for --mode live",
     "  --private-cases <path>   Optional held-out private case JSON (requires private: true)",
-    "  --receipts <paths>       Comma-separated live cast receipt JSON files to grade in --mode live",
+    "  --receipts <paths>       Replay comma-separated JSON files; replay cannot prove live execution",
     "  --trials <n>             Trial count override for --mode live",
     "  --out <receipt.json>     Write JSON receipt/scorecard to file instead of stdout",
   ].join("\n");

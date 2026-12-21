@@ -1061,12 +1061,27 @@ export function verifyFindingProof(
   rootDir: string,
   finding: SpellFinding,
 ): ProofCheckResult {
+  if (
+    (finding.proofType === "file-quote" || finding.proofType === "repo-diff") &&
+    finding.path !== undefined &&
+    finding.path.replaceAll("\\", "/") !== finding.target.replaceAll("\\", "/")
+  ) {
+    return {
+      ok: false,
+      proofType: finding.proofType,
+      mechanicallyVerified: false,
+      reason: "Proof path does not match the finding target",
+      findingId: finding.id,
+      target: finding.target,
+    };
+  }
+
   let primary: ProofCheckResult;
 
   switch (finding.proofType) {
     case "file-quote": {
       const res = verifyFileQuote(rootDir, {
-        path: finding.path ?? finding.target,
+        path: finding.target,
         line: finding.line,
         quote: finding.quote,
       });
@@ -1116,7 +1131,7 @@ export function verifyFindingProof(
     case "repo-diff":
       primary = {
         ...verifyRepoDiff(rootDir, {
-          path: finding.path ?? finding.target,
+          path: finding.target,
           hunk: finding.hunk,
           quote: finding.quote,
           line: finding.line,
@@ -1526,7 +1541,6 @@ export function gradeCastReport(
 
   for (const finding of report.findings) {
     const normalizedTarget = finding.target.replaceAll("\\", "/");
-    const normalizedPath = finding.path?.replaceAll("\\", "/");
     const proofRoot = options.targetBaseDirs
       ? options.targetBaseDirs.get(finding.target)
       : options.rootDir;
@@ -1534,16 +1548,13 @@ export function gradeCastReport(
     if (
       proofRoot === undefined ||
       !coveredTargets.has(normalizedTarget) ||
-      notCoveredTargets.has(normalizedTarget) ||
-      (finding.proofType === "file-quote" &&
-        normalizedPath !== undefined &&
-        normalizedPath !== normalizedTarget)
+      notCoveredTargets.has(normalizedTarget)
     ) {
       const res: ProofCheckResult = {
         ok: false,
         proofType: finding.proofType,
         mechanicallyVerified: false,
-        reason: "Finding target is not covered by the manifest or its proof path does not match the target",
+        reason: "Finding target is not covered by the manifest or has no fixture root",
         findingId: finding.id,
         target: finding.target,
       };
@@ -1738,7 +1749,7 @@ function findingMatchesDefect(
   if (
     defect.expectedQuote !== undefined &&
     (!isNonEmptyString(finding.quote) ||
-      finding.quote.replace(/\r\n/g, "\n") !== defect.expectedQuote.replace(/\r\n/g, "\n"))
+      !finding.quote.replace(/\r\n/g, "\n").includes(defect.expectedQuote.replace(/\r\n/g, "\n")))
   ) {
     return false;
   }

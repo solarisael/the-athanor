@@ -86,6 +86,68 @@ jobs:
       - name: Run Antigravity adapter unit tests
         working-directory: adapters/antigravity
         run: bun run test
+      - name: Run spell eval tests and locust-swarm dry-run
+        run: |
+          bun test evals/tests/spell-eval.test.ts
+          bun evals/spell-eval.ts --spell locust-swarm --mode dry-run
+
+  bend-laws:
+    name: Bend 2.0.41 formal laws
+    runs-on: ubuntu-latest
+    env:
+      BEND_NO_TELEMETRY: "1"
+    steps:
+      - name: Check out The Athanor
+        uses: actions/checkout@v4
+      - name: Install pinned Bend 2.0.41
+        run: |
+          set -euo pipefail
+          ver="2.0.41"
+          name="bend-${ver}-linux-x64.tar.gz"
+          expected_sha="dd76436bd4f9fca944ca3a9afe5c4bfeb1d0049ec82186f174da470ffb73e25b"
+          url="https://github.com/bendlang/bend/releases/download/v${ver}/${name}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/$name" "$url"
+          echo "${expected_sha}  $tmp/$name" | sha256sum -c -
+          tar -xzf "$tmp/$name" -C "$tmp"
+          mkdir -p "$HOME/.bend/bin"
+          rm -rf "$HOME/.bend/bend2" "$HOME/.bend/guide"
+          mv "$tmp/bend/bend2" "$tmp/bend/guide" "$HOME/.bend/"
+          mv -f "$tmp/bend/bin/bend" "$HOME/.bend/bin/bend"
+          "$HOME/.bend/bin/bend" version
+      - name: Cache BendTT Lean kernel
+        id: bendtt-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bend/bendtt
+          key: bend-2.0.41-bendtt-lean-v4.34.0-${{ runner.os }}
+      - name: Install Lean v4.34.0 for BendTT kernel build (on cache miss)
+        if: steps.bendtt-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v unzstd >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zstd
+          fi
+          tmp="$(mktemp -d)"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/lean.tar.zst" \
+            "https://github.com/leanprover/lean4/releases/download/v4.34.0/lean-4.34.0-linux.tar.zst"
+          mkdir -p "$HOME/.elan/toolchains/leanprover--lean4---v4.34.0"
+          tar --use-compress-program=unzstd -xf "$tmp/lean.tar.zst" \
+            --strip-components=1 -C "$HOME/.elan/toolchains/leanprover--lean4---v4.34.0"
+          rm -rf "$tmp"
+      - name: Verify spell_gate proofs (--check-only and --verdict)
+        run: |
+          set -euo pipefail
+          "$HOME/.bend/bin/bend" laws/spell_gate/PROOF.bend --check-only
+          "$HOME/.bend/bin/bend" laws/spell_gate/PROOF.bend --verdict
+      - name: Verify laws/spell_gate/gate.mjs matches freshly emitted Bend output
+        run: |
+          set -euo pipefail
+          tmp_gate="$(mktemp /tmp/spell-gate-XXXXXX.mjs)"
+          trap 'rm -f "$tmp_gate"' EXIT
+          "$HOME/.bend/bin/bend" laws/spell_gate/spell_gate.bend -o "$tmp_gate"
+          diff -u laws/spell_gate/gate.mjs "$tmp_gate"
 
   pages:
     name: Public Pages artifact

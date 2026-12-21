@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "spellId": "locust-swarm",
+  "spellVersion": "1",
+  "minTrials": 3,
+  "minRecallBp": 8333,
+  "maxFalseFindings": 0,
+  "hardLaws": {
+    "fidelity": 10000,
+    "coverage": 10000,
+    "fallback": 10000
+  },
+  "liveProven": false,
+  "recordedAt": null,
+  "recordedGitSha": null,
+  "notes": "Initial seeded baseline (5/6 recall minimum = 8333 bp, 0 false findings on clean decoys, 100% hard laws). Not yet proven on a live model run."
+}

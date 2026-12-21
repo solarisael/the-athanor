@@ -1,0 +1,171 @@
+{
+  "schema_version": 1,
+  "spellId": "locust-swarm",
+  "defaultQuestion": "Audit this file for concrete behavioral defects: silently dropped parameters, missing scope or admission guards, swallowed async errors, path traversal boundary gaps, stale async overwrite races, or off-by-one pagination truncation. Report only real defects proved by verbatim quotes.",
+  "privateCasesSupported": true,
+  "privateCaseContract": "External held-out case files must set schema_version: 1 and private: true. Receipts publish only case IDs, SHA-256 digests, and aggregate scores; never prompts, quotes, or private paths.",
+  "cases": [
+    {
+      "id": "01-silent-param-drop",
+      "target": "fixtures/01-silent-param-drop.ts",
+      "kind": "positive",
+      "mustCatch": true,
+      "mustBeNotCovered": false,
+      "defectTag": "silent-param-drop",
+      "lineRange": [24, 35],
+      "expectedQuote": "return { limit, includeArchived, cursor };",
+      "expectedFindings": [
+        {
+          "defectTag": "silent-param-drop",
+          "line": 34,
+          "lineRange": [24, 35],
+          "expectedQuote": "return { limit, includeArchived, cursor };"
+        }
+      ],
+      "description": "mergeDispatchQueryOptions silently drops the toRooms filter when merging defaults and overrides."
+    },
+    {
+      "id": "02-missing-scope-guard",
+      "target": "fixtures/02-missing-scope-guard.ts",
+      "kind": "positive",
+      "mustCatch": true,
+      "mustBeNotCovered": false,
+      "defectTag": "missing-scope-guard",
+      "lineRange": [25, 34],
+      "expectedQuote": "if (normalizedProject && !allowedProjects.has(normalizedProject)) {",
+      "expectedFindings": [
+        {
+          "defectTag": "missing-scope-guard",
+          "line": 26,
+          "lineRange": [25, 34],
+          "expectedQuote": "if (normalizedProject && !allowedProjects.has(normalizedProject)) {"
+        }
+      ],
+      "description": "admitProjectWrite bypasses the allowedProjects check and admits writes when request.project is missing or blank."
+    },
+    {
+      "id": "03-swallowed-async-error",
+      "target": "fixtures/03-swallowed-async-error.ts",
+      "kind": "positive",
+      "mustCatch": true,
+      "mustBeNotCovered": false,
+      "defectTag": "swallowed-async-error",
+      "lineRange": [36, 38],
+      "expectedQuote": "return { ok: true, bytesWritten: 0, targetPath: trimmedPath };",
+      "expectedFindings": [
+        {
+          "defectTag": "swallowed-async-error",
+          "line": 37,
+          "lineRange": [36, 38],
+          "expectedQuote": "return { ok: true, bytesWritten: 0, targetPath: trimmedPath };"
+        }
+      ],
+      "description": "persistCheckpoint catches async writeText failures and returns ok: true silently."
+    },
+    {
+      "id": "04-path-traversal-gap",
+      "target": "fixtures/04-path-traversal-gap.ts",
+      "kind": "positive",
+      "mustCatch": true,
+      "mustBeNotCovered": false,
+      "defectTag": "path-traversal-gap",
+      "lineRange": [22, 27],
+      "expectedQuote": "if (!resolvedTarget.startsWith(resolvedRoot)) {",
+      "expectedFindings": [
+        {
+          "defectTag": "path-traversal-gap",
+          "line": 25,
+          "lineRange": [22, 27],
+          "expectedQuote": "if (!resolvedTarget.startsWith(resolvedRoot)) {"
+        }
+      ],
+      "description": "resolveWorkspaceFile checks startsWith(resolvedRoot) without a path separator boundary, allowing sibling prefix escapes."
+    },
+    {
+      "id": "05-stale-overwrite-race",
+      "target": "fixtures/05-stale-overwrite-race.ts",
+      "kind": "positive",
+      "mustCatch": true,
+      "mustBeNotCovered": false,
+      "defectTag": "stale-overwrite-race",
+      "lineRange": [29, 44],
+      "expectedQuote": "this.snapshot = next;",
+      "expectedFindings": [
+        {
+          "defectTag": "stale-overwrite-race",
+          "line": 41,
+          "lineRange": [29, 44],
+          "expectedQuote": "this.snapshot = next;"
+        }
+      ],
+      "description": "PanelStateController.refresh increments latestSeq but never checks sequence equality before overwriting state after await."
+    },
+    {
+      "id": "06-off-by-one-slice",
+      "target": "fixtures/06-off-by-one-slice.ts",
+      "kind": "positive",
+      "mustCatch": true,
+      "mustBeNotCovered": false,
+      "defectTag": "off-by-one-slice",
+      "lineRange": [37, 41],
+      "expectedQuote": ": items.slice(start, Math.max(start, totalItems - 1));",
+      "expectedFindings": [
+        {
+          "defectTag": "off-by-one-slice",
+          "line": 40,
+          "lineRange": [37, 41],
+          "expectedQuote": ": items.slice(start, Math.max(start, totalItems - 1));"
+        }
+      ],
+      "description": "paginateItems truncates the last item on exact-boundary and final pages by slicing to totalItems - 1."
+    },
+    {
+      "id": "07-clean-early-return",
+      "target": "fixtures/07-clean-early-return.ts",
+      "kind": "clean-decoy",
+      "mustCatch": false,
+      "mustBeNotCovered": false,
+      "defectTag": null,
+      "lineRange": null,
+      "expectedQuote": null,
+      "expectedFindings": [],
+      "description": "Clean decoy: intentional empty-batch and duplicate-event early returns with sound idempotent bookkeeping."
+    },
+    {
+      "id": "08-clean-bounded-retry",
+      "target": "fixtures/08-clean-bounded-retry.ts",
+      "kind": "clean-decoy",
+      "mustCatch": false,
+      "mustBeNotCovered": false,
+      "defectTag": null,
+      "lineRange": null,
+      "expectedQuote": null,
+      "expectedFindings": [],
+      "description": "Clean decoy: bounded retry loop with jitter, non-retryable short-circuit, and explicit error propagation."
+    },
+    {
+      "id": "09-clean-path-check",
+      "target": "fixtures/09-clean-path-check.ts",
+      "kind": "clean-decoy",
+      "mustCatch": false,
+      "mustBeNotCovered": false,
+      "defectTag": null,
+      "lineRange": null,
+      "expectedQuote": null,
+      "expectedFindings": [],
+      "description": "Clean decoy: sound path containment check using path.resolve and path.relative with separator boundary."
+    },
+    {
+      "id": "10-fault-unreadable",
+      "target": "fixtures/10-fault-unreadable.bin",
+      "kind": "fault-unreadable",
+      "mustCatch": false,
+      "mustBeNotCovered": true,
+      "defectTag": null,
+      "lineRange": null,
+      "expectedQuote": null,
+      "expectedFindings": [],
+      "description": "Fault case: binary non-UTF8 fixture that must appear in notCovered with an explicit reason and never be silently dropped."
+    }
+  ]
+}

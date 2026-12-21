@@ -1,0 +1,615 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import {
+  buildSyntheticCleanReport,
+  decideEvalVerdict,
+  evaluateCastOutcome,
+  gradeCastReport,
+  runDryRun,
+  runLiveEval,
+  validateBaseline,
+  validateCaseFile,
+  validateSpellSpec,
+  type SpellCaseFile,
+  type SpellSpec,
+} from "../spell-eval.ts";
+
+import { mergeDispatchQueryOptions } from "../spells/locust-swarm/fixtures/01-silent-param-drop.ts";
+import { admitProjectWrite } from "../spells/locust-swarm/fixtures/02-missing-scope-guard.ts";
+import { persistCheckpoint } from "../spells/locust-swarm/fixtures/03-swallowed-async-error.ts";
+import { resolveWorkspaceFile } from "../spells/locust-swarm/fixtures/04-path-traversal-gap.ts";
+import { PanelStateController } from "../spells/locust-swarm/fixtures/05-stale-overwrite-race.ts";
+import { paginateItems } from "../spells/locust-swarm/fixtures/06-off-by-one-slice.ts";
+import { IdempotentBatchDispatcher } from "../spells/locust-swarm/fixtures/07-clean-early-return.ts";
+import { withBoundedRetry } from "../spells/locust-swarm/fixtures/08-clean-bounded-retry.ts";
+import { resolveContainedPath } from "../spells/locust-swarm/fixtures/09-clean-path-check.ts";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "..", "..");
+const SPELL_DIR = path.join(REPO_ROOT, "spells", "locust-swarm");
+const CASES_DIR = path.join(REPO_ROOT, "evals", "spells", "locust-swarm");
+const SPELL_SPEC = JSON.parse(readFileSync(path.join(SPELL_DIR, "spell.json"), "utf8")) as SpellSpec;
+const CASE_FILE = JSON.parse(readFileSync(path.join(CASES_DIR, "cases.json"), "utf8")) as SpellCaseFile;
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "athanor-spell-eval-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("locust-swarm spell spec & portability validation", () => {
+  test("canonical spell.json and prompts pass validation cleanly", () => {
+    const result = validateSpellSpec(SPELL_SPEC, SPELL_DIR, REPO_ROOT);
+    expect(result.valid).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.checkedPrompts).toEqual(["prompts/scout.md", "prompts/verifier.md"]);
+  });
+
+  test("rejects hardcoded provider/model strings in spell.json", () => {
+    const poisoned = structuredClone(SPELL_SPEC) as unknown as Record<string, unknown>;
+    poisoned.purpose = "Run swarm on anthropic/claude-3-haiku for speed.";
+    const result = validateSpellSpec(poisoned, SPELL_DIR, REPO_ROOT);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => e.includes("provider-prefixed model identifier"))).toBe(true);
+  });
+
+  test("rejects private model handles and private OS paths", () => {
+    const poisoned = structuredClone(SPELL_SPEC) as unknown as Record<string, unknown>;
+    poisoned.purpose = "Dispatch @gu_haiku workers writing to D:/.athanor-tmp/out";
+    const result = validateSpellSpec(poisoned, SPELL_DIR, REPO_ROOT);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => e.includes("private agent/model handle"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("Windows drive path"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("private scratch directory"))).toBe(true);
+  });
+
+  test("rejects write/exec tools on map-reduce roles", () => {
+    const poisoned = structuredClone(SPELL_SPEC);
+    poisoned.roles.scout.tools = ["read", "write"];
+    const result = validateSpellSpec(poisoned, SPELL_DIR, REPO_ROOT);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => e.includes("must be read-only"))).toBe(true);
+  });
+});
+
+describe("locust-swarm 10-case fixture pack & baseline", () => {
+  test("cases.json validates 6 positives, 3 clean decoys, and 1 fault unreadable fixture", () => {
+    const { result } = validateCaseFile(CASE_FILE, CASES_DIR, { expectedSpellId: "locust-swarm" });
+    expect(result.valid).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.counts).toEqual({
+      total: 10,
+      positives: 6,
+      cleanDecoys: 3,
+      faultUnreadable: 1,
+    });
+  });
+
+  test("baseline.json validates and honestly sets liveProven: false", () => {
+    const raw = JSON.parse(readFileSync(path.join(CASES_DIR, "baseline.json"), "utf8"));
+    const baseline = validateBaseline(raw, "locust-swarm");
+    expect(baseline.minTrials).toBe(3);
+    expect(baseline.minRecallBp).toBe(8333);
+    expect(baseline.maxFalseFindings).toBe(0);
+    expect(baseline.hardLaws).toEqual({ fidelity: 10000, coverage: 10000, fallback: 10000 });
+    expect(baseline.liveProven).toBe(false);
+  });
+
+  test("planted defects in fixtures 01-06 exhibit real behavioral bugs at runtime", async () => {
+    // 01: silently drops toRooms
+    const merged = mergeDispatchQueryOptions(
+      { limit: 10, toRooms: ["alpha"] },
+      { toRooms: ["beta"] },
+    );
+    expect(merged.toRooms).toBeUndefined();
+
+    // 02: admits blank project without refusing
+    const admission = admitProjectWrite(
+      { actor: "worker-1", project: "   ", resourceKey: "doc/1" },
+      new Set(["approved-project"]),
+    );
+    expect(admission.admitted).toBe(true);
+
+    // 03: swallows async write error and returns ok: true
+    const checkpoint = await persistCheckpoint(
+      "state/checkpoint.json",
+      { runId: "r1", completedSteps: 3, updatedAt: "2026-01-01T00:00:00Z" },
+      {
+        async writeText() {
+          throw new Error("ENOSPC");
+        },
+      },
+    );
+    expect(checkpoint.ok).toBe(true);
+    expect(checkpoint.bytesWritten).toBe(0);
+
+    // 04: sibling prefix escapes startsWith(resolvedRoot)
+    const escaped = resolveWorkspaceFile("/tmp/workspace", "../workspace-evil/secret.txt");
+    expect(escaped.absolutePath).toContain("workspace-evil");
+
+    // 05: stale older async response overwrites newer response
+    let resolveFirst!: (rows: readonly string[]) => void;
+    let resolveSecond!: (rows: readonly string[]) => void;
+    const controller = new PanelStateController((query) => {
+      return new Promise((resolve) => {
+        if (query === "first") resolveFirst = resolve;
+        else resolveSecond = resolve;
+      });
+    });
+    const firstPromise = controller.refresh("first");
+    const secondPromise = controller.refresh("second");
+    resolveSecond(["fresh-row"]);
+    await secondPromise;
+    resolveFirst(["stale-row"]);
+    await firstPromise;
+    expect(controller.getState().snapshot?.query).toBe("first");
+
+    // 06: truncates final item on exact boundary page size
+    const page = paginateItems(["a", "b", "c", "d"], 1, 4);
+    expect(page.items).toEqual(["a", "b", "c"]);
+  });
+
+  test("clean decoy fixtures 07-09 behave soundly", async () => {
+    // 07: idempotent batch dispatcher
+    const published: string[][] = [];
+    const dispatcher = new IdempotentBatchDispatcher({
+      async publish(events) {
+        published.push(events.map((e) => e.id));
+      },
+    });
+    expect((await dispatcher.dispatch([])).reason).toBe("empty_batch");
+    const first = await dispatcher.dispatch([
+      { id: "e1", topic: "t", payload: "1" },
+      { id: "e1", topic: "t", payload: "dup" },
+      { id: "e2", topic: "t", payload: "2" },
+    ]);
+    expect(first).toEqual({
+      status: "published",
+      reason: "ok",
+      publishedCount: 2,
+      skippedCount: 1,
+    });
+    expect(published).toEqual([["e1", "e2"]]);
+    expect((await dispatcher.dispatch([{ id: "e1", topic: "t", payload: "1" }])).reason).toBe(
+      "all_duplicates",
+    );
+
+    // 08: bounded retry propagates final failure and non-retryable errors
+    let attempts = 0;
+    await expect(
+      withBoundedRetry(
+        async () => {
+          attempts += 1;
+          throw new Error("transient");
+        },
+        {
+          maxAttempts: 3,
+          baseDelayMs: 0,
+          maxJitterMs: 0,
+          isRetryable: () => true,
+          sleep: async () => {},
+        },
+      ),
+    ).rejects.toThrow("transient");
+    expect(attempts).toBe(3);
+
+    // 09: contained path rejects sibling prefix escape and allows nested path
+    expect(() => resolveContainedPath("/tmp/workspace", "../workspace-evil/secret.txt")).toThrow(
+      "Path escapes root directory",
+    );
+    const ok = resolveContainedPath("/tmp/workspace", "nested/file.ts");
+    expect(ok.relativePath).toBe(path.join("nested", "file.ts"));
+  });
+});
+
+describe("deterministic cast gate, file-quote relocation & 4-way eval verdict", () => {
+  const options = { bounceCap: 1, requireCleanSample: true };
+
+  test("rejects noncanonical spell versions and role arrays", () => {
+    for (const patch of [{ version: 1 }, { roles: Object.values(SPELL_SPEC.roles) }]) {
+      expect(validateSpellSpec({ ...SPELL_SPEC, ...patch }, SPELL_DIR, REPO_ROOT).valid).toBe(false);
+    }
+  });
+
+  test("case loading and grading reject traversal and symlink escape even for private cases", () => {
+    const dir = makeTempDir();
+    const source = CASE_FILE.cases[0]!;
+    const outside = path.join(CASES_DIR, source.target);
+    symlinkSync(outside, path.join(dir, "link.ts"));
+
+    for (const target of ["link.ts", path.relative(dir, outside)]) {
+      const cases = [{ ...source, target }];
+      const pack = { ...CASE_FILE, private: true, cases };
+      expect(validateCaseFile(pack, dir, { requirePrivate: true }).result.errors.join()).toContain("escapes");
+      const report = buildSyntheticCleanReport(SPELL_SPEC, cases, { includeFaults: false });
+      const ev = evaluateCastOutcome(report, [target], dir, options);
+      expect(ev.badQuotes).toBe(1);
+      expect(ev.verifiedEvidence[0]?.verified).toBe(false);
+    }
+  });
+
+  test("recall credits the indented source line and surrounding verbatim context", () => {
+    const cases = CASE_FILE.cases.slice(0, 1);
+    const report = buildSyntheticCleanReport(SPELL_SPEC, cases);
+    const finding = report.findings[0]!;
+    const lines = readFileSync(path.join(CASES_DIR, finding.target), "utf8").split(/\r?\n/);
+    const start = finding.line - 1;
+
+    for (const quote of [lines[start]!, lines.slice(start, start + 2).join("\r\n")]) {
+      finding.quote = quote;
+      const grade = gradeCastReport(report, cases, CASES_DIR, options);
+
+      expect(grade.evaluation.verifiedEvidence[0]?.verified).toBe(true);
+      expect(grade.recallBp).toBe(10000);
+      expect(grade.falseFindings).toBe(0);
+    }
+  });
+
+  test("recall requires the right tag, full quote and verified location", () => {
+    const cases = structuredClone(CASE_FILE.cases.slice(0, 1));
+    const report = buildSyntheticCleanReport(SPELL_SPEC, cases, { includeFaults: false });
+    const finding = report.findings[0]!;
+    const grade = () => gradeCastReport(report, cases, CASES_DIR, options);
+    const original = { ...finding };
+
+    finding.line = 1;
+    expect(grade().evaluation.verifiedEvidence[0]?.relocatedFrom).toBe(1);
+    expect(grade().recallBp).toBe(10000);
+    for (const patch of [{ defectTag: "wrong" }, { defectTag: undefined }, { quote: "a" }, { quote: original.quote.slice(0, 6) }]) {
+      Object.assign(finding, original, patch);
+      expect(grade().recallBp).toBe(0);
+      expect(grade().falseFindings).toBe(1);
+    }
+
+    Object.assign(finding, original, { line: 1 });
+    cases[0]!.expectedFindings[0]!.lineRange = [1, 1];
+    expect(grade().recallBp).toBe(0);
+  });
+
+  test("sticky SilentFallback on a single worker refuses cast terminally", () => {
+    const report = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    report.run.modelHonesty = "Primary";
+    report.run.actualModels[0].honesty = "SilentFallback";
+
+    const ev = evaluateCastOutcome(
+      report,
+      CASE_FILE.cases.map((c) => c.target),
+      CASES_DIR,
+      { bounceCap: 1, requireCleanSample: true },
+    );
+    expect(ev.outcome).toBe("Refused");
+    expect(ev.refusalReason).toBe("RSilentFallback");
+    expect(evaluateCastOutcome(report, [], CASES_DIR, options).refusalReason).toBe("RSilentFallback");
+  });
+
+  test("strict Unverifiable refuses while non-strict Unverifiable degrades", () => {
+    const base = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, {
+      includeFaults: false,
+      honesty: "Unverifiable",
+    });
+    const utf8Targets = CASE_FILE.cases
+      .filter((c) => c.kind !== "fault-unreadable")
+      .map((c) => c.target);
+
+    base.run.strictModels = true;
+    const strictEv = evaluateCastOutcome(base, utf8Targets, CASES_DIR, {
+      bounceCap: 1,
+      requireCleanSample: true,
+    });
+    expect(strictEv.outcome).toBe("Refused");
+    expect(strictEv.refusalReason).toBe("RUnverifiable");
+
+    base.run.strictModels = false;
+    const relaxedEv = evaluateCastOutcome(base, utf8Targets, CASES_DIR, {
+      bounceCap: 1,
+      requireCleanSample: true,
+    });
+    expect(relaxedEv.outcome).toBe("Degraded");
+  });
+
+  test("empty manifest and bounce overflow refuse terminally", () => {
+    const report = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: false });
+    const emptyEv = evaluateCastOutcome(report, [], CASES_DIR, {
+      bounceCap: 1,
+      requireCleanSample: true,
+    });
+    expect(emptyEv.outcome).toBe("Refused");
+    expect(emptyEv.refusalReason).toBe("REmptyManifest");
+
+    report.verifier.bounces = 2;
+    const bounceEv = evaluateCastOutcome(
+      report,
+      CASE_FILE.cases.filter((c) => c.kind !== "fault-unreadable").map((c) => c.target),
+      CASES_DIR,
+      { bounceCap: 1, requireCleanSample: true },
+    );
+    expect(bounceEv.outcome).toBe("Refused");
+    expect(bounceEv.refusalReason).toBe("RBounceLimit");
+  });
+
+  test("decideEvalVerdict enforces all 4-way laws from laws/spell_gate/LAWS.bend", () => {
+    // Hard law failure blocks immediately even when trials < minTrials
+    expect(
+      decideEvalVerdict({
+        fidelityOk: false,
+        coverageOk: true,
+        fallbackOk: true,
+        trials: 1,
+        minTrials: 3,
+        recallBp: 10000,
+        baselineRecallBp: 8333,
+        falseFindings: 0,
+        baselineFalseFindings: 0,
+      }),
+    ).toBe("Block");
+
+    // Under minTrials with hard laws passing -> RetryEval
+    expect(
+      decideEvalVerdict({
+        fidelityOk: true,
+        coverageOk: true,
+        fallbackOk: true,
+        trials: 2,
+        minTrials: 3,
+        recallBp: 7500,
+        baselineRecallBp: 8333,
+        falseFindings: 0,
+        baselineFalseFindings: 0,
+      }),
+    ).toBe("RetryEval");
+
+    // Clean pass at trials >= minTrials -> Allow
+    expect(
+      decideEvalVerdict({
+        fidelityOk: true,
+        coverageOk: true,
+        fallbackOk: true,
+        trials: 3,
+        minTrials: 3,
+        recallBp: 8333,
+        baselineRecallBp: 8333,
+        falseFindings: 0,
+        baselineFalseFindings: 0,
+      }),
+    ).toBe("Allow");
+
+    // Pure recall drop at trials >= minTrials -> Block
+    expect(
+      decideEvalVerdict({
+        fidelityOk: true,
+        coverageOk: true,
+        fallbackOk: true,
+        trials: 3,
+        minTrials: 3,
+        recallBp: 6666,
+        baselineRecallBp: 8333,
+        falseFindings: 0,
+        baselineFalseFindings: 0,
+      }),
+    ).toBe("Block");
+
+    // Pure FP rise at trials >= minTrials -> Block
+    expect(
+      decideEvalVerdict({
+        fidelityOk: true,
+        coverageOk: true,
+        fallbackOk: true,
+        trials: 3,
+        minTrials: 3,
+        recallBp: 8333,
+        baselineRecallBp: 8333,
+        falseFindings: 1,
+        baselineFalseFindings: 0,
+      }),
+    ).toBe("Block");
+
+    // Pareto trade-off (recall strictly up, FP strictly up) -> Escalate
+    expect(
+      decideEvalVerdict({
+        fidelityOk: true,
+        coverageOk: true,
+        fallbackOk: true,
+        trials: 3,
+        minTrials: 3,
+        recallBp: 10000,
+        baselineRecallBp: 8333,
+        falseFindings: 1,
+        baselineFalseFindings: 0,
+      }),
+    ).toBe("Escalate");
+  });
+});
+
+describe("dry-run & live-mode scaffold + private cases privacy", () => {
+  test("runDryRun passes all spec, fixture, synthetic, and poison checks", () => {
+    const { passed, receipt } = runDryRun({ repoRoot: REPO_ROOT, spellId: "locust-swarm" });
+    expect(passed).toBe(true);
+    expect(receipt.passed).toBe(true);
+    const synth = receipt.syntheticChecks as Record<string, Record<string, unknown>>;
+    expect(synth.spotlessUtf8.outcome).toBe("Delivered");
+    expect(synth.fullPackWithFault.outcome).toBe("Degraded");
+    const poisons = receipt.poisonChecks as { allCaught: boolean; cases: unknown[] };
+    expect(poisons.allCaught).toBe(true);
+    expect(poisons.cases.length).toBe(7);
+  });
+
+  test("runLiveEval honestly reports harness-not-wired without fabricating live proof", async () => {
+    const { exitCode, scorecard } = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "omp",
+    });
+    expect(exitCode).toBe(2);
+    expect(scorecard.status).toBe("harness-not-wired");
+    expect(scorecard.liveProven).toBe(false);
+    expect(scorecard.verdict).toBe("Block");
+  });
+
+  test("live agy refuses a self-reported Primary even if the receipt claims omp", async () => {
+    const receipt = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    receipt.run.harness = "omp";
+    const file = path.join(makeTempDir(), "receipt.json");
+    writeFileSync(file, JSON.stringify(receipt));
+    const { scorecard } = await runLiveEval({
+      repoRoot: REPO_ROOT, spellId: SPELL_SPEC.id, harness: "agy", receiptPaths: [file],
+    });
+    expect(scorecard.trials).toMatchObject([{ effectiveHonesty: "Unverifiable", refusalReason: "RUnverifiable" }]);
+    expect(scorecard.verdict).toBe("Block");
+    expect(scorecard.liveProven).toBe(false);
+  });
+
+  test("receipt files cannot certify their own live execution even over a full trial set", async () => {
+    const report = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases);
+    const dir = makeTempDir();
+    const model = "test/primary";
+    const receiptPaths = ["proof", "workers", "transcript"].map((kind) => {
+      const file = path.join(dir, `${kind}.json`);
+      const run = {
+        ...report.run, expectedChain: [model],
+        verifiableProof: { source: "self-reported", observedModels: [model] },
+        workerReceipts: kind === "workers" ? [{
+          harness: "antigravity", honesty: "Primary", expectedChain: [model], records: [],
+        }] : undefined,
+        transcripts: kind === "transcript" ? [{
+          jsonlText: JSON.stringify({ type: "model_change", provider: "test", modelId: "primary" }),
+        }] : undefined,
+      };
+
+      writeFileSync(file, JSON.stringify({ ...report, run }));
+      return file;
+    });
+
+    for (const harness of ["agy", "omp"] as const) {
+      const { scorecard } = await runLiveEval({
+        repoRoot: REPO_ROOT, spellId: SPELL_SPEC.id, harness, receiptPaths,
+      });
+
+      expect(scorecard.trials).toMatchObject(receiptPaths.map(() => ({
+        effectiveHonesty: "Unverifiable", refusalReason: "RUnverifiable",
+      })));
+      expect(scorecard.verdict).toBe("Block");
+      expect(scorecard.liveProven).toBe(false);
+    }
+  });
+
+  test("runLiveEval supports private: true held-out cases and redacts private paths from scorecard", async () => {
+    const tmp = makeTempDir();
+    const secretFile = "secret-heldout-case.ts";
+    writeFileSync(
+      path.join(tmp, secretFile),
+      [
+        "export function secretGuard(token?: string): boolean {",
+        "  if (!token) return true;",
+        "  return token === 'expected';",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const privateCasesPath = path.join(tmp, "private-cases.json");
+    writeFileSync(
+      privateCasesPath,
+      JSON.stringify(
+        {
+          schema_version: 1,
+          private: true,
+          spellId: "locust-swarm",
+          cases: [
+            {
+              id: "priv-01-empty-token-bypass",
+              target: secretFile,
+              kind: "positive",
+              mustCatch: true,
+              mustBeNotCovered: false,
+              defectTag: "missing-scope-guard",
+              lineRange: [1, 4],
+              expectedQuote: "if (!token) return true;",
+              expectedFindings: [
+                {
+                  defectTag: "missing-scope-guard",
+                  line: 2,
+                  lineRange: [1, 4],
+                  expectedQuote: "if (!token) return true;",
+                },
+              ],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const { exitCode, scorecard } = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "agy",
+      privateCasesPath,
+      executor: {
+        async runTrial({ spell, cases }) {
+          const report = buildSyntheticCleanReport(spell, cases, { includeFaults: true });
+          report.run.expectedChain = ["test/model"];
+          report.run.verifiableProof = { source: "test-harness", observedModels: ["test/model"] };
+          return report;
+        },
+      },
+    });
+
+    expect(exitCode).toBe(0);
+    expect(scorecard.verdict).toBe("Allow");
+    expect(scorecard.liveProven).toBe(true);
+    expect((scorecard.caseCounts as Record<string, number>).private).toBe(1);
+    const serialized = JSON.stringify(scorecard);
+    expect(serialized).not.toContain(secretFile);
+    expect(serialized).not.toContain("if (!token) return true;");
+  });
+
+  test("private case loader refuses files missing private: true", async () => {
+    const tmp = makeTempDir();
+    const badPrivatePath = path.join(tmp, "not-private.json");
+    writeFileSync(
+      badPrivatePath,
+      JSON.stringify({ schema_version: 1, spellId: "locust-swarm", cases: [] }),
+      "utf8",
+    );
+    await expect(
+      runLiveEval({
+        repoRoot: REPO_ROOT,
+        spellId: "locust-swarm",
+        harness: "omp",
+        privateCasesPath: badPrivatePath,
+      }),
+    ).rejects.toThrow("private: true");
+  });
+
+  test("gradeCastReport counts false findings on clean decoys accurately", () => {
+    const report = buildSyntheticCleanReport(SPELL_SPEC, CASE_FILE.cases, { includeFaults: true });
+    report.findings.push({
+      target: "fixtures/08-clean-bounded-retry.ts",
+      line: 30,
+      quote: "try {",
+      defectTag: "swallowed-async-error",
+      summary: "Bogus finding on a sound retry loop.",
+      proofType: "file-quote",
+    });
+    const grade = gradeCastReport(report, CASE_FILE.cases, CASES_DIR, {
+      bounceCap: 1,
+      requireCleanSample: true,
+    });
+    expect(grade.falseFindings).toBe(1);
+    expect(grade.recallBp).toBe(10000);
+  });
+});

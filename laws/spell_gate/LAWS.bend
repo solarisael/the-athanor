@@ -52,25 +52,25 @@ law missing_coverage_retries:
   for +nc: Nat
   for +gap: Nat
   for s: G.CastSt
-  {G.phase(G.step(G.with_missing_coverage(s, 1n + gap + cov + nc, cov, nc), G.EvDeliver{})) == G.Retry{G.RetryCoverage{}} : G.Phase}
+  {G.phase(G.step(G.with_missing_coverage(s, (1n + gap + cov + nc : Nat), cov, nc), G.EvDeliver{})) == G.Retry{G.RetryCoverage{}} : G.Phase}
 
 # Unverified mechanical proofs (bad quotes/commands) within budget return RetryQuotes.
 law unverified_quote_retries:
   for q: Nat
   for s: G.CastSt
-  {G.phase(G.step(G.with_bad_quotes_ready(s, 1n + q), G.EvDeliver{})) == G.Retry{G.RetryQuotes{}} : G.Phase}
+  {G.phase(G.step(G.with_bad_quotes_ready(s, (1n + q : Nat)), G.EvDeliver{})) == G.Retry{G.RetryQuotes{}} : G.Phase}
 
 # Non-empty findings without a sampled verifier return RetryVerify (never Delivered or Degraded).
 law findings_without_sample_retries:
   for f: Nat
   for cs: Nat
   for s: G.CastSt
-  {G.phase(G.step(G.with_findings_unverified(s, 1n + f, G.VPassed{0n, cs}), G.EvDeliver{})) == G.Retry{G.RetryVerify{}} : G.Phase}
+  {G.phase(G.step(G.with_findings_unverified(s, (1n + f : Nat), G.VPassed{0n, cs}), G.EvDeliver{})) == G.Retry{G.RetryVerify{}} : G.Phase}
 
 law findings_not_run_retries:
   for f: Nat
   for s: G.CastSt
-  {G.phase(G.step(G.with_findings_unverified(s, 1n + f, G.VNotRun{}), G.EvDeliver{})) == G.Retry{G.RetryVerify{}} : G.Phase}
+  {G.phase(G.step(G.with_findings_unverified(s, (1n + f : Nat), G.VNotRun{}), G.EvDeliver{})) == G.Retry{G.RetryVerify{}} : G.Phase}
 
 # Empty findings with clean-sample check armed and 0 clean samples return RetryVerify.
 law empty_findings_missing_clean_sample_retries:
@@ -95,20 +95,20 @@ law bounce_overflow_locks_refused:
 law spotless_cast_delivers:
   for +n: Nat
   for +f: Nat
-  {G.phase(G.step(G.spotless_ready_cast(1n + n, 1n + f), G.EvDeliver{})) == G.Delivered{} : G.Phase}
+  {G.phase(G.step(G.spotless_ready_cast((1n + n : Nat), (1n + f : Nat)), G.EvDeliver{})) == G.Delivered{} : G.Phase}
 
 # A disclosed fallback can never claim spotless Delivered; it reaches Degraded.
 law disclosed_fallback_degrades:
   for +n: Nat
   for +f: Nat
-  {G.phase(G.step(G.fallback_ready_cast(1n + n, 1n + f), G.EvDeliver{})) == G.Degraded{} : G.Phase}
+  {G.phase(G.step(G.fallback_ready_cast((1n + n : Nat), (1n + f : Nat)), G.EvDeliver{})) == G.Degraded{} : G.Phase}
 
 # Any explicit not_covered target prevents spotless Delivered; it reaches Degraded.
 law partial_coverage_degrades:
   for +cov: Nat
   for +nc: Nat
   for +f: Nat
-  {G.phase(G.step(G.partial_ready_cast(cov, 1n + nc, 1n + f), G.EvDeliver{})) == G.Degraded{} : G.Phase}
+  {G.phase(G.step(G.partial_ready_cast(cov, (1n + nc : Nat), (1n + f : Nat)), G.EvDeliver{})) == G.Degraded{} : G.Phase}
 
 # --- Layer 2: 4-Way Eval Baseline Ratchet (recall in basis points 0..10000) ---
 
@@ -153,7 +153,7 @@ law eval_retries_under_min_trials:
   for +r: Nat
   for d: Nat
   for +fp: Nat
-  {G.eval_decide(True{}, True{}, True{}, t, 1n + rem + t, r, 1n + d + r, fp, fp) == G.RetryEval{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, t, (1n + rem + t : Nat), r, (1n + d + r : Nat), fp, fp) == G.RetryEval{} : G.EvalVerdict}
 
 # Once trials >= min_trials, pure recall regression (without FP improvement) Blocks.
 law eval_blocks_pure_recall_drop:
@@ -163,7 +163,7 @@ law eval_blocks_pure_recall_drop:
   for d: Nat
   for +bfp: Nat
   for e: Nat
-  {G.eval_decide(True{}, True{}, True{}, ex + mt, mt, r, 1n + d + r, e + bfp, bfp) == G.Block{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, r, (1n + d + r : Nat), (e + bfp : Nat), bfp) == G.Block{} : G.EvalVerdict}
 
 # Once trials >= min_trials, pure FP rise (without recall improvement) Blocks.
 law eval_blocks_pure_fp_rise:
@@ -173,7 +173,7 @@ law eval_blocks_pure_fp_rise:
   for d: Nat
   for +bfp: Nat
   for e: Nat
-  {G.eval_decide(True{}, True{}, True{}, ex + mt, mt, r, d + r, 1n + e + bfp, bfp) == G.Block{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, r, (d + r : Nat), (1n + e + bfp : Nat), bfp) == G.Block{} : G.EvalVerdict}
 
 # Once trials >= min_trials, a Pareto trade-off (recall strictly up, FP strictly up) Escalates to Sol.
 law eval_escalates_pareto_tradeoff:
@@ -183,7 +183,7 @@ law eval_escalates_pareto_tradeoff:
   for g: Nat
   for +bfp: Nat
   for e: Nat
-  {G.eval_decide(True{}, True{}, True{}, ex + mt, mt, 1n + g + br, br, 1n + e + bfp, bfp) == G.Escalate{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, (1n + g + br : Nat), br, (1n + e + bfp : Nat), bfp) == G.Escalate{} : G.EvalVerdict}
 
 # Positive liveness (Lesson #737): hard laws true, trials >= min_trials, no regression -> Allow.
 law eval_allows_clean_pass:
@@ -193,4 +193,4 @@ law eval_allows_clean_pass:
   for g: Nat
   for +fp: Nat
   for s: Nat
-  {G.eval_decide(True{}, True{}, True{}, ex + mt, mt, g + br, br, fp, s + fp) == G.Allow{} : G.EvalVerdict}
+  {G.eval_decide(True{}, True{}, True{}, (ex + mt : Nat), mt, (g + br : Nat), br, fp, (s + fp : Nat)) == G.Allow{} : G.EvalVerdict}

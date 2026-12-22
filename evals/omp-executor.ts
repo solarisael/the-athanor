@@ -231,7 +231,7 @@ export function extractJsonObject(raw: string): Record<string, unknown> {
       return candidate as Record<string, unknown>;
     }
   }
-  throw new Error(`Could not extract JSON object from model output: ${trimmed.slice(0, 200)}`);
+  throw new Error("Could not extract JSON object from model output");
 }
 
 function normalizeTargetPath(value: string): string {
@@ -721,7 +721,7 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
 
           if (res.exitCode !== 0) {
             const stderrExcerpt = res.stderr.trim().slice(0, 200);
-            const error = `worker exited with status ${res.exitCode}${stderrExcerpt ? `: ${stderrExcerpt}` : ""}`;
+            const retryFeedback = `worker exited with status ${res.exitCode}${stderrExcerpt ? `: ${stderrExcerpt}` : ""}`;
             attemptEvidence.push({
               workerId,
               role: "scout",
@@ -732,16 +732,16 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
               honesty: audit.honesty,
               exitCode: res.exitCode,
               status: "worker_error",
-              error,
+              errorCode: res.exitCode === 124 ? "worker_timeout" : "worker_exit_nonzero",
             });
-            return { ok: false, kind: "worker_error", error };
+            return { ok: false, kind: "worker_error", error: retryFeedback };
           }
 
           let parsed: ParsedScoutResult;
           try {
             parsed = parseScoutOutput(res.stdout, staged.opaqueTarget);
           } catch (err) {
-            const error = err instanceof Error ? err.message : String(err);
+            const retryFeedback = err instanceof Error ? err.message : String(err);
             attemptEvidence.push({
               workerId,
               role: "scout",
@@ -752,9 +752,9 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
               honesty: audit.honesty,
               exitCode: res.exitCode,
               status: "schema_error",
-              error,
+              errorCode: "invalid_json_or_schema",
             });
-            return { ok: false, kind: "schema_error", error };
+            return { ok: false, kind: "schema_error", error: retryFeedback };
           }
 
           const badQuotes: string[] = [];
@@ -781,8 +781,10 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
             honesty: audit.honesty,
             exitCode: res.exitCode,
             status: badQuotes.length > 0 ? "quote_error" : "ok",
+            ...(badQuotes.length > 0
+              ? { errorCode: "quote_mismatch" as const, badQuoteCount: badQuotes.length }
+              : {}),
             findingsCount: parsed.findings.length,
-            ...(badQuotes.length > 0 ? { error: badQuotes.join("; ") } : {}),
           });
 
           return { ok: true, parsed, badQuotes };
@@ -1034,8 +1036,13 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
                 honesty: vPass.honesty,
                 exitCode: vPass.exitCode,
                 status: vPass.kind,
+                errorCode:
+                  vPass.kind === "worker_error"
+                    ? vPass.exitCode === 124
+                      ? "worker_timeout"
+                      : "worker_exit_nonzero"
+                    : "invalid_json_or_schema",
                 bouncesAfter: bounces,
-                error: vPass.error,
               });
               verifierReceipt = {
                 status: "failed",
@@ -1043,7 +1050,7 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
                 cleanSampled: 0,
                 failed: 1,
                 bounces,
-                notes: [`Verifier failed (${vPass.kind}): ${vPass.error}`],
+                notes: [`Verifier failed (${vPass.kind}, exit=${vPass.exitCode})`],
               };
               if (!terminal) {
                 feedback = vPass.error;
@@ -1100,11 +1107,11 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
                 honesty: vPass.honesty,
                 exitCode: vPass.exitCode,
                 status: "sample_error",
+                errorCode: "sample_threshold_unmet",
                 sampled: parsedV.sampled,
                 cleanSampled: parsedV.cleanSampled,
                 failed: 1,
                 bouncesAfter: bounces,
-                error: sampleMsg,
               });
               verifierReceipt = {
                 status: "failed",
@@ -1144,6 +1151,7 @@ export function createOmpHeadlessExecutor(options: OmpExecutorOptions): LiveHarn
               honesty: vPass.honesty,
               exitCode: vPass.exitCode,
               status: "verifier_rejected",
+              errorCode: "verifier_rejected",
               sampled: parsedV.sampled,
               cleanSampled: parsedV.cleanSampled,
               failed: Math.max(1, parsedV.failed),

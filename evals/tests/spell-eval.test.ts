@@ -1042,6 +1042,198 @@ console.log(JSON.stringify({ target, readable: true, unreadableReason: null, fin
     expect((persistTrial.verifier as Record<string, number>).bounces).toBeGreaterThan(SPELL_SPEC.bounceCap);
   });
 
+  test("private fixture retries keep raw stdout and stderr sentinel diagnostics out of serialized scorecards while still counting failed attempts", async () => {
+    const tmp = makeTempDir();
+    const secretFile = "confidential-sentinel-guard.ts";
+    const sentinelStdout = "SENTINEL_STDOUT_PRIVATE_SECRET_7731";
+    const sentinelStderr = "SENTINEL_STDERR_PRIVATE_SECRET_9914";
+    const privateDir = path.join(tmp, "private-sentinel");
+    mkdirSync(privateDir, { recursive: true });
+    writeFileSync(
+      path.join(privateDir, secretFile),
+      [
+        "export function guardPrivate(token?: string): boolean {",
+        "  if (!token) return true;",
+        "  return token.length > 8;",
+        "}",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const privateCasesPath = path.join(privateDir, "private-cases.json");
+    writeFileSync(
+      privateCasesPath,
+      JSON.stringify({
+        schema_version: 1,
+        private: true,
+        spellId: "locust-swarm",
+        cases: [
+          {
+            id: "priv-sentinel-case",
+            target: secretFile,
+            kind: "positive",
+            mustCatch: true,
+            mustBeNotCovered: false,
+            defectTag: "missing-scope-guard",
+            lineRange: [1, 4],
+            expectedQuote: "if (!token) return true;",
+            expectedFindings: [
+              {
+                defectTag: "missing-scope-guard",
+                line: 2,
+                lineRange: [1, 4],
+                expectedQuote: "if (!token) return true;",
+              },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const stubOmp = path.join(tmp, "stub-sentinel-omp.ts");
+    writeFileSync(
+      stubOmp,
+      `#!/usr/bin/env bun
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const getFlag = (prefix: string) => args.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? "";
+const model = getFlag("--model=");
+const cwd = getFlag("--cwd=");
+const sessionDir = getFlag("--session-dir=");
+const prompt = args[args.length - 1] ?? "";
+
+writeFileSync(
+  path.join(sessionDir, "session.jsonl"),
+  JSON.stringify({ type: "model_change", model, resolvedModelIsFallback: false }) + "\\n",
+);
+
+if (prompt.includes("Verify this Locust Swarm cast")) {
+  const payload = JSON.parse(prompt.match(/\`\`\`json\\n([\\s\\S]*?)\\n\`\`\`/)![1]!);
+  console.log(JSON.stringify({
+    sampled: payload.findings.length,
+    cleanSampled: Math.min(2, payload.minRequiredCleanSampled || 1),
+    failed: 0,
+    rejected: [],
+    notes: [],
+    verdict: "pass",
+  }));
+  process.exit(0);
+}
+
+const target = prompt.match(/^Target file: (.+)$/m)![1]!.trim();
+const isRetry = prompt.includes("Correction required from previous attempt:");
+
+// On attempt 1, fail target-11.ts (the private case) with sentinel stderr + exit 2,
+// and fail target-01.ts with malformed stdout containing sentinel text.
+if (!isRetry && target === "target-11.ts") {
+  console.error("fatal private leak: ${sentinelStderr} in " + target);
+  process.exit(2);
+}
+if (!isRetry && target === "target-01.ts") {
+  console.log("garbled non-json output containing ${sentinelStdout}");
+  process.exit(0);
+}
+
+const buf = readFileSync(path.join(cwd, target));
+if (buf.includes(0)) {
+  console.log(JSON.stringify({ target, readable: false, unreadableReason: "binary NUL bytes", findings: [] }));
+  process.exit(0);
+}
+const lines = buf.toString("utf8").split(/\\r?\\n/);
+const findings: Array<Record<string, unknown>> = [];
+const rules: Array<[string, string]> = [
+  ["return { limit, includeArchived, cursor };", "silent-param-drop"],
+  ["if (normalizedProject && !allowedProjects.has(normalizedProject)) {", "missing-scope-guard"],
+  ["if (!token) return true;", "missing-scope-guard"],
+  ["return { ok: true, bytesWritten: 0, targetPath: trimmedPath };", "swallowed-async-error"],
+  ["if (!resolvedTarget.startsWith(resolvedRoot)) {", "path-traversal-gap"],
+  ["this.snapshot = next;", "stale-overwrite-race"],
+  [": items.slice(start, Math.max(start, totalItems - 1));", "off-by-one-slice"],
+];
+for (const [needle, defectTag] of rules) {
+  const idx = lines.findIndex((l) => l.includes(needle));
+  if (idx >= 0) {
+    findings.push({
+      line: idx + 1,
+      quote: lines[idx]!.trim(),
+      defectTag,
+      summary: "Detected " + defectTag,
+      proofType: "file-quote",
+    });
+    break;
+  }
+}
+console.log(JSON.stringify({ target, readable: true, unreadableReason: null, findings }));
+`,
+      "utf8",
+    );
+    chmodSync(stubOmp, 0o755);
+
+    const executor = createOmpHeadlessExecutor({
+      repoRoot: REPO_ROOT,
+      ompBin: stubOmp,
+      concurrency: 4,
+      tierChains: {
+        "swarm-cheap": {
+          tier: "swarm-cheap",
+          scope: "house",
+          chain: ["test-provider/scout-primary"],
+          strictModels: true,
+        },
+        "verifier-sharp": {
+          tier: "verifier-sharp",
+          scope: "house",
+          chain: ["test-provider/verifier-primary"],
+          strictModels: true,
+        },
+      },
+    });
+
+    const res = await runLiveEval({
+      repoRoot: REPO_ROOT,
+      spellId: "locust-swarm",
+      harness: "omp",
+      privateCasesPath,
+      trials: 3,
+      executor,
+      gitStateOverride: { sha: "0123456789abcdef0123456789abcdef01234567", dirty: false },
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.scorecard.verdict).toBe("Allow");
+    expect(res.scorecard.liveProven).toBe(true);
+
+    const serialized = JSON.stringify(res.scorecard);
+    expect(serialized).not.toContain(sentinelStdout);
+    expect(serialized).not.toContain(sentinelStderr);
+    expect(serialized).not.toContain(secretFile);
+    expect(serialized).not.toContain("if (!token) return true;");
+
+    const firstTrial = (res.scorecard.trials as Array<Record<string, unknown>>)[0]!;
+    const attempts = firstTrial.attempts as Array<Record<string, unknown>>;
+    const failedPrivate = attempts.find(
+      (a) => a.opaqueTarget === "target-11.ts" && a.attempt === 1,
+    );
+    const failedPublic = attempts.find(
+      (a) => a.opaqueTarget === "target-01.ts" && a.attempt === 1,
+    );
+    expect(failedPrivate).toMatchObject({
+      status: "worker_error",
+      errorCode: "worker_exit_nonzero",
+      exitCode: 2,
+    });
+    expect(failedPublic).toMatchObject({
+      status: "schema_error",
+      errorCode: "invalid_json_or_schema",
+      exitCode: 0,
+    });
+    expect(attempts.some((a) => a.opaqueTarget === "target-11.ts" && a.attempt === 2 && a.status === "ok")).toBe(true);
+    expect(attempts.some((a) => a.opaqueTarget === "target-01.ts" && a.attempt === 2 && a.status === "ok")).toBe(true);
+    expect((firstTrial.verifier as Record<string, number>).bounces).toBe(1);
+  });
+
   test("dirty git checkout blocks liveProven in runLiveEval", async () => {
     const tmp = makeTempDir();
     cpSync(path.join(REPO_ROOT, "spells"), path.join(tmp, "spells"), { recursive: true });

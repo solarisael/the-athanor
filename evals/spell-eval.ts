@@ -126,6 +126,14 @@ export interface SpellWorkerModelRecord {
   honesty: ModelHonesty;
 }
 
+export type SpellAttemptErrorCode =
+  | "worker_exit_nonzero"
+  | "worker_timeout"
+  | "invalid_json_or_schema"
+  | "quote_mismatch"
+  | "sample_threshold_unmet"
+  | "verifier_rejected";
+
 export interface SpellAttemptEvidence {
   workerId: string;
   role: "scout" | "verifier";
@@ -142,13 +150,14 @@ export interface SpellAttemptEvidence {
     | "quote_error"
     | "sample_error"
     | "verifier_rejected";
+  errorCode?: SpellAttemptErrorCode;
+  badQuoteCount?: number;
   findingsCount?: number;
   sampled?: number;
   cleanSampled?: number;
   failed?: number;
   prunedCount?: number;
   bouncesAfter?: number;
-  error?: string;
 }
 
 export interface SpellRunReceipt extends Omit<CoreRun, "harness" | "expectedChain"> {
@@ -1430,13 +1439,14 @@ export async function runLiveEval(params: {
         honesty: entry.honesty,
         exitCode: entry.exitCode,
         status: entry.status,
+        ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
+        ...(entry.badQuoteCount !== undefined ? { badQuoteCount: entry.badQuoteCount } : {}),
         ...(entry.findingsCount !== undefined ? { findingsCount: entry.findingsCount } : {}),
         ...(entry.sampled !== undefined ? { sampled: entry.sampled } : {}),
         ...(entry.cleanSampled !== undefined ? { cleanSampled: entry.cleanSampled } : {}),
         ...(entry.failed !== undefined ? { failed: entry.failed } : {}),
         ...(entry.prunedCount !== undefined ? { prunedCount: entry.prunedCount } : {}),
         ...(entry.bouncesAfter !== undefined ? { bouncesAfter: entry.bouncesAfter } : {}),
-        ...(entry.error ? { error: entry.error } : {}),
       })),
       caseDigests: grade.caseResults.map((c) => ({
         id: c.id,

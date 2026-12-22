@@ -55,6 +55,14 @@ pub enum OrganOperation {
     GigaHealth,
     GigaQueueMaintenance,
     SubstrateHealth,
+    SpellList,
+    SpellUpsert,
+    SpellTierChainsResolve,
+    SpellTierChainUpsert,
+    SpellCastRecord,
+    SpellCastsList,
+    SpellEvalRecord,
+    SpellEvalLatest,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -128,6 +136,14 @@ impl OrganOperation {
             Self::GigaHealth => "giga_health",
             Self::GigaQueueMaintenance => "giga_queue_maintenance",
             Self::SubstrateHealth => "substrate_health",
+            Self::SpellList => "spell_list",
+            Self::SpellUpsert => "spell_upsert",
+            Self::SpellTierChainsResolve => "spell_tier_chains_resolve",
+            Self::SpellTierChainUpsert => "spell_tier_chain_upsert",
+            Self::SpellCastRecord => "spell_cast_record",
+            Self::SpellCastsList => "spell_casts_list",
+            Self::SpellEvalRecord => "spell_eval_record",
+            Self::SpellEvalLatest => "spell_eval_latest",
         }
         .to_owned()
     }
@@ -151,6 +167,10 @@ impl OrganOperation {
                 | Self::GigaCandidateList
                 | Self::GigaHealth
                 | Self::SubstrateHealth
+                | Self::SpellList
+                | Self::SpellTierChainsResolve
+                | Self::SpellCastsList
+                | Self::SpellEvalLatest
         )
     }
 }

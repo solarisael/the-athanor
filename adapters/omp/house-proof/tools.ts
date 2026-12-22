@@ -1208,6 +1208,240 @@ export function registerSolarisaelTools(pi, release) {
   });
 
   registerHouseTool(pi, {
+    name: "spell_list",
+    label: "Athanor Spell Registry",
+    description: "List effective House spells for this room (room overrides house) or house-only when scope is 'house'.",
+    parameters: z.object({
+      scope: z.enum(["room", "house"]).optional().describe("Resolution scope: 'room' (default, room overrides house) or 'house'."),
+    }),
+    approval: "read",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const targetRoom = params.scope === "house" ? "house" : undefined;
+      const result = await requestRustDomain(hostBinding(ctx).binding, "spell_list", {}, signal, false, targetRoom);
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_upsert",
+    label: "Athanor Spell Upsert",
+    description: "Register or update a portable spell definition in PostgreSQL at house or room scope (never hardcodes provider/model IDs).",
+    parameters: z.object({
+      scope: z.enum(["room", "house"]).default("house").describe("Target scope: 'house' (default) or 'room'."),
+      enabled: z.boolean().default(true).describe("Whether the spell is enabled."),
+      definition: z.record(z.string(), z.unknown()).describe("Canonical SpellDefinition object matching hearth::spells::SpellDefinition."),
+    }),
+    approval: "write",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const targetRoom = params.scope === "house" ? "house" : undefined;
+      const result = await requestRustDomain(
+        hostBinding(ctx).binding,
+        "spell_upsert",
+        { enabled: params.enabled !== false, definition: params.definition },
+        signal,
+        true,
+        targetRoom,
+      );
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_tier_chains",
+    label: "Athanor Spell Tier Chains",
+    description: "Resolve portable capability tier to concrete model-chain bindings for this room (room overrides house).",
+    parameters: z.object({
+      scope: z.enum(["room", "house"]).optional().describe("Resolution scope: 'room' (default, room overrides house) or 'house'."),
+    }),
+    approval: "read",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const targetRoom = params.scope === "house" ? "house" : undefined;
+      const result = await requestRustDomain(hostBinding(ctx).binding, "spell_tier_chains_resolve", {}, signal, false, targetRoom);
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_tier_chain_upsert",
+    label: "Athanor Spell Tier Chain Upsert",
+    description: "Bind a portable capability tier (e.g. swarm-cheap, verifier-sharp) to an ordered concrete model chain in PostgreSQL.",
+    parameters: z.object({
+      scope: z.enum(["room", "house"]).default("house").describe("Target scope: 'house' (default) or 'room'."),
+      tier: z.string().describe("Portable kebab-case capability tier slug."),
+      chain: z.array(z.string()).min(1).describe("Ordered concrete harness model identifiers (primary first)."),
+      strictModels: z.boolean().default(true).describe("When true, unverifiable harnesses refuse instead of degrading."),
+    }),
+    approval: "write",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const targetRoom = params.scope === "house" ? "house" : undefined;
+      const result = await requestRustDomain(
+        hostBinding(ctx).binding,
+        "spell_tier_chain_upsert",
+        { tier: params.tier, chain: params.chain, strictModels: params.strictModels !== false },
+        signal,
+        true,
+        targetRoom,
+      );
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_cast_record",
+    label: "Athanor Spell Cast Record",
+    description: "Record a durable 4-way spell cast receipt in PostgreSQL (enforcing Bend/DB laws).",
+    parameters: z.object({
+      castId: z.string().describe("Unique cast identifier."),
+      spellId: z.string().describe("Spell slug."),
+      spellVersion: z.string().describe("Spell version string."),
+      gitSha: z.string().optional().describe("7-40 char lowercase hex Git SHA."),
+      harness: z.string().describe("Active harness name (e.g. omp, antigravity)."),
+      outcome: z.enum(["delivered", "degraded", "retry", "refused"]).describe("4-way cast outcome."),
+      reason: z.string().optional().describe("Canonical retry/refusal reason or degraded note."),
+      modelHonesty: z.enum(["primary", "disclosed_fallback", "unverifiable", "silent_fallback"]).describe("4-state model honesty."),
+      manifestCount: z.number().int().min(0),
+      coveredCount: z.number().int().min(0),
+      notCoveredCount: z.number().int().min(0),
+      bounces: z.number().int().min(0).default(0),
+      receipt: z.record(z.string(), z.unknown()).describe("Structured cast receipt JSON object."),
+    }),
+    approval: "write",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const result = await requestRustDomain(hostBinding(ctx).binding, "spell_cast_record", {
+        castId: params.castId,
+        spellId: params.spellId,
+        spellVersion: params.spellVersion,
+        gitSha: params.gitSha,
+        harness: params.harness,
+        outcome: params.outcome,
+        reason: params.reason,
+        modelHonesty: params.modelHonesty,
+        manifestCount: params.manifestCount,
+        coveredCount: params.coveredCount,
+        notCoveredCount: params.notCoveredCount,
+        bounces: params.bounces ?? 0,
+        receipt: params.receipt,
+      }, signal, true);
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_casts",
+    label: "Athanor Spell Casts",
+    description: "List recent spell cast receipts from PostgreSQL for this room or explicitly across the House.",
+    parameters: z.object({
+      scope: z.enum(["room", "house"]).default("room").describe("Target scope: 'room' (default, this room only) or 'house' (House-wide history)."),
+      spellId: z.string().optional().describe("Optional spell slug filter."),
+      limit: z.number().int().min(1).max(500).default(20).describe("Maximum rows (1..500)."),
+    }),
+    approval: "read",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const targetRoom = params.scope === "house" ? "house" : undefined;
+      const result = await requestRustDomain(
+        hostBinding(ctx).binding,
+        "spell_casts_list",
+        {
+          spellId: params.spellId,
+          limit: params.limit ?? 20,
+        },
+        signal,
+        false,
+        targetRoom,
+      );
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_eval_record",
+    label: "Athanor Spell Eval Record",
+    description: "Record a dated spell eval scorecard row in PostgreSQL keyed by gitSha.",
+    parameters: z.object({
+      evalId: z.string().describe("Unique eval run identifier."),
+      spellId: z.string().describe("Spell slug."),
+      spellVersion: z.string().describe("Spell version string."),
+      gitSha: z.string().describe("7-40 char lowercase hex Git SHA."),
+      verdict: z.enum(["allow", "retry_eval", "escalate", "block"]).describe("4-way eval verdict."),
+      trials: z.number().int().min(0),
+      recallBp: z.number().int().min(0).max(10000),
+      falseFindings: z.number().int().min(0),
+      fidelityOk: z.boolean(),
+      coverageOk: z.boolean(),
+      fallbackOk: z.boolean(),
+      scorecard: z.record(z.string(), z.unknown()).describe("Structured scorecard JSON object."),
+    }),
+    approval: "write",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const result = await requestRustDomain(hostBinding(ctx).binding, "spell_eval_record", {
+        evalId: params.evalId,
+        spellId: params.spellId,
+        spellVersion: params.spellVersion,
+        gitSha: params.gitSha,
+        verdict: params.verdict,
+        trials: params.trials,
+        recallBp: params.recallBp,
+        falseFindings: params.falseFindings,
+        fidelityOk: params.fidelityOk,
+        coverageOk: params.coverageOk,
+        fallbackOk: params.fallbackOk,
+        scorecard: params.scorecard,
+      }, signal, true);
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
+    name: "spell_eval_latest",
+    label: "Athanor Spell Eval Latest",
+    description: "Read the latest persisted eval scorecard for a spell, optionally filtered by gitSha.",
+    parameters: z.object({
+      spellId: z.string().describe("Spell slug."),
+      gitSha: z.string().optional().describe("Optional 7-40 char lowercase hex Git SHA filter."),
+    }),
+    approval: "read",
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const result = await requestRustDomain(hostBinding(ctx).binding, "spell_eval_latest", {
+        spellId: params.spellId,
+        gitSha: params.gitSha,
+      }, signal);
+      return {
+        isError: !result.ok,
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        details: result,
+      };
+    },
+  });
+
+  registerHouseTool(pi, {
     name: "sleep",
     label: "Athanor Sleep",
     description: [

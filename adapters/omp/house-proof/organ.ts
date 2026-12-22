@@ -16,7 +16,9 @@ export type OrganOperation =
   | "giga_set_enablement" | "giga_candidate_list" | "giga_tool_review" | "giga_tool_promote"
   | "giga_health" | "giga_queue_maintenance" | "substrate_health"
   | "orihon" | "unfold" | "orihon_capture" | "orihon_mode" | "orihon_turn" | "orihon_zoom" | "orihon_date"
-  | "worker_lifecycle";
+  | "worker_lifecycle"
+  | "spell_list" | "spell_upsert" | "spell_tier_chains_resolve" | "spell_tier_chain_upsert"
+  | "spell_cast_record" | "spell_casts_list" | "spell_eval_record" | "spell_eval_latest";
 
 export class OrganError extends Error {
   constructor(

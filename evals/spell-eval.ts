@@ -14,6 +14,12 @@ import {
   type SpellRunReceipt as CoreRun,
 } from "../adapters/core/src/spell-grader.ts";
 import { combineModelHonesty, type ModelHonesty } from "../adapters/core/src/model-honesty.ts";
+import {
+  callSubstrateJsonRpc,
+  createOmpHeadlessExecutor,
+  resolveTierChainsFromSubstrate,
+  type TierChainBinding,
+} from "./omp-executor.ts";
 
 export const decideEvalVerdict = defaultSpellGateEvaluator.evaluateEval;
 type CastOutcome = GradeResult["outcome"]["kind"];
@@ -85,6 +91,7 @@ export interface SpellBaseline {
   liveProven: boolean;
   recordedAt: string | null;
   recordedGitSha: string | null;
+  recordedEvalId?: string | null;
   notes?: string;
 }
 
@@ -119,6 +126,40 @@ export interface SpellWorkerModelRecord {
   honesty: ModelHonesty;
 }
 
+export type SpellAttemptErrorCode =
+  | "worker_exit_nonzero"
+  | "worker_timeout"
+  | "invalid_json_or_schema"
+  | "quote_mismatch"
+  | "sample_threshold_unmet"
+  | "verifier_rejected";
+
+export interface SpellAttemptEvidence {
+  workerId: string;
+  role: "scout" | "verifier";
+  attempt: number;
+  opaqueTarget?: string;
+  tier: string;
+  model: string | null;
+  honesty: ModelHonesty;
+  exitCode: number;
+  status:
+    | "ok"
+    | "worker_error"
+    | "schema_error"
+    | "quote_error"
+    | "sample_error"
+    | "verifier_rejected";
+  errorCode?: SpellAttemptErrorCode;
+  badQuoteCount?: number;
+  findingsCount?: number;
+  sampled?: number;
+  cleanSampled?: number;
+  failed?: number;
+  prunedCount?: number;
+  bouncesAfter?: number;
+}
+
 export interface SpellRunReceipt extends Omit<CoreRun, "harness" | "expectedChain"> {
   harness: CoreRun["harness"] | "agy";
   expectedChain?: string[];
@@ -127,6 +168,8 @@ export interface SpellRunReceipt extends Omit<CoreRun, "harness" | "expectedChai
   modelHonesty: ModelHonesty;
   strictModels: boolean;
   waveSize: number;
+  attemptEvidence?: SpellAttemptEvidence[];
+  prunedFindings?: number;
 }
 
 export interface SpellVerifierReceipt {
@@ -216,6 +259,7 @@ export interface LiveHarnessExecutor {
     spell: SpellSpec;
     cases: SpellEvalCase[];
     fixturesBaseDir: string;
+    targetBaseDirs?: ReadonlyMap<string, string>;
     question: string;
     harness: HarnessKind;
     trialIndex: number;
@@ -708,7 +752,14 @@ function toCoreReport(report: SpellCastReport, manifest: readonly string[], opti
       disclosedFallbacks: evidence?.disclosedFallbacks,
       verifiableProof: evidence?.verifiableProof,
       workerReceipts: evidence?.workerReceipts,
-      transcripts: evidence?.transcripts?.map(({ workerId, jsonlText }) => ({ workerId, jsonlText })),
+      transcripts: evidence?.transcripts?.map(
+        ({ workerId, jsonlText, expectedChain, disclosedFallbacks }) => ({
+          workerId,
+          jsonlText,
+          expectedChain,
+          disclosedFallbacks,
+        }),
+      ),
       modelHonesty,
       strictModels: options.liveHarness !== undefined || run.strictModels,
     },
@@ -747,7 +798,10 @@ export function evaluateCastOutcome(
   options: GradeOptions,
 ): CastEvaluation {
   const grade = coreGradeCastReport(toCoreReport(report, manifest, options), {
-    rootDir, targetBaseDirs: options.targetBaseDirs, requireCleanSample: options.requireCleanSample,
+    rootDir,
+    targetBaseDirs: options.targetBaseDirs,
+    requireCleanSample: options.requireCleanSample,
+    enforcePromptSampleRequirements: true,
   });
 
   return castEvaluation(grade, report);
@@ -773,7 +827,11 @@ export function gradeCastReport(
     report: toCoreReport(report, manifest, options),
     groundTruth, rootDir, targetBaseDirs: options.targetBaseDirs,
     requireCleanSample: options.requireCleanSample,
-  }], { recallBp: 10000, falseFindings: 0 }, { trials: 1, minTrials: 1 });
+  }], { recallBp: 10000, falseFindings: 0 }, {
+    trials: 1,
+    minTrials: 1,
+    enforcePromptSampleRequirements: true,
+  });
   const result = score.cases[0]!;
   const missed = new Set(result.missedDefects.map((defect) => defect.target));
   const accounted = new Set(report.notCovered.filter((entry) => entry.reason.trim()).map((entry) => entry.target));
@@ -1040,6 +1098,10 @@ export function runDryRun(params: {
             proofType: "file-quote",
           },
         ],
+        verifier: {
+          ...structuredClone(fullPackReport.verifier),
+          sampled: fullPackReport.findings.length + 1,
+        },
       },
       expectedOutcome: "Degraded",
       expectedVerdict: "Escalate",
@@ -1179,15 +1241,22 @@ export function runDryRun(params: {
   };
 }
 
-function readGitSha(repoRoot: string): string | null {
+function readGitTreeState(repoRoot: string): { sha: string | null; dirty: boolean } {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], {
+    const sha =
+      execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || null;
+    const status = execFileSync("git", ["status", "--porcelain"], {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-    }).trim() || null;
+    }).trim();
+    return { sha, dirty: status.length > 0 };
   } catch {
-    return null;
+    return { sha: null, dirty: true };
   }
 }
 
@@ -1199,6 +1268,8 @@ export async function runLiveEval(params: {
   receiptPaths?: string[];
   trials?: number;
   executor?: LiveHarnessExecutor;
+  /** Optional override for deterministic unit tests; CLI always inspects real git state. */
+  gitStateOverride?: { sha: string | null; dirty: boolean };
 }): Promise<{ exitCode: number; scorecard: Record<string, unknown> }> {
   const spellDir = path.join(params.repoRoot, "spells", params.spellId);
   const spellPath = path.join(spellDir, "spell.json");
@@ -1247,8 +1318,16 @@ export async function runLiveEval(params: {
     }
   }
 
+  const targetBaseDirs = new Map<string, string>();
+  for (const entry of allCases) {
+    if (targetBaseDirs.has(entry.item.target)) throw new Error("Duplicate public/private case target");
+    targetBaseDirs.set(entry.item.target, entry.baseDir);
+  }
+
   const requestedTrials = params.trials ?? baseline.minTrials;
-  const gitSha = readGitSha(params.repoRoot);
+  const gitState = params.gitStateOverride ?? readGitTreeState(params.repoRoot);
+  const gitSha = gitState.sha;
+  const gitDirty = gitState.dirty;
   const startedAt = new Date().toISOString();
   const question = publicCheck.parsed.defaultQuestion ?? spell.purpose;
 
@@ -1268,6 +1347,7 @@ export async function runLiveEval(params: {
         spell,
         cases: allCases.map((entry) => entry.item),
         fixturesBaseDir: casesDir,
+        targetBaseDirs,
         question,
         harness: params.harness,
         trialIndex: i,
@@ -1284,6 +1364,7 @@ export async function runLiveEval(params: {
         startedAt,
         completedAt: new Date().toISOString(),
         gitSha,
+        gitDirty,
         spellId: spell.id,
         spellVersion: spell.version,
         harness: params.harness,
@@ -1317,11 +1398,6 @@ export async function runLiveEval(params: {
   }
 
   // Grade each trial cleanly (public + private cases resolved against their own baseDirs)
-  const targetBaseDirs = new Map<string, string>();
-  for (const entry of allCases) {
-    if (targetBaseDirs.has(entry.item.target)) throw new Error("Duplicate public/private case target");
-    targetBaseDirs.set(entry.item.target, entry.baseDir);
-  }
   const combinedCases = allCases.map((entry) => entry.item);
   const gradeOpts = {
     bounceCap: spell.bounceCap,
@@ -1345,6 +1421,33 @@ export async function runLiveEval(params: {
       falseFindings: grade.falseFindings,
       hardLaws: grade.hardLaws,
       hardLawsPass: grade.hardLawsPass,
+      verifier: {
+        status: report.verifier.status,
+        sampled: report.verifier.sampled,
+        cleanSampled: report.verifier.cleanSampled,
+        failed: report.verifier.failed,
+        bounces: report.verifier.bounces,
+      },
+      prunedFindings: report.run.prunedFindings ?? 0,
+      attempts: (report.run.attemptEvidence ?? []).map((entry) => ({
+        workerId: entry.workerId,
+        role: entry.role,
+        attempt: entry.attempt,
+        ...(entry.opaqueTarget ? { opaqueTarget: entry.opaqueTarget } : {}),
+        tier: entry.tier,
+        model: entry.model,
+        honesty: entry.honesty,
+        exitCode: entry.exitCode,
+        status: entry.status,
+        ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
+        ...(entry.badQuoteCount !== undefined ? { badQuoteCount: entry.badQuoteCount } : {}),
+        ...(entry.findingsCount !== undefined ? { findingsCount: entry.findingsCount } : {}),
+        ...(entry.sampled !== undefined ? { sampled: entry.sampled } : {}),
+        ...(entry.cleanSampled !== undefined ? { cleanSampled: entry.cleanSampled } : {}),
+        ...(entry.failed !== undefined ? { failed: entry.failed } : {}),
+        ...(entry.prunedCount !== undefined ? { prunedCount: entry.prunedCount } : {}),
+        ...(entry.bouncesAfter !== undefined ? { bouncesAfter: entry.bouncesAfter } : {}),
+      })),
       caseDigests: grade.caseResults.map((c) => ({
         id: c.id,
         kind: c.kind,
@@ -1388,11 +1491,12 @@ export async function runLiveEval(params: {
     startedAt,
     completedAt: new Date().toISOString(),
     gitSha,
+    gitDirty,
     spellId: spell.id,
     spellVersion: spell.version,
     harness: params.harness,
     verdict,
-    liveProven: verdict === "Allow" && trialsCompleted >= baseline.minTrials,
+    liveProven: !gitDirty && verdict === "Allow" && trialsCompleted >= baseline.minTrials,
     trialsCompleted,
     minTrials: baseline.minTrials,
     aggregate: {
@@ -1435,12 +1539,18 @@ function usage(): string {
   return [
     "Usage:",
     "  bun evals/spell-eval.ts --spell <id> --mode dry-run [--private-cases <path>] [--out <receipt.json>]",
-    "  bun evals/spell-eval.ts --spell <id> --mode live --harness omp|agy [--private-cases <path>] [--receipts <a.json,b.json>] [--trials <n>] [--out <receipt.json>]",
+    "  bun evals/spell-eval.ts --spell <id> --mode live --harness omp|agy [--room <room>] [--tier-chains <path>] [--private-cases <path>] [--receipts <a.json,b.json>] [--trials <n>] [--record-db] [--out <receipt.json>]",
     "",
     "Options:",
     "  --spell <id>             Spell ID under spells/<id>/spell.json (e.g. locust-swarm)",
     "  --mode dry-run|live      Execution mode (default: dry-run)",
     "  --harness omp|agy        Target harness for --mode live",
+    "  --room <room>            Room scope for resolving PostgreSQL spell_tier_chains (room over house)",
+    "  --tier-chains <path>     JSON map of tier -> { tier, scope, chain[], strictModels } for live omp runs",
+    "  --omp-bin <path>         Path to omp binary (default: omp)",
+    "  --substrate-bin <path>   Path to athanor-substrate binary for DB tier resolution / --record-db",
+    "  --env-file <path>        Optional substrate.env file for DB tier resolution / --record-db",
+    "  --record-db              Persist live eval scorecard into PostgreSQL spell_eval_runs",
     "  --private-cases <path>   Optional held-out private case JSON (requires private: true)",
     "  --receipts <paths>       Replay comma-separated JSON files; replay cannot prove live execution",
     "  --trials <n>             Trial count override for --mode live",
@@ -1496,6 +1606,37 @@ async function main(): Promise<void> {
     throw new Error("--trials must be a positive integer");
   }
 
+  const room = arg("--room", args);
+  const tierChainsPath = arg("--tier-chains", args);
+  const ompBin = arg("--omp-bin", args) ?? "omp";
+  const substrateBin =
+    arg("--substrate-bin", args) ??
+    path.join(repoRoot, "target", "release", "athanor-substrate");
+  const envFile = arg("--env-file", args);
+  const recordDb = args.includes("--record-db");
+
+  let executor: LiveHarnessExecutor | undefined;
+  if (!receiptPaths && harness === "omp" && (tierChainsPath || room)) {
+    let tierChains: Record<string, TierChainBinding>;
+    if (tierChainsPath) {
+      tierChains = JSON.parse(readFileSync(tierChainsPath, "utf8")) as Record<
+        string,
+        TierChainBinding
+      >;
+    } else {
+      tierChains = resolveTierChainsFromSubstrate({
+        room: room!,
+        substrateBin,
+        envFile,
+      });
+    }
+    executor = createOmpHeadlessExecutor({
+      repoRoot,
+      tierChains,
+      ompBin,
+    });
+  }
+
   const { exitCode, scorecard } = await runLiveEval({
     repoRoot,
     spellId,
@@ -1503,7 +1644,49 @@ async function main(): Promise<void> {
     privateCasesPath,
     receiptPaths,
     trials,
+    executor,
   });
+
+  if (recordDb && scorecard.status === "graded" && typeof scorecard.gitSha === "string") {
+    if (scorecard.gitDirty === true) {
+      throw new Error(
+        "Refusing to record release eval proof from a dirty git worktree; commit the tested runner first so gitSha matches the executed tree.",
+      );
+    }
+    const agg = scorecard.aggregate as {
+      meanRecallBp: number;
+      maxFalseFindings: number;
+      hardLaws: { fidelity: number; coverage: number; fallback: number };
+    };
+    const verdictMap: Record<string, string> = {
+      Allow: "allow",
+      RetryEval: "retry_eval",
+      Escalate: "escalate",
+      Block: "block",
+    };
+    const evalId = `${spellId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const dbRes = callSubstrateJsonRpc({
+      substrateBin,
+      envFile,
+      method: "spell_eval_record",
+      rpcParams: {
+        evalId,
+        spellId,
+        spellVersion: String(scorecard.spellVersion),
+        gitSha: scorecard.gitSha,
+        verdict: verdictMap[String(scorecard.verdict)] ?? "block",
+        trials: Number(scorecard.trialsCompleted),
+        recallBp: agg.meanRecallBp,
+        falseFindings: agg.maxFalseFindings,
+        fidelityOk: agg.hardLaws.fidelity === 10000,
+        coverageOk: agg.hardLaws.coverage === 10000,
+        fallbackOk: agg.hardLaws.fallback === 10000,
+        scorecard,
+      },
+    });
+    (scorecard as Record<string, unknown>).recordedEvalRun = dbRes.evalRun ?? dbRes;
+  }
+
   const serialized = JSON.stringify(scorecard, null, 2) + "\n";
   if (outPath) writeFileSync(outPath, serialized, "utf8");
   else process.stdout.write(serialized);

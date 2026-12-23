@@ -58,10 +58,10 @@ The complete contracts and proof limits appear in [Architecture](../../docs/ARCH
 
 - `start(house: HouseConfig, rooms: RoomSource)` runs one thread, one Tokio runtime, and one listener (`house.rs:193-214`).
 - `RoomSource::Configured(Vec<HostConfig>)` opens a fixed list of rooms. `RoomSource::Spirits { seed, factory }` supports starting with zero rooms, imports `seed` into PostgreSQL table `spirits` when empty, reconciles active records, and follows live `LISTEN`/`NOTIFY athanor_spirits` changes while the Host runs (`house.rs:50-60,310-335,717-782`).
-- Each active room opens its own `server::Host` with its own child cancellation token and `TaskTracker`, dispatched dynamically through `/room/<room>` (`house.rs:429-468,645-680`). `GET /room/<room>/spirits` returns the active rooms list behind bearer authentication (`house.rs:593-616,657-659`).
-- Retiring a room removes it from routing immediately, stops its tasks asynchronously without blocking other rooms, and deletes its JetStream hallway consumer (`forget_hallway_consumer`, `house.rs:475-504,786-812`).
+- Each active room opens its own `server::Host` with its own child cancellation token and `TaskTracker`, dispatched dynamically through `/room/<room>` (`house.rs:429-468,645-680`). `GET /room/<room>/spirits` returns the active rooms list behind bearer authentication (`house.rs:599-622,647-649`).
+- Retiring a room removes it from routing immediately, stops its tasks asynchronously without blocking other rooms, and deletes its JetStream hallway consumer (`forget_hallway_consumer`, `house.rs:475-504,761-812`).
 - Every room must agree with `HouseConfig` on bind address, bearer token, House id, `DATABASE_URL`, `ATHANOR_NATS_URL`, and NATS credentials (`config.rs:76-88`; `house.rs:432-437`). Duplicate room keys refuse.
-- One bearer token serves every room (`house.rs:594`). It proves reach, not identity; see [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#4-identity).
+- One bearer token serves every room (`house.rs:600`). It proves reach, not identity; see [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#4-identity).
 - The House owns the shared PostgreSQL pool, Insula emitter, crane delivery task (`DeliveryService::serve`), retention task, cancellation token, and task tracker (`house.rs:285-315`).
 - [`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md#31-one-process-many-rooms) lists the source of every `HostConfig` field.
 
@@ -148,7 +148,7 @@ The complete contracts and proof limits appear in [Architecture](../../docs/ARCH
 - Open refuses a request binding that differs from the authenticated binding, and a live frame that belongs to another binding (`presence.rs:204-212`).
 - The replay ledger is keyed by session and idempotency key. Each entry records the operation, the request digest, and the outcome (`presence.rs:12-14,62-69`).
 - The ledger keeps 64 entries and drops the oldest. A key reused for another operation or another body is a conflict (`presence.rs:373-419`).
-- The server loads a live session from PostgreSQL and adopts it. The ledger and the close are written back to the store (`presence.rs:141-165`; `server.rs:1205,1232,1511`).
+- The server loads a live session from PostgreSQL and adopts it. The ledger and the close are written back to the store (`presence.rs:228-237`; `server.rs:1205,1232,1511`).
 - Capabilities come from Host configuration: `RoomState` always, `Akasha` when enabled, and `Receipts` when enabled.
 - The open request carries the operator card in its `continuity` group. The card holds at most 40 rows and 4096 characters (`server/context_session/materials.rs`).
 - The card reader is the operator key of the Host configuration. A Host with no operator key sends no card.
@@ -175,7 +175,7 @@ The complete contracts and proof limits appear in [Architecture](../../docs/ARCH
 - No route writes. Response bodies are the substrate's own.
 - Identity comes from `HostConfig`, never from the request. Board, inbox, and evidence inject the room, spirit, House id, and the session `host:<room>`.
 - `hallway/messages` injects the room only.
-- The three timeline routes carry no identity. They pass the substrate's own parameter types.
+- `memory/timeline` and `memory/read` inject `MemoryReader` (`room` and `operator` from `HostConfig`, `panel.rs:129-134,344-387`) to enforce room (`room` plus `house`) and SQL operator visibility; `memory/timeline` refuses foreign `room` filters with `403 foreign_room`. Only `lesson/timeline` carries no identity parameters (`panel.rs:389-405`).
 - A substrate refusal passes through. The panel adds and hides nothing.
 - Without a database pool the panel returns 503 `panel_database_unavailable` (`panel.rs:254-401`).
 

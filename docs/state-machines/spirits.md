@@ -46,8 +46,8 @@ The `spirit_texts` table (`substrate/migrations/0050_spirit_texts.sql`) stores a
 | Spirits | `Retired` → `Active` (`Revived`, same `spirit` and `operator`) | `begin_summon`, `akasha/spirits.rs:209-219` |
 | Spirits | `Active` → `Active` (`Unchanged`, explicit `pg_notify`) | `begin_summon`, `akasha/spirits.rs:220-227`; `begin_move`, `spirits.rs:239-273` |
 | Spirits | `Active` → `Retired` (`Retired`) | `retire_spirit`, `akasha/spirits.rs:276-313` (`UPDATE` at `:295-299`) |
-| Spirits | unwoken `old` → `new` (`Renamed`, moves `spirits`, 16 Hallway/settings/spellbook tables, and `spirit_texts`) | `begin_rename`, `akasha/spirits.rs:320-405` (`woken_table` guard `:365-372`, `ROOM_MOVES` `:24-47`, `:381-393`) |
-| Spirits | empty table → bulk `Active` | `import_spirits`, `akasha/spirits.rs:427-464` |
+| Spirits | unwoken `old` → `new` (`Renamed`, moves `spirits`, 10 Hallway/settings/spellbook tables via 16 statements, and `spirit_texts`) | `begin_rename`, `akasha/spirits.rs:320-405` (`woken_table` guard `:365-372`, `ROOM_MOVES` `:24-47`, `:381-393`) |
+| Spirits | empty table → bulk `Active` | `import_spirits`, `akasha/spirits.rs:427-472` |
 | Host rooms | `Absent` → `Open` (active record not open and not closing) | `Rooms::reconcile` → `Rooms::open`, `house.rs:577-593`, `:457-495` |
 | Host rooms | `Open` → `Closing` (retired or `OpenRoom::differs`) | `Rooms::reconcile` → `Rooms::close`, `house.rs:565-576`, `:502-531`, `differs` `:626-631` |
 | Host rooms | `Closing` → `Absent` (tasks drained; forgets Hallway consumer if retired; notifies `rooms.stopped`) | `Rooms::close` task, `house.rs:514-530`, `forget_hallway_consumer` `:766-812` |
@@ -84,8 +84,8 @@ The cross-machine links:
 - **D2. `WOKEN_TABLES` and `ROOM_MOVES` are hand-maintained lists.**
   `WOKEN_TABLES` (`akasha/spirits.rs:12-19`) checks six tables (`memories`, `orihon`, `orihon_units`, `giga_candidates`, `anamnesis`, `threads`), and `ROOM_MOVES` (`:24-47`) moves sixteen statements.
   A room that has rows only in other room-scoped tables (such as `named_entities`, `spell_casts`, or `worker_lifecycle.swarms`) passes `woken_table` and leaves those rows behind under the old room key.
-- **D3. `spirit_texts` validation diverges from `spirits` and SQL CHECKs.**
-  `append_spirit_text` (`spirit_texts.rs:91-101`) allows `room = "house"` (which `spirits` forbids at `0051:63`) and strips only ASCII spaces `' '` (`trim_matches(' ')`) instead of full whitespace checked by SQL `btrim` (`0050:54`, `:59`).
+- **D3. `spirit_texts` validation diverges from `spirits`.**
+  `append_spirit_text` (`spirit_texts.rs:91-105`) allows `room = "house"` (which `spirits` forbids at `0051:63`) and matches SQL single-argument `btrim` (`0050:54`, `:59`) by stripping only ASCII spaces `' '` (`trim_matches(' ')`), whereas `spirits.rs` (`:110-121`, `:180`) uses full Unicode `.trim()` and rejects control characters, `|`, and spirit names over 80 UTF-16 code units.
 - **D4. A room that fails to open during `reconcile` has no retry timer.**
   `Rooms::reconcile` logs the open failure and leaves the room closed (`house.rs:584-592`).
   The room stays unserved until another `NOTIFY athanor_spirits`, a `LISTEN` reconnect, or an explicit re-summon (`akasha/spirits.rs:220-227`).

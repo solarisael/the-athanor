@@ -277,7 +277,7 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 - `memory_timeline` returns memories newest first with a keyset cursor. It follows the recall row discipline: no archived, no superseded, and no paper boats.
 - `memory_read` returns one memory by id, including a historical row, with its authority fields visible.
 - `lesson_timeline` returns the lesson registry newest first, ordered by update time.
-- These are pure reads with no identity parameters. The panel proves its reach at the Host.
+- `memory_timeline` and `memory_read` require `MemoryReader` (`room` and `operator` from `HostConfig`) and enforce room (`room` plus `house`) and `ScopeFilter` SQL operator visibility (`crates/akasha/src/timeline.rs:23-27,107-120,218-235`). Only `lesson_timeline` carries no identity parameters; the panel proves its reach at the Host.
 - `validate_limit` bounds every page.
 
 ### anamnesis.rs — the counsel cabinet

@@ -137,7 +137,7 @@ Write coding lessons through `remember` with `kind: "coding-lesson"`.
 | `title` | Stable, short lesson name |
 | `body` | The action, boundary, and reason |
 | `shape` | Compact retrieval taxonomy such as `process`, `testing`, `naming`, `tooling`, `security`, or `refusal` |
-| `scope` | `"house"` or the caller's room key; omitted scope defaults to `"house"`. `"shared"` is refused (`crates/hearth/src/remember.rs:300-308`). |
+| `scope` | `"house"` or the caller's room key; omitted scope defaults to `"house"`. `"shared"` is refused (`crates/hearth/src/remember.rs:326-335`). |
 | `project` | Optional project label or provenance; it does not make a coding lesson project-exclusive |
 | `proofPattern` | Observable evidence that the rule was followed |
 | `triggerContext` | The operation, uncertainty, or decision boundary used to retrieve the lesson |

@@ -495,7 +495,7 @@ The manager refuses an adapter incompatible with the active native manifest and 
 
 > **Warning:** In external PostgreSQL mode, the installer writes `databaseHost: "127.0.0.1"` and `databasePort: 5432`. Host startup probes that loopback port (`crates/athanor-install/src/installer.rs`, `service.rs`). A remote server needs a local loopback tunnel or listener on `127.0.0.1:5432`.
 
-> **Warning:** Setting `operator` on a room changes the default scope of future memory writes to `up`. Historical memories without an operator stay shared, and a configured writer cannot supersede a memory owned by another operator key or no key.
+> **Warning:** Setting `operator` on a room changes the default scope of future memory writes to `up`. Historical memories without an operator stay shared, and a configured writer cannot supersede a memory owned by another operator key or no key. An empty operator registry does not disable privacy. The room-state display name and Windows `--operator-principal` remain separate values and never supply this operator key.
 
 An existing House can supply its own PostgreSQL 18 server (with `pgvector` and `pg_trgm`) and topology file via `/EXTERNALDATABASEFILE` and `/HOUSECONFIGFILE` (passed as `--external-database-file` and `--house-config-file`).
 `HouseInstallConfig` accepts exactly five fields (`houseId`, `roomsRoot`, `operatorStateRoot`, `defaultRoom`, `rooms`) and refuses unknown fields such as `hostPort`.

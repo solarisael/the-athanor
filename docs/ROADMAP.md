@@ -38,10 +38,10 @@ A Built state confirms implemented code for that slice. It does not claim unmeas
 | Orihon live fold tree | Maintain an append-only conversation book with a live binary tree of one-line summary nodes | Built | `crates/origami/src/orihon/live/`, `crates/akasha/src/orihon_folder/`, `orihon`/`zoom`/`date`/`unfold` tools. |
 | PostgreSQL spellbooks and worker routing | Store shared `house` and per-room familiar spellbooks and return validated `spawnPacket` receipts | Built | `0049_spellbook_pages.sql`, `SpellbookWrite`, `crates/host/src/routing/`. Linking worker execution receipts to Docket attempts is Planned. |
 | BM25F lexical retrieval | Rank structured memory and chunk fields with a field-aware sparse baseline | Built | `0009_bm25f_memory_search.sql`, `crates/akasha/src/bm25f.rs`, `crates/akasha/src/recall/bm25f_candidates.rs`. |
-| Semantic vocabulary bridge | Expand recall through company-visible stored vocabulary into a secondary BM25F lane | Built | `semantic_vocabulary` (`crates/akasha/src/canon.rs`, `crates/akasha/src/main.rs` `semantic-vocabulary-refresh`). |
+| Semantic vocabulary bridge | Expand recall through company-visible stored vocabulary into a secondary BM25F lane | Built | `semantic_vocabulary` (`crates/akasha/src/recall/semantic_vocabulary.rs`, `crates/akasha/src/main.rs` `semantic-vocabulary-refresh`). |
 | Vault file-authoritative retrieval | Search attributed local files without PostgreSQL or a second truth store | Partly built | `crates/vault/` and the Host execute Vault recall without PostgreSQL. A Vault-only installer profile remains Planned. |
 | Session Recall Policy and memory amendments | Keep proactive retrieval visible and amend memories without losing older authority | Built | `crates/host/src/policy.rs`, `0047_memory_amendments.sql`, `recall_policy`, `amend_memories`. |
-| Operator canon and SQL operator axis | Scope memories and canon across `units` (`ltree`) and `operators` before retrieval and serve operator cards in Presence | Built | `0035_operator_axis.sql`, `0048_operator_canon.sql`, `crates/akasha/src/recall/scope.rs`, `crates/akasha/src/canon_scope.rs`. Per-request human login remains Planned. |
+| Operator canon and SQL operator axis | Scope memories across `units` (`ltree`) and `operators`, scope canon to `company` or `private`, and serve operator cards in Presence | Partly built | `0035_operator_axis.sql`, `0048_operator_canon.sql`, `crates/akasha/src/recall/scope.rs` (memories enforce `units`/`up`), `crates/akasha/src/canon_scope.rs` (canon enforces `subject IS NULL`, `company`, or `private`). Canon `up`/`min_elevation` and per-request human login remain Planned. |
 | Paper Boat single-transaction outbox | Commit the paper boat and its `crane_outbox` pointer in one PostgreSQL transaction and wake from PostgreSQL | Built | `crates/origami/src/boats/sleep.rs`, `crates/origami/src/boats/FEATURES.md`, `sleep`/`wake` tools. |
 | PostgreSQL outbox and NATS delivery | Deliver bounded pointers with durable PostgreSQL idempotency and per-identity broker ACLs | Partly built | Host `DeliveryService`, authenticated Host/AKASHA NATS policies, Hallway JetStream projections (`crates/host/src/house.rs`, `server.rs`). Full dead-letter replay and GUI receipt views remain Planned. |
 | Presence, portable sessions, and restart | Keep sessions oriented across close, reopen, restart, and bounded remote controls | Built | PostgreSQL Presence reload (`crates/host/src/server.rs`), `POST /room/<room>/session` (`crates/host/src/portable.rs`), OMP keeper exit-87 restart. |
@@ -103,7 +103,7 @@ Remaining work:
 ### 6. Complete the operator surface
 
 State: Partly built.
-Pulse covers 18 screen families over 18 live proxy routes with multi-room selection, bounded session controls, and confirmed continuity writes ([navigation map](../gui-prototype/NAVIGATION_MAP.md)).
+Pulse covers 19 screen families over 18 live proxy routes with multi-room selection, bounded session controls, and confirmed continuity writes ([navigation map](../gui-prototype/NAVIGATION_MAP.md)).
 A standalone WebAssembly spike also exists in `gui-leptos-trial/` (outside the workspace; archived draft at [history/2026-12-23-LEPTOS_GUI_DESIGN_DRAFT.md](./history/2026-12-23-LEPTOS_GUI_DESIGN_DRAFT.md)).
 
 Remaining backend contracts and UI workflows:
@@ -161,7 +161,7 @@ State: Partly built.
 OMEGA (**O**rganizational **M**emory, **E**ncryption, **G**overnance, and **A**ccess) governs shared knowledge across teams and Houses on top of AKASHA.
 The archived cross-House design proposal lives in [history/2026-12-23-GUILD_BRIDGE_DESIGN.md](./history/2026-12-23-GUILD_BRIDGE_DESIGN.md); no federation code is claimed.
 
-The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) already enforces pre-retrieval visibility across `units` (`ltree`) and `operators` in `crates/akasha/src/recall/scope.rs` and `crates/akasha/src/canon_scope.rs`.
+The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) already enforces pre-retrieval SQL visibility: `crates/akasha/src/recall/scope.rs` filters memories across `units` (`ltree`), `up`, `company`, and `private`, while `crates/akasha/src/canon_scope.rs` filters canon to `subject IS NULL`, `company`, or `private` (`up` and `min_elevation` on canon remain refused in `crates/hearth/src/canon.rs`).
 One House-wide bearer token still serves every room with no per-request human login.
 Do not expose a multi-user company corpus behind it until human authentication and tenant controls land.
 

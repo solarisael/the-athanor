@@ -148,7 +148,7 @@ At commit `cf940f2` (Host API `3`, 53 migrations), the implemented organism incl
 
 - **Live rooms and continuity:** PostgreSQL `spirits` table with live `NOTIFY athanor_spirits` (`athanor summon`/`retire`/`rename`/`move`/`spirits`), Presence reload, single-transaction paper boats, and atomic chat checkpoints.
 - **Retrieval and authority:** Vault file-authoritative retrieval and AKASHA hybrid BM25F plus semantic recall. This includes the semantic vocabulary bridge, memory amendments, typed lessons, design docs, and `ttsr-approved` triggers.
-- **Operator canon and SQL scoping:** `units` (`ltree`) and `operators` tables enforce pre-retrieval SQL visibility for memories and canon. Presence frames carry operator cards.
+- **Operator canon and SQL scoping:** `units` (`ltree`) and `operators` tables enforce pre-retrieval SQL visibility across `units`/`up` for memories and `company`/`private` for canon. Presence frames carry operator cards.
 - **Orihon live fold tree:** append-only room conversation books with a live binary tree of one-line summary nodes (`crates/origami/src/orihon/live/`, `crates/akasha/src/orihon_folder/`).
 - **Spells and formal gatekeeper:** reusable workflows (`0053_spells.sql`, [Spells](./SPELLS.md)) with a live 3-trial `locust-swarm` baseline. Pure laws in `laws/spell_gate/` prove in Bend `2.0.41` and Lean `v4.34.0` in CI.
 - **PostgreSQL spellbooks and worker lanes:** shared `house` and per-room familiar spellbooks (`0049_spellbook_pages.sql`) returning validated `spawnPacket` receipts without silent worker spawning.

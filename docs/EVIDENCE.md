@@ -49,7 +49,7 @@ These proofs run against the current Host API `3` and 53-migration (`0001`–`00
 - **Contract:** Pure spell state transitions and eval verdict laws in `laws/spell_gate/` hold mathematically and match the emitted JavaScript module executed at runtime.
 - **Artifact:** `.github/workflows/ci.yml` (`bend-laws` job), `laws/spell_gate/{LAWS,spell_gate,PROOF}.bend`, `laws/spell_gate/gate.mjs`.
 - **Checks run on every push and pull request:**
-  1. Download and SHA-256 verify pinned Bend `2.0.41` and Lean `v4.34.0`.
+  1. Download pinned Bend `2.0.41` (SHA-256 verified) and Lean `v4.34.0` (cached by version).
   2. Run `bend laws/spell_gate/PROOF.bend --check-only` and `bend laws/spell_gate/PROOF.bend --verdict` (independent kernel verification).
   3. Emit `laws/spell_gate/spell_gate.bend` to a temporary file and run `diff -u` against committed `laws/spell_gate/gate.mjs` to prove zero drift between proved source and runtime code.
 - **Boundary:** Formal proofs cover the pure reducer and verdict laws. I/O boundaries and host-edge validation remain covered by TypeScript and Rust test suites.

@@ -42,7 +42,7 @@ Non-OMP harnesses connect directly to the Host through `adapters/house-mcp` and 
 
 ## 4. Identity
 
-- The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) models `units` (`ltree`) and `operators` and filters memory and canon visibility before retrieval (`crates/akasha/src/recall/scope.rs`, `crates/akasha/src/canon_scope.rs`).
+- The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) models `units` (`ltree`) and `operators`. Memory retrieval filters `company`, `up`, and `private` across `units` (`crates/akasha/src/recall/scope.rs`), while canon filters `subject IS NULL`, `company`, or `private` (`crates/akasha/src/canon_scope.rs`; canon `up` and `min_elevation` remain refused in `crates/hearth/src/canon.rs`).
 - Per-request human login and person-level authentication remain unbuilt. One bearer token serves every room of a House and proves local reach, not person identity (`crates/host/src/house.rs`, `server.rs`).
 - A chat say carries `{room, text, say_id}`. The Host stamps `author_name` from the room's single `operator` (`crates/protocol/src/host.rs`, `crates/host/src/surface.rs`). Two people sharing one room receive the same author name.
 - `CommandMeta` carries `sender_room`, `sender_spirit`, and `sender_session`, with no `sender_operator`. `sender_session` stays caller-chosen.
@@ -80,7 +80,7 @@ The generic `OrganCall` door does not make every native write idempotent; unknow
 
 ## 8. Known defects and surface gaps
 
-- `POST /room/<room>/athanor/v1/room/state` returns every active presence `session`, `spirit`, and `operator` for the room to any bearer holder (`crates/host/src/surface.rs:124-127`).
+- `POST /room/<room>/athanor/v1/room/state` returns every active presence `session`, `spirit`, and `operator` for the room to any bearer holder (`crates/host/src/surface.rs:134-137`).
 - Pulse still lacks Host write contracts for lessons, canon edits, Docket writes, Hallway posts, GIGA review, worker lineage, and typed configuration updates.
 - Open runtime and evaluation defects—including Recall latency tails under load, long-session compaction drift, and lesson-trigger error measurement—stay tracked in [BUGS.md](../BUGS.md).
 
@@ -121,8 +121,8 @@ Local embeddings keep archive vectorization off hosted APIs, but retrieved passa
 
 ## 14. Organizational boundary
 
-The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) enforces pre-retrieval visibility across `units` (`ltree`) and `operators` for memories and canon.
-It is not yet a complete multi-tenant enterprise authorization system.
+The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) enforces pre-retrieval SQL visibility across `units` (`ltree`) and `up` for memories (`crates/akasha/src/recall/scope.rs`) and `company`/`private` visibility for canon (`crates/akasha/src/canon_scope.rs`).
+It is not yet a complete multi-tenant enterprise authorization system, and `up`/`min_elevation` canon scoping remains unenabled.
 
 Per-request human login, tenant isolation, role-based access control, key hierarchy, source-connector ACLs, retention policies, and cross-House federation remain unbuilt.
 Do not expose a company's multi-user private corpus behind the single House bearer until those controls ship and pass verification.

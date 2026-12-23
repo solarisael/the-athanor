@@ -74,7 +74,7 @@ Room letters. PostgreSQL holds every hallway, and the Host projects it.
 `src/hallways/sea.rs`. The JetStream shape of a hallway post.
 
 - `HallwayPostProjection` is the post the Host consumes from JetStream. The Host reads `schema_version`, `message_id`, `sequence`, `from_room`, and `to_rooms` (`crates/host/src/server.rs:3020-3044`).
-- `publish_hallway_post` (`crates/akasha/src/hallway.rs:101-139`) publishes `HallwayPostProjection` on `hallway_room_subject` through `Broker::publish_hallway` after `messages::post` commits. A publish failure records `hallway.publish` in Insula and leaves the committed post intact.
+- `publish_hallway_post` (`crates/akasha/src/hallway.rs:107-145`) publishes `HallwayPostProjection` on `hallway_room_subject` through `Broker::publish_hallway` after `messages::post` commits. A publish failure records `hallway.publish` in Insula and leaves the committed post intact.
 - `hallway_room_subject(room)` names the subject of one room. The Host compares the message subject with the subject of its own room (`crates/host/src/server.rs:3029`).
 - The Host accepts a post only when the schema version is 1, the message id and the sequence are positive, the sender room is another room, and `to_rooms` is empty or names this room (`crates/host/src/server.rs:3025-3032`).
 - The Host terminates a post that fails these checks and records `invalid_projection` in Insula. It never records the payload (`crates/host/src/server.rs:3034-3042`).

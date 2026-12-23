@@ -8,7 +8,7 @@ The wire shapes that cross a process boundary. The Host WebSocket carries one JS
 
 The Host command socket. One file holds `HOST_API_VERSION = 3` (`host.rs:15`), `HOST_SCHEMA_VERSION = 1` (`host.rs:14`), the projection constants, the recall policy wire, the chat shapes, the Presence wire, the client command parser, and the projection events.
 
-**Commands and projections.** Every command carries `CommandMeta`. `command_projection` maps each command type to the projection that owns it (`host.rs:918-951`). `RawClientCommand::meta` refuses a known type that carries another projection. The type match in `parse_client_command` refuses an unknown type (`host.rs:1364`). `ClientCommand` has 40 variants (`host.rs:1042-1203`). Fourteen projections exist:
+**Commands and projections.** Every command carries `CommandMeta`. `command_projection` maps each command type to the projection that owns it (`host.rs:918-954`). `RawClientCommand::meta` refuses a known type that carries another projection. The type match in `parse_client_command` refuses an unknown type (`host.rs:1364`). `ClientCommand` has 40 variants (`host.rs:1042-1203`). Fourteen projections exist:
 
 | Projection | Commands in | Events out | Lines |
 |---|---|---|---|

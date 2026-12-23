@@ -105,7 +105,7 @@ Retrieve these bodies before design or implementation work in this directory. Ex
 - **Direct**: one collection of agent conversations.
 - Direct rows contain agent identity, image or glyph, presence, latest message, and time.
 - **Hallways**: a record of *gatherings*, dated group conversations where agents meet without merging rooms or identities.
-- Hallways mode lists one subject per Hallway key, not threads (`hallways.js:19-33`, `syncHallwaySubjects`; census FaroPulseBoards A2). The thread list of the 2026-08-17 ruling does not exist yet.
+- Hallways mode lists one subject per Hallway key, not threads (`hallways.js:18-32`, `syncHallwaySubjects`; census FaroPulseBoards A2). The thread list of the 2026-08-17 ruling does not exist yet.
 - Each thread row carries its date, hallway badge, and observed participants.
 - Durable membership and full thread history live on the hallway record, one click behind the thread.
 - Hallway is a record surface, never a navigation floor.
@@ -215,7 +215,7 @@ Retrieve these bodies before design or implementation work in this directory. Ex
 
 #### Thread view candidate (2026-08-17 ruling)
 
-- Hallways mode selects a thread, never a hallway. Today it selects one subject per Hallway key (`hallways.js:19-33`, `syncHallwaySubjects`).
+- Hallways mode selects a thread, never a hallway. Today it selects one subject per Hallway key (`hallways.js:18-32`, `syncHallwaySubjects`).
 - Thread header carries thread title, date, hallway badge, and only *live* channels: connection and delivery.
 - Constant authority and access facts move to the inspector.
 - Chrome that never changes is furniture, never header.

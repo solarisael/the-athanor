@@ -30,7 +30,7 @@ Open defects remain in [`BUGS.md`](../../BUGS.md).
 | 24 | Chat ring lost on Host restart | Fixed in `crates/host/src/chat.rs` and `bfc7fd0`. Atomic room-local checkpoints persist the bounded ring, sequence, and drafts outside the room runtime lock. |
 | 25 | `LogConversation` wrote under a caller-chosen `room_dir` | Fixed in `5bf32cd` and `crates/host/src/server.rs`. The Host resolves paths against the configured room and refuses foreign directories before writing. |
 | 26 | `serve.ts` comment claimed read-only while `chat/say` wrote | Fixed in `gui-prototype/serve.ts` header comments and route allow-list (`gui-prototype/live-routes.json`). |
-| 27 | Pulse sediment accepted a client-chosen room filter | Fixed in `5bf32cd` and `crates/host/src/surface.rs`. Host memory reads enforce configured room plus House commons and reject foreign filters or IDs. |
+| 27 | Pulse sediment accepted a client-chosen room filter | Fixed in `5bf32cd` and `crates/host/src/panel.rs`. Host memory reads enforce configured room plus House commons and reject foreign filters or IDs. |
 | 28 | Restart resume stayed silent outside TUI mode | Fixed in `5bf32cd` and `adapters/omp/house-proof/restart-door.ts`. Non-UI outcomes print to stderr without corrupting JSON/RPC stdout. |
 | 31 | Managed NATS broker lacked authentication | Fixed in `crates/athanor-install/src/installer.rs` and Delivery API 2 (`installer/dependencies.json`). Separate Host and AKASHA credentials enforce subject permissions and private reply prefixes. |
 | 32 | Large OMP swarms flooded the parent with result envelopes | Fixed in `5bf32cd` and `8330935` (`adapters/omp/house-proof/swarm-delivery/`). Adjacent successful worker results compact in model context while retaining raw artifacts via `agent://` links. |

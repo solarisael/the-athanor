@@ -37,10 +37,10 @@ Rust (`crates/hearth/src/spells.rs`, `crates/akasha/src/spells.rs`) and PostgreS
 ### Formal Bend2 kernel (`laws/spell_gate/spell_gate.bend`, `laws/spell_gate/LAWS.bend`)
 
 - `ModelHonesty` (`spell_gate.bend:6-10`): monotone lattice `Primary < DisclosedFallback < Unverifiable < SilentFallback`, joined by `merge_honesty` (`spell_gate.bend:147-162`).
-- `Phase` (`spell_gate.bend:24-29`): `Running`, `Delivered`, `Degraded`, `Retry{reason}`, `Refused{reason}`. `phase_is_usable` (`spell_gate.bend:76-87`) returns `True` only for `Delivered` and `Degraded`.
-- `VerifierSt` (`spell_gate.bend:31-34`): `VNotRun`, `VPassed{sampled, clean_sampled}`, `VFailed`.
-- `CastSt` (`spell_gate.bend:36-50`): carries manifest counts, findings, `bad_quotes`, `honesty`, `strict_models`, `require_clean_sample`, `verifier`, `bounces`, `max_bounces`, and `phase`.
-- `EvalVerdict` (`spell_gate.bend:59-63`): `Allow`, `RetryEval`, `Escalate`, `Block`, decided by `eval_decide` (`spell_gate.bend:298-320`).
+- `Phase` (`spell_gate.bend:23-28`): `Running`, `Delivered`, `Degraded`, `Retry{reason}`, `Refused{reason}`. `phase_is_usable` (`spell_gate.bend:76-87`) returns `True` only for `Delivered` and `Degraded`.
+- `VerifierSt` (`spell_gate.bend:30-33`): `VNotRun`, `VPassed{sampled, clean_sampled}`, `VFailed`.
+- `CastSt` (`spell_gate.bend:35-49`): carries manifest counts, findings, `bad_quotes`, `honesty`, `strict_models`, `require_clean_sample`, `verifier`, `bounces`, `max_bounces`, and `phase`.
+- `EvalVerdict` (`spell_gate.bend:58-62`): `Allow`, `RetryEval`, `Escalate`, `Block`, decided by `eval_decide` (`spell_gate.bend:298-320`).
 
 ### Adapter wrapper (`adapters/core/src/spell-gate.ts`)
 
@@ -69,7 +69,7 @@ Wraps `laws/spell_gate/gate.mjs` and validates every tag, boolean, recall basis 
 | Cast receipts | insert immutable receipt row | `record_cast`, `akasha/spells.rs:446-484` |
 | Eval scorecards | insert immutable eval run row | `record_eval_run`, `akasha/spells.rs:524-558` |
 
-Callers: the native command router exposes `spell_list`, `spell_upsert`, `spell_tier_chains_resolve`, `spell_tier_chain_upsert`, `spell_cast_record`, `spell_casts_list`, `spell_eval_record`, and `spell_eval_latest` (`crates/akasha/src/native/mod.rs:343-366`, `mod.rs:1130-1219`).
+Callers: the native command router exposes `spell_list`, `spell_upsert`, `spell_tier_chains_resolve`, `spell_tier_chain_upsert`, `spell_cast_record`, `spell_casts_list`, `spell_eval_record`, and `spell_eval_latest` (`crates/akasha/src/native/mod.rs:343-366`, `mod.rs:1095-1219`).
 
 ## Rules
 

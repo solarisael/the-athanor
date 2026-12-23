@@ -176,9 +176,8 @@ A Presence frame can carry an operator card of standing canon facts selected whe
 
 **SQL operator axis.**
 Migrations `0035_operator_axis.sql` and `0048_operator_canon.sql` add `units` (`ltree`), `operators`, memory operator scoping, and operator-scoped canon (`named_entities.subject`, `scope`, `min_elevation`).
-Every memory retrieval lane shares the SQL visibility predicate in `crates/akasha/src/recall/scope.rs`.
-Every canon read shares the SQL visibility predicate in `crates/akasha/src/canon_scope.rs`.
-Readers see their own rows, `company` rows, historical null-operator rows, and permitted `up` rows along the `units` hierarchy.
+Every memory retrieval lane shares the SQL visibility predicate in `crates/akasha/src/recall/scope.rs`, where readers see their own rows, `company` rows, historical null-operator rows, and permitted `up` rows along the `units` hierarchy.
+Every canon read shares `crates/akasha/src/canon_scope.rs`, where readers see `subject IS NULL`, `company`, or their own `private` rows; `up` and `min_elevation` remain refused on canon writes (`crates/hearth/src/canon.rs:256-267`).
 Per-request human login and person-level bearer authentication remain unbuilt.
 
 **Worker routing and PostgreSQL spellbooks.**
@@ -274,7 +273,7 @@ Substrate resolution reads `programRoot/current.json` and refuses symlinks and p
 
 Hearth names the control center.
 Pulse serves the main web interface from `gui-prototype/` across 18 live proxy routes (`gui-prototype/live-routes.json`).
-The [navigation map](../gui-prototype/NAVIGATION_MAP.md) lists all 18 screen families and their owners.
+The [navigation map](../gui-prototype/NAVIGATION_MAP.md) lists all 19 screen families and their owners.
 
 Two loopback proxies share `gui-prototype/live-routes.json`: `gui-prototype/serve.ts` under Bun and `gui-desktop/src/proxy.rs` inside `pulse.exe`.
 Both keep the Host bearer outside the browser, enforce canonical `Host` and `Origin` headers on writes, and refuse cross-site Fetch Metadata.

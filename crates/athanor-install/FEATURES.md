@@ -7,7 +7,7 @@ The native installer and the managed runtime for the House. It builds the single
 `src/installer.rs`. Install, upgrade, rollback, and removal. Every public entry takes the operation lock first.
 
 - **Install and upgrade.** `install` validates the manifest, resolves and validates the House configuration, runs the preflight, then refuses a version that is already active.
-- **Install order.** It creates the directories, restricts the access list, writes a missing room state file under its own rooms root, backs up the database, and imports a legacy tree once. It then stops the service, stages the release, verifies it, renames it into place, and verifies it again. Next it copies the manager binary, writes the configuration, the secrets, and the pointers, and migrates the database. Last, it installs and starts the service, waits for readiness, then writes the operator integration (`installer.rs:315-420`).
+- **Install order.** It creates the directories, restricts the access list, writes a missing room state file under its own rooms root, backs up the database, and imports a legacy tree once. It then stops the service, stages the release, verifies it, renames it into place, and verifies it again. Next it copies the manager binary, writes the configuration, the secrets, and the pointers, and migrates the database. Last, it installs and starts the service, waits for readiness, then writes the operator integration (`installer.rs:315-467`).
 - **Staged activation.** Artifacts land in a hidden staging directory, then move with one rename. Verification runs before the rename and again after it.
 - **Failed install.** A failure restores the prior installation and reports both the original error and every restoration failure. Nothing is silently half applied.
 - **Restore order.** The restore replaces the pointers, then the database, then the configuration and the secrets, then the remaining files. It removes the failed release, then restores or removes the service.
@@ -25,7 +25,7 @@ The native installer and the managed runtime for the House. It builds the single
 - **Memory ownership.** Each room accepts an optional `operator` key.
   Installation and startup validate the key through `OperatorKey`.
   The desktop Host receives that key and does not derive it from the room-state display name.
-- **Operator integration.** `write_operator_integration` writes the client projection, restricts it to the operator, then registers the loader. The projection holds one `hostUrl` for the House and a `rooms` map, not one endpoint per room (`installer.rs:1434-1460`; `omp.rs:14-22`).
+- **Operator integration.** `write_operator_integration` writes the client projection, restricts it to the operator, then registers the loader. The projection holds one `hostUrl` for the House and a `rooms` map, not one endpoint per room (`installer.rs:1435-1505`; `omp.rs:14-22`).
 - **Legacy import.** `import_legacy_once` runs one time. A marker file stops every later attempt.
 - **Uninstall and purge.** `uninstall` stops and removes the service, unregisters the loader, removes the client directory, then removes the program tree. `purge` adds the data tree and demands explicit confirmation.
 - **Pointer lineage.** Reads and writes refuse an unsafe version and refuse a previous version equal to the active one.
@@ -72,7 +72,7 @@ The native installer and the managed runtime for the House. It builds the single
 - **Ownership.** `owner.rs` keeps every child handle. Before it spawns a keeper it tries the room's `omp-keeper.lock`; a lock another process holds is reported as running with the detail `held by another owner`, and nothing is spawned. It starts, stops, and restarts one harness by identifier, and it reports one status for each declared harness: running with its process identifier, stopped, or failed with its detail. A stop waits 15 seconds, then reports the child is still alive.
 - **Shutdown.** `shutdown` stops every child this app owns and reports each child that does not stop cleanly.
 - **Control.** `control.rs` binds a loopback socket on an ephemeral port. It reads one JSON line for each connection, validates it, checks the token, then dispatches List, Start, Stop, or Restart (`control.rs:31-42,66-118`).
-- **Control reach.** The control token is random for each run, and the app never prints or exports it (`app.rs:157`; `config.rs:265-271`). `CONTROL_TOKEN_ENV` and `CONTROL_ADDR_ENV` exist, but no code in the repository reads them (`control.rs:18-19`). Under `athanor start` the readiness JSON goes to a null stdout (`cli/start.rs:139-141`).
+- **Control reach.** The control token is random for each run, and the app never prints or exports it (`app.rs:159`; `config.rs:265-271`). `CONTROL_TOKEN_ENV` and `CONTROL_ADDR_ENV` exist, but no code in the repository reads them (`control.rs:17-18`). Under `athanor start` the readiness JSON goes to a null stdout (`cli/start.rs:139-141`).
 
 ### native_runtime
 
@@ -200,12 +200,12 @@ The native installer and the managed runtime for the House. It builds the single
   10. It prints the readiness JSON to stdout, then waits on the Host. On Unix, `wait_for_stop_signal` listens for `SIGINT` or `SIGTERM` and calls `host.shutdown()` (`app.rs:221-250`).
 - **`RoomPlaces` and `host_rooms`.** `RoomPlaces` (`app.rs:38-72`) resolves each room's paths: a room under `<dataRoot>/rooms/<room>` stores Host state in `host/` and points `house_dir` at `<roomsRoot>/house`; a legacy room under `<roomsRoot>/<room>` stores Host state in `<dataRoot>/state/host/<room>` with `house_dir: None`. `host_rooms()` builds the shared `host::HouseConfig`, turns `runtime.json` rooms into the initial `seed`, and supplies a `RoomFactory` closure so the Host opens rooms dynamically from PostgreSQL `spirits`.
 - **`ensure_running` on Windows.** It starts the service one time when the service is stopped. It fails when the service is still stopped after the request. Readiness means the service runs and both ports connect within 90 seconds (`service.rs:39-111`).
-- **`ensure_running` on other platforms.** The operating system's service manager starts PostgreSQL and NATS, such as systemd. `ensure_running` waits until both ports connect within 90 seconds. It writes a progress line every 5 seconds (`service.rs:369-422`).
-- **Database probe.** `ensure_running` always probes the configured database port, also when the database mode is external (`service.rs:39-111,369-422`).
+- **`ensure_running` on other platforms.** The operating system's service manager starts PostgreSQL and NATS, such as systemd. `ensure_running` waits until both ports connect within 90 seconds. It writes a progress line every 5 seconds (`service.rs:365-418`).
+- **Database probe.** `ensure_running` always probes the configured database port, also when the database mode is external (`service.rs:39-111,365-418`).
 - **Rooms.** One Host process serves every active room on `127.0.0.1:hostPort` with one bearer token. [`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md#31-one-process-many-rooms) lists the source of every `HostConfig` field (`app.rs:38-109`).
 - **Waits.** The Host waits for the service. Harnesses start only after `host::start` returns. A harness start does not wait for that harness to be ready (`app.rs:154,178-190`).
 - **Shutdown.** When `RunOwner` drops, it shuts the harnesses down (`app.rs:134-140`). On Windows, a Ctrl, close, logoff, or shutdown event shuts the owner down, and the process exits with 0 (`app.rs:115-132,163-176`). On Unix, `SIGINT` or `SIGTERM` shuts the Host down through `wait_for_stop_signal`, and `RunOwner` then stops owned harnesses (`app.rs:212-250`).
-- **Other platforms.** The service mode is Windows only (`service.rs:361-364`). See [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#3-linux-today).
+- **Other platforms.** The service mode is Windows only (`service.rs:360-363`). See [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#3-linux-today).
 
 ### endpoints
 

@@ -21,17 +21,17 @@ The persisted view rolling and merging machine (`orihon_views`) and the folder e
   - `folder`: optional `FolderSettings` (`model`, `backend: local | hosted`, optional `runtime`, `hearth/orihon/mod.rs:36-74`).
 - `RecordingDefaults` (`hearth/orihon/mod.rs:29-34`): per-spirit default `mode` and `folder` copied to new sessions.
 - Validation (`host/organ/orihon/mode.rs:43-82`): `Mode::Fold` requires `folder` (`mode.rs:55-57`); `FolderBackend::Local` requires `MODEL:TAG` with no `runtime` (`mode.rs:60-71`); `FolderBackend::Hosted` requires a valid hosted route and operator OMP `runtime` (`mode.rs:72-80`).
-- Storage: `room_settings` rows keyed by SHA-256 of `(prefix, spirit, session)` in PostgreSQL (`mode.rs:12-26`, `:109-182`), or `orihon/settings.json` under an exclusive `orihon/mode.lock` file lock (`mode.rs:197-310`).
+- Storage: `room_settings` rows keyed as `{prefix}_<sha256(len(spirit), spirit, session)>` in PostgreSQL (`mode.rs:12-26`, `:109-182`), or `orihon/settings.json` under an exclusive `orihon/mode.lock` file lock (`mode.rs:197-310`).
 
 ### Fold and live evidence (`substrate/migrations/0039_orihon_folds.sql`, `0040_orihon_tree.sql`, `0041_orihon_live.sql`)
 
 - `orihon_folds` (`0039:3-17`, extended by `0040:3-5`): immutable derived summaries at `level` 0..62 (`0040:5`). Trigger `orihon_fold_sources` (`0039:95-96`, scoped to `level < 2` at `0040:8-10`) checks exact raw source refs and SHA-256 `source_digest`. Trigger `orihon_fold_children` (`0040:12-89`) checks exact two-child geometry and digest for `level >= 2`. Trigger `orihon_folds_append_only` (`0039:98-100`) refuses UPDATE, DELETE, and TRUNCATE.
-- `orihon_units` (`0041:89-105`), `orihon_nodes` (`0041:185-201`), and `orihon_prefixes` (`0041:242-249`): immutable live tree tables.
-  - `orihon_nodes.method`: `verbatim` (`level = 0`, max 512 bytes), `joined` (`level > 0`, max 512 bytes), or `model` (requires `job` FK to an `accepted` job, max 16384 bytes) (`0041:191-200`, `:230-237`).
+- `orihon_units` (`0041:89-105`), `orihon_nodes` (`0041:183-201`), and `orihon_prefixes` (`0041:244-250`): immutable live tree tables.
+  - `orihon_nodes.method`: `verbatim` (`level = 0`, max 512 bytes), `joined` (`level > 0`, max 512 bytes), or `model` (requires `job` FK to an `accepted` job, max 16384 bytes) (`0041:189-200`, `:230-237`).
   - Triggers `orihon_unit_source` (`0041:145-147`) and `orihon_node_sources` (`0041:240-241`) enforce contiguous tiling and exact SHA-256 source and node digests.
   - Append-only triggers refuse UPDATE, DELETE, and TRUNCATE on all four live evidence tables (`0041:278-290`).
 
-### Compaction jobs (`substrate/migrations/0041_orihon_live.sql:151-183`, `crates/origami/src/orihon/live/store.rs`)
+### Compaction jobs (`substrate/migrations/0041_orihon_live.sql:151-180`, `crates/origami/src/orihon/live/store.rs`)
 
 - `orihon_jobs.outcome` (`0041:156`): `accepted`, `failed`, `cancelled`. Rust mirror: `Outcome` (`origami/orihon/live/store.rs:108-123`).
 - `orihon_jobs.backend` (`0041:157`): `local`, `hosted`.
@@ -40,7 +40,7 @@ The persisted view rolling and merging machine (`orihon_views`) and the folder e
   - `(cost_status = 'reported') = (cost_usd IS NOT NULL)`.
   - `(cost_status = 'unavailable') = (cost_reason IS NOT NULL)`.
   - `(outcome = 'accepted') = (error IS NULL)`.
-- Append-only trigger `orihon_jobs_append_only` (`0041:285-287`) refuses mutation after insert.
+- Append-only trigger `orihon_jobs_append_only` (`0041:284-286`) refuses mutation after insert.
 
 ### Room live configuration (`substrate/migrations/0041_orihon_live.sql:252-259`, `crates/origami/src/orihon/live/store.rs:51-55`)
 

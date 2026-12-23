@@ -79,12 +79,12 @@ Restart hands off the home and harness profile through a private one-use native 
 
 ## Slash commands in OMP
 
-The OMP adapter registers these slash commands (`adapters/omp/index.ts`, `mode-door.ts`, `session.ts`, `orihon/index.ts`):
+The OMP adapter registers these slash commands (`adapters/omp/index.ts`, `adapters/omp/house-proof/mode-door.ts`, `adapters/omp/house-proof/session.ts`, `adapters/omp/house-proof/orihon/index.ts`):
 
 | Command | Effect |
 |---|---|
 | `/spirit [<room>\|off\|chat on\|chat off]` | Attach, inspect, detach, or claim room chat for a home. |
-| `/orihon <status\|off\|log\|fold MODEL:TAG\|fold hosted [@ROLE\|PROVIDER/MODEL]>` | Inspect or change Orihon recording and folding settings. |
+| `/orihon <status\|off\|log\|fold local MODEL:TAG\|fold hosted [@ROLE\|PROVIDER/MODEL]>` | Inspect or change Orihon recording and folding settings. |
 | `/magus` | Set session Recall mode to `work`. |
 | `/paladin` | Set session Recall mode to `mixed`. |
 | `/bard` | Set session Recall mode to `conversation`. |
@@ -245,17 +245,21 @@ Each session loads its spirit's saved default at attach and keeps its effective 
 - `/orihon status`: inspect `thisSession`, `defaultForNewSessions`, model, units, built leaves, job counts, view bytes, and last error.
 - `/orihon off`: stop new records for this session and cancel its folder job.
 - `/orihon log`: record without automatic folding.
-- `/orihon fold MODEL:TAG`: record and fold locally.
+- `/orihon fold local MODEL:TAG`: record and fold locally.
 - `/orihon fold hosted [@ROLE|PROVIDER/MODEL]`: fold through the OMP role `@orihon_fold` or an explicit `anthropic` or `openai-codex` catalog selector.
 
 Use `orihon` to read exact pages, sequence ranges, UTC days, or BM25F search candidates (up to 200 records per read).
 Orihon records provenance, not canonical truth; canon and memory outrank the book.
+Worker sessions and `ATHANOR_REPLAY_MODE=1` do not create Orihon book records (`adapters/omp/house-proof/orihon/index.ts`).
+Credential-pattern redaction runs before storage, but arbitrary unmarked secrets are not guaranteed to match those patterns.
 
 ### Live folding
 
 > **Warning:** Generated summaries can drop conditions or attribution. Read exact sources before relying on a summary.
 
-> **Warning:** Hosted folding sends conversation text through the selected OMP model route. Changing one session's setting does not stop hosted folding in another active session.
+> **Warning:** Hosted folding sends conversation text through the selected OMP model route, including configured proxies and wire-model mappings. The returned selector does not attest the model an upstream service actually executes, and changing one session's setting does not stop hosted folding in another active session.
+
+> **Warning:** Cancelling a folding job does not guarantee that Ollama or an upstream hosted provider stops its internal computation.
 
 In `fold` mode, each idle user turn sends the system prompt and tool definitions, the persisted summary chat view, and the current user message.
 If the view is not ready inside the turn budget, the adapter refuses the turn instead of sending raw history.

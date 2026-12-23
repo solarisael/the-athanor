@@ -41,7 +41,7 @@ What the installer does today:
 - Uninstall keeps the data root unless the operator runs `purge --confirm-data-loss` (`installer.rs:1185-1225`).
 - `databaseMode` is `managed` or `external`. The external URL is stored in the secrets file (`installer.rs:226-230,1356-1407`).
 - Install output prints structured JSON results (`crates/athanor-install/src/cli/manage.rs:90-131`).
-- On Linux, `substrate/deploy-local.sh` updates a provisioned user `systemd` unit (`athanor.service` by default, overrideable with `ATHANOR_DEPLOY_UNIT`) without Administrator elevation (`substrate/deploy-local.sh:10-15,78-84,121-140`).
+- On Linux, `substrate/deploy-local.sh` updates a provisioned user `systemd` unit (`athanor.service` by default, overrideable with `ATHANOR_DEPLOY_UNIT`) without Administrator elevation (`substrate/deploy-local.sh:10-15,121-155,201-244`).
 - `substrate/deploy-local.ps1` names WSL in its refusal message, but checks only `$IsWindows` (`substrate/deploy-local.ps1:59-61`).
 
 ## 3. Where the product keeps its secrets
@@ -52,7 +52,7 @@ On Windows, `D` is `%ProgramData%/Solarisael/Athanor` (`crates/athanor-install/s
 |---|---|---|
 | `D/secrets/runtime-secrets.json` | `hostToken`, `postgresPassword`, `hostNatsAuth`, `akashaNatsAuth` (32 random bytes each), plus `externalDatabaseUrl` (`installer.rs:1383-1429`) | Inheritance removed; full control for SYSTEM and Administrators only (`boundaries.rs:353-381`). Applied to `D`, the folder, the file, and `nats-server.conf` (`installer.rs:356,1387,1425-1431`) |
 | `%USERPROFILE%/.omp/agent/athanor/client.json` | A copy of `hostToken`, plus `houseId`, `stateRoot`, `hostUrl`, `defaultRoom`, `rooms`, beside `athanor-nats-auth.json` (`installer.rs:1447-1501`) | An ACL for the operator user on the folder and files (`installer.rs:1478-1501`; `boundaries.rs:383-436`) |
-| `ATHANOR_HOST_TOKEN` in the OMP environment | The bearer. The loader sets it when the variable is empty (`adapters/omp/installed-loader.ts:650,680`) | None. The adapter sends it as `Authorization: Bearer` (`adapters/omp/house-proof/host.ts:323`) |
+| `ATHANOR_HOST_TOKEN` in the OMP environment | The bearer. The loader sets it when the variable is empty (`adapters/omp/installed-loader.ts:579-583,661-669`) | None. The adapter sends it as `Authorization: Bearer` (`adapters/omp/house-proof/host.ts:323`) |
 | Native Host configuration | Database and broker credentials remain in native execution. OMP does not forward its environment to substrate children. | Native configuration and existing secret ACLs |
 | The Docket write capability | `ATHANOR_ROOM_CAPABILITY` wins, else `<roomDir>/.omp/runtime/room-capability` (`adapters/omp/house-proof/room.ts:199-209`; `constants.ts:25`) | Verified in constant time by SHA-256 against `docket.room_capabilities` (`operation_class = 'docket_write'`, `crates/akasha/src/docket/capability.rs:7-29`); never logged or returned in receipts |
 
@@ -77,7 +77,7 @@ Warning: Off Windows, both Windows ACL functions in `boundaries.rs` do nothing a
 - PostgreSQL listens on loopback and NATS binds loopback (`crates/athanor-install/src/supervisor.rs:444-465`; `service.rs:53,384`).
 - The adapter refuses a Host URL that is not `ws:` on `127.0.0.1`, `localhost`, or `::1` (`adapters/omp/house-proof/host.ts:163,177-185`).
 - Both Pulse proxies bind `127.0.0.1` (`gui-prototype/serve.ts:41-42`; `gui-desktop/src/main.rs:117-120`).
-- No TLS exists. `server.rs` has no TLS code (`crates/host/src/server.rs:286-295`). The adapter accepts only `ws:` (`host.ts:177`). The proxies forward plain HTTP (`gui-desktop/src/proxy.rs:52,202`; `gui-prototype/serve.ts:104`).
+- No TLS exists. `server.rs` has no TLS code (`crates/host/src/server.rs:286-295`). The adapter accepts only `ws:` (`host.ts:177`). The proxies forward plain HTTP (`gui-desktop/src/proxy.rs:59,205`; `gui-prototype/serve.ts:104`).
 - `GET /health` needs no bearer. It returns `status`, `schema_version`, `hostApi`, `websocket_path`, `projection_id`, `version`, `sequence`, `state_hash`, `akasha_delivery`, and `insula` (`crates/host/src/server.rs:288,304-319`).
 - The harness control door uses a random per-run loopback capability token that is never exported (`crates/athanor-install/src/harness/control.rs:29-36,111`).
 
@@ -85,12 +85,12 @@ A public door still needs TLS, operator authentication, and an approved origin p
 
 ## 5. Host authentication
 
-- One bearer serves the whole House. Every room shares it (`crates/host/src/house.rs:191-274`). It comes from `hostToken` (`crates/athanor-install/src/app.rs:75-86`).
+- One bearer serves the whole House. Every room shares it (`crates/host/src/house.rs:459-495`; `crates/host/src/config.rs:79-91`). It comes from `hostToken` (`crates/athanor-install/src/app.rs:75-86`).
 - The WebSocket upgrade checks the `Authorization: Bearer` header in constant time (`crates/host/src/server.rs:321-363`). Frames are not re-authenticated after the upgrade (`server.rs:401-483`).
 - Every HTTP door except `/health` checks the bearer on each request:
   - `GET /room/<room>/spirits` checks the bearer before listing rooms (`crates/host/src/house.rs:598-600,647-649`).
   - Portable session routes (`POST /room/<room>/session`) check the bearer and cap bodies at 2 MiB (`crates/host/src/portable.rs:40-41,559-578`).
-  - Panel doors check the bearer, refuse query strings, and cap bodies at 64 KiB (`crates/host/src/panel.rs:45,137-160`).
+  - Panel doors check the bearer, refuse query strings, and cap bodies at 64 KiB (`crates/host/src/panel.rs:45,148-158,213-222`).
   - Surface doors mount behind the same bearer guard (`crates/host/src/surface.rs:34-45`; `server.rs:293`).
   - Insula doors cap bodies at 512 KiB (`crates/host/src/insula.rs:42,266-281`).
 - The bearer proves reach, not person identity. `validate_command` compares the claimed House, room, spirit, scope, and recipient with configuration values (`crates/host/src/server.rs:2562-2633`).
@@ -98,6 +98,7 @@ A public door still needs TLS, operator authentication, and an approved origin p
 - `Subscribe` and `PaperBoatReceiptSubscribe` pass with an all-blank binding (`server.rs:2593-2607`).
 - The Host sends Recall deltas, paper boat receipts, and chat deltas to subscribed sockets (`server.rs:401-483`).
 - The Host sends a Hallway inbox projection only in reply to a request (`server.rs:842`).
+- Knock claim and settle also require Knock autonomy and compare sender room and spirit with the room's identity (`crates/host/src/server.rs:1750-1782`).
 - `room/state` returns every presence `session`, `spirit`, and `operator` to any bearer holder (`crates/host/src/surface.rs:113-155`).
 
 ## 6. Identity
@@ -135,8 +136,8 @@ Route allowlists and local controls:
 
 ## 8. Rooms
 
-- Each room runs as its own `server::Host` inside one process (`crates/host/src/house.rs:191-274`). `validate_command` requires `sender_room` to equal the configured room (`crates/host/src/server.rs:2619`).
-- The Host requires a safe room key that matches the room-state file (`crates/host/src/config.rs:93-105`; `crates/host/src/store.rs:67-79`). The adapter enforces the same room-key pattern (`adapters/omp/house-proof/room.ts:24-28`).
+- Each room runs as its own `server::Host` inside one process (`crates/host/src/house.rs:459-495`). `validate_command` requires `sender_room` to equal the configured room (`crates/host/src/server.rs:2619`). Chat also checks the payload room (`crates/host/src/server.rs:1058-1067`).
+- The Host requires a safe room key that matches the room-state file (`crates/host/src/config.rs:176-178`; `crates/host/src/store.rs:67-79`). The adapter enforces the same room-key pattern (`adapters/omp/house-proof/room.ts:24-28`).
 - An unrecognized working directory with no `/spirit` attachment has no fallback room: `roomContext` returns `null` and `requireRoomContext` throws `NoHomeAttached` (`adapters/omp/house-proof/room.ts:154-184`).
 - Pulse defaults to room `kodo` when `PULSE_ROOM` or `--room` is unset (`gui-prototype/serve.ts:31`; `gui-desktop/src/main.rs:19-20`). The room must appear in `runtime.json` (`serve.ts:35-38`; `main.rs:94-96`).
 
@@ -148,7 +149,7 @@ Route allowlists and local controls:
 ## 10. The service
 
 - On Windows, the service `SolarisaelAthanor` runs PostgreSQL (in managed mode) and NATS (`crates/athanor-install/src/service.rs`; `supervisor.rs:444-465`). `sc.exe create` sets `binPath`, `start= auto`, and `DisplayName` with no custom service account (`boundaries.rs:454-556`).
-- On Linux, `substrate/deploy-local.sh` manages a provisioned `systemd` user unit under the operator's session (`substrate/deploy-local.sh:10-15,78-84,121-140`). It defaults to `athanor.service` and accepts `ATHANOR_DEPLOY_UNIT`.
+- On Linux, `substrate/deploy-local.sh` manages a provisioned `systemd` user unit under the operator's session (`substrate/deploy-local.sh:10-15,121-155,201-244`). It defaults to `athanor.service` and accepts `ATHANOR_DEPLOY_UNIT`.
 - The Host, the keepers, OMP, and Pulse run as user processes (`crates/athanor-install/src/cli/start.rs:132-170`).
 
 ## 11. Model and embedding providers
@@ -214,7 +215,7 @@ These are design intent, not current behavior. [`ROADMAP.md`](./ROADMAP.md) hold
 - Marketplace: inert packages until signature, provenance, permission, sandbox, revocation, and local activation checks pass.
 - Enterprise: tenant, team, and private scopes, with authorization before ranking, encrypted transport, and audited administration.
 
-Do not treat the current House as a substitute for enterprise controls. It has one shared bearer, no human login, and no TLS (`crates/host/src/house.rs:191-274`; `server.rs:2562-2633`; `adapters/omp/house-proof/host.ts:177`).
+Do not treat the current House as a substitute for enterprise controls. It has one shared bearer, no human login, and no TLS (`crates/host/src/house.rs:459-495`; `crates/host/src/config.rs:79-91`; `server.rs:2562-2633`; `adapters/omp/house-proof/host.ts:177`).
 
 ## 16. Vulnerability reports
 

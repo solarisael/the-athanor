@@ -20,6 +20,10 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Changed
+- Refreshed repository documentation against `main` (`cf940f2`) in Simplified Technical English: updated root guides (`README.md`, `INSTALL.md`, `USAGE.md`, `IDENTITY_GUIDE.md`, `BUGS.md`), architecture and subsystem specs (`docs/ARCHITECTURE.md`, `docs/EXPLAINING_THE_ATHANOR.md`, `docs/FOR_EXPLORERS.md`, `docs/VOCABULARY.md`, `docs/ROADMAP.md`, `docs/LIMITATIONS.md`, `docs/EVIDENCE.md`, `docs/RETRIEVAL.md`, `docs/HIPPOCAMPUS.md`, `docs/LESSONS.md`, `docs/SPELLS.md`, `docs/SECURITY.md`), adapter READMEs (adding `adapters/core/README.md` and `adapters/antigravity/README.md`), crate `FEATURES.md` files, GUI maps, and all `docs/state-machines/` contracts (adding contracts for Spells, Orihon mode, and Spirits).
+- Archived five completed or parked plan drafts (`HOUSE_MCP.md`, `HARNESS_EXTENSION.md`, `OPERATOR_CANON_DESIGN.md`, `GUILD_BRIDGE_DESIGN.md`, `LEPTOS_GUI_DESIGN_DRAFT.md`) and 26 closed `BUGS.md` rows to `docs/history/`, folded the shipped Operator Canon first-pass contract into `docs/RETRIEVAL.md`, and pruned 19 unreferenced Mermaid SVGs from `site/docs/diagrams/`.
+
 ## [0.7.2] - 2026-12-20
 
 ### Added

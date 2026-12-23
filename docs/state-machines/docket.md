@@ -113,7 +113,7 @@ The cross-machine links:
   `docket.quests` has no idempotency column (`0023:227-254`).
   `post/quest.rs:22-23` inserts a new row on each call.
   The event key index is unique per quest (`0023:409-411`), so the replay key does not conflict.
-  `crates/akasha/FEATURES.md:135` says that a replayed draft returns the existing row. That holds only for a goal (`post/goal.rs:16-17`).
+  `crates/akasha/FEATURES.md:146` says that a replayed draft returns the existing row. That holds only for a goal (`post/goal.rs:16-17`).
 - **D6. SQL accepts any move and contradictory rows.**
   Any UPDATE that passes the value CHECKs succeeds. `settled` → `offered` and `yielded` → `active` are legal.
   `claim_epoch` can decrease, because `0023:283-284` checks only `>= 0`.

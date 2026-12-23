@@ -38,113 +38,24 @@ governed path through typed PostgreSQL authority. GIGA sits above storage and
 produces candidates; generation alone never creates truth.
 </p>
 
-## Words that keep their meaning
+## Core concepts at a glance
 
-### The Athanor
+For exact definitions and code references, read [Vocabulary](./VOCABULARY.md).
 
-The platform and core architecture. It defines continuity, retrieval, authority,
-routing, and extension contracts. Its only supported public harness is OMP. The
-release manifest requires the platform `windows-x64`
-(`crates/athanor-install/src/manifest.rs:104-106`). Provider-neutral core
-contracts do not mean that other harness adapters are supported.
-
-### House
-
-One sovereign continuity domain. A House can contain multiple rooms and shared
-work knowledge without erasing room boundaries. One Host process serves every
-room of a House (`crates/host/src/house.rs:86-105,166-202`).
-
-On the supported OMP path, a corpus search needs the House Host. The `recall`
-tool fails when the Host is absent (`adapters/omp/house-proof/tools.ts:526-532`).
-**Not re-verified at a6ab453:** standalone Vault search without a House.
-`crates/vault` would decide it.
-
-### Room
-
-A bounded line of identity, relationship, context, and continuity within a
-House. Rooms prevent every memory and interaction from becoming one undifferentiated
-assistant history.
-
-### Vault
-
-The file-backed retrieval profile. It returns bounded attributed excerpts from
-configured roots.
-
-On the supported release, Vault results reach the model through the Host. The
-Host starts only after PostgreSQL and NATS accept connections
-(`crates/athanor-install/src/service.rs:40-111`). Vault therefore does not
-remove the database from the supported install.
-
-**Not re-verified at a6ab453:** the Markdown, JSON, JSONL, and plain-text root
-types; the exact-content and field-aware BM25F lanes; and the absence of
-embeddings or a GPU in Vault itself. `crates/vault` would decide them.
-
-### AKASHA
-
-The PostgreSQL-backed authority and retrieval profile. The release bundles
-PostgreSQL 18.4-2 and `pgvector` 0.8.6
-(`crates/athanor-install/src/manifest.rs:11-13`; `installer/dependencies.json:1-28`).
-AKASHA is also the substrate that GIGA uses.
-
-**Not re-verified at a6ab453:** `pg_trgm`, local embeddings, typed stores,
-chronology, supersession, taxonomy, and semantic and structured retrieval.
-`crates/akasha` would decide them.
-
-### Canon
-
-Current authoritative truth in AKASHA. Canon outranks loose memory. A retrieval
-score cannot promote a record into canon. **Not re-verified at a6ab453:** the
-enforcement of this order. The adapter states it only in tool descriptions
-(`adapters/omp/house-proof/tools.ts:573`). `crates/akasha` would decide it.
-
-### Memory and lessons
-
-Memory carries durable continuity with provenance and lifecycle. Lessons are
-typed reusable knowledge: coding, project, writing, design, and audio
-(`adapters/omp/house-proof/tools.ts:633,854`). They have their own eligibility
-and guarded-write contracts.
-
-### GIGA
-
-Grounded Indexing and Generative Annotation: the cognitive layer above AKASHA,
-not another storage profile. Candidates do not become truth by existing.
-
-GIGA is off by default. The GIGA child refuses calls with `giga_disabled` unless
-`ATHANOR_GIGA_ENABLED=1` is set (`adapters/omp/giga.ts:107-108`). When it is on,
-Hippocampus Stage 1 lists grounded, non-authoritative candidates for review and
-promotion (`giga_candidate_list`, `adapters/omp/house-proof/tools.ts:1377`).
-
-**Not re-verified at a6ab453:** Striatum's current slice, which braids
-process-shape coding lessons from deterministic process triggers, and the
-planned state-conditioned selector. `crates/akasha` or `adapters/omp/giga.ts`
-would decide them.
-
-### Organs
-
-Organs are named tools of a House.
-The OMP adapter registers public tools for memory, lessons, continuity, counsel, routing, design, GIGA, configuration, Hallway, Docket, restart, and Orihon.
-House operations use the native Host.
-Local lineage status remains an adapter observation.
-[Architecture](./ARCHITECTURE.md#4-the-omp-adapter) describes the boundary.
-An organ is not an autonomous agent.
-Orihon reads the room book. Its records preserve provenance; they do not confer memory or canon authority.
-
-An absent Host prevents House tool operations.
-The adapter does not fall back to substrate children.
-[Limitations](./LIMITATIONS.md#7-doors-that-need-the-host) names the remaining dependency boundaries.
-
-### Paper Boat
-
-A compact living handoff from one closed session to the next waking session in
-the same room. It is continuity, not the entire memory map.
+- **The Athanor** is the platform and runtime architecture. Windows x64 with OMP is the bundled installer target. Linux x64 Host archives build in release CI, and `adapters/house-mcp`, `adapters/antigravity`, and `adapters/core` connect other harnesses to the same Host.
+- **House and rooms.** One House is one continuity domain served by one loopback Host process. Rooms isolate identities, relationships, and context inside the House. Active rooms live in PostgreSQL table `spirits` and open, rebuild, or close live through `athanor summon`, `retire`, `rename`, `move`, and `spirits`.
+- **Vault and AKASHA.** Vault searches local Markdown, JSON, JSONL, and text files with attributed excerpts and runs without PostgreSQL inside the Host. AKASHA adds PostgreSQL 18.4-2, `pgvector` 0.8.6, canon, memories, memory amendments, typed lessons, SQL operator visibility, and hybrid BM25F plus semantic retrieval.
+- **Canon, memory, lessons, and GIGA.** Canon holds current authoritative facts and outranks loose memory. Memories carry durable provenance, and typed lessons (coding, project, writing, design, audio) keep reusable rules. GIGA (off unless `ATHANOR_GIGA_ENABLED=1`) proposes grounded candidates that never become truth without review.
+- **Organs and Spells.** Organs are named House tools: OMP registers 64 tools (63 via `registerSolarisaelTools` plus `worker_notebook`), and `adapters/house-mcp` exposes 50 over stdio MCP. Families cover memory, amendments, lessons, canon, continuity, paper boats, Anamnesis, routing, design docs, and GIGA. They also cover Hallways, Docket, Orihon, Spells, portable sessions, and home resources. Spells are reusable workflows checked by deterministic proof checkers and a formal Bend/Lean gatekeeper ([Spells](./SPELLS.md)).
+- **Paper Boats.** A paper boat is a compact handoff letter. `sleep` commits the boat and its outbox pointer in one transaction, and `wake` catches it in the next session.
 
 ## The short path for project work
 
-Project work begins with the problem the operator can see:
+Project work begins with a concrete problem:
 
-> Your AI tool only works with the context it has. The Athanor can search one or
-> several project corpora, return the relevant passages with their sources, and
-> preserve important decisions when you opt into its durable memory profile.
+> Your AI tool only works with the context it has. The Athanor searches one or
+> more project corpora, returns relevant passages with exact sources, and keeps
+> important decisions when you enable durable memory.
 
 The path stays short:
 
@@ -162,159 +73,125 @@ Your projects and question go into Vault. Bounded excerpts come back with their
 sources, the tool does the work, and every claim remains inspectable.
 </p>
 
-AKASHA enters only when the work needs durable typed decisions, semantic
-recall, lessons, chronology, or a larger governed archive. None of those
-concepts are required to understand the immediate value of attributed project
-context. The supported install still runs the Host, PostgreSQL, and NATS for
-this path ([Vault](#vault)).
+AKASHA enters only when work needs durable typed decisions, semantic recall,
+lessons, chronology, or a governed archive. Vault itself runs without PostgreSQL
+inside the Host, while the Windows installer bundles PostgreSQL and NATS for the
+full AKASHA profile.
 
 ## For work
 
-You should not have to explain your project again every morning. A House keeps
-project decisions, conventions, lessons, corrections, and handoffs across
-sessions and model processes.
+You should not explain your project again every morning.
+A House preserves decisions, conventions, lessons, corrections, and handoffs across closed sessions and model changes.
 
-A normal session has four steps:
+A normal session follows four steps:
 
 ```text
 enter the room → work → remember what matters → leave a paper boat
 ```
 
-- `recall` retrieves older evidence. It fails without the Host.
-- `remember` records durable events, decisions, or lessons.
-- `sleep` leaves a compact handoff for the next session. Without the Host, it
-  degrades.
+- `recall` retrieves prior evidence through the Host.
+- `remember` stores durable events, decisions, or lessons; `amend_memories` links corrections without erasing older rows.
+- `sleep` commits a compact handoff letter for the next session.
 - `wake` catches the latest handoff.
 
-(`adapters/omp/house-proof/tools.ts:526-532`;
-[Limitations](./LIMITATIONS.md#7-doors-that-need-the-host).) Read
-[Usage](../USAGE.md) for the everyday workflow and [Evidence](./EVIDENCE.md)
-for the measured retrieval results.
+All House tools require a running Host; see [Limitations](./LIMITATIONS.md#7-doors-that-need-the-host).
+Read [Usage](../USAGE.md) for daily commands and [Evidence](./EVIDENCE.md) for measured results.
 
 ## For companions
 
-A companion that forgets you at every restart is not a companion. The room
-keeps the continuity; the model is a replaceable body.
+A companion that forgets you at every restart is not a companion.
+The room keeps continuity; the model is a replaceable body.
 
 What works today:
 
-- The four lifecycle tools above carry memory and handoffs between sessions.
-- Memories and lessons are separate stores. Lesson types are coding, project,
-  writing, design, and audio.
-- Presence sessions reload from PostgreSQL when the Host starts
-  (`crates/host/src/server.rs:1129-1136`).
-- The live chat ring is in memory only. A Host restart empties it
-  (`crates/host/src/chat.rs:25-30`; `server.rs:218`). Durable continuity comes
-  from memories and paper boats, not from the chat ring.
-- To add a room, edit `runtime.json` and restart the Host
-  ([Limitations](./LIMITATIONS.md#5-rooms-and-sessions)).
+- `recall`, `remember`, `sleep`, and `wake` carry memory and handoffs across sessions and model bodies.
+- Memories and lessons live in separate stores (coding, project, writing, design, and audio lessons).
+- Presence sessions reload from PostgreSQL when the Host starts.
+- Bounded chat messages and live drafts persist atomically to `chat.json` and `chat-drafts.json` and survive Host restarts (`crates/host/src/chat.rs`).
+- Active rooms update live through `athanor summon`, `retire`, `rename`, `move`, and `spirits` without restarting the Host.
 
-**Not re-verified at a6ab453:** that room history survives model and provider
-changes, and that corrections move through supersession. `crates/akasha` would
-decide them.
+What remains planned, not shipped:
 
-What is planned, not shipped:
+- companions creating and governing child rooms;
+- embodied presentation packages;
+- companion-started local model training under audited policy;
+- a signed marketplace separating personality seeds, presentation packages, models, and skills.
 
-- companions that create and organize their own child rooms;
-- presentation bodies for a companion;
-- model training that a companion starts, inside declared resource, consent,
-  backup, and audit policy;
-- a signed marketplace that keeps personality seeds, presentation packages,
-  models, and executable skills as separate artifact classes.
-
-Planned items live in the [Roadmap feature map](./ROADMAP.md#feature-map). The dated design record is
-[the companion ecosystem target](./history/2026-10-04-COMPANION_ECOSYSTEM.md).
-To co-author rooms and identities, read the [Identity Guide](../IDENTITY_GUIDE.md).
+See the [Roadmap feature map](./ROADMAP.md#feature-map) and the [Identity Guide](../IDENTITY_GUIDE.md).
 
 ## The architectural path
 
-The architectural distinction is:
+The core architectural distinction is simple:
 
 > The Athanor separates model judgment from continuity, retrieval, authority,
 > provenance, and repeated deterministic cognition. The active model is a
 > replaceable body operating inside those contracts, not the database of truth.
 
-That path has five parts:
+That architecture has five parts:
 
-1. Vault supplies attributed retrieval from configured files.
-2. AKASHA supplies typed PostgreSQL authority and hybrid retrieval.
-3. Canon, memory, lessons, candidates, and counsel have different authority.
-4. GIGA may propose; authorized lifecycle operations decide what becomes
-   durable.
-5. Repeated known cognitive work should become an organ rather than another
-   prompt ritual.
+1. Vault provides attributed retrieval from local files.
+2. AKASHA provides typed PostgreSQL authority and hybrid retrieval.
+3. Canon, memory, lessons, candidates, and counsel hold distinct authority levels.
+4. GIGA proposes candidates; authorized operations decide what becomes durable.
+5. Repeated cognitive work moves into deterministic organs and verified Spells rather than repeated prompt prose.
 
 Continue with [For latent-space explorers](./FOR_EXPLORERS.md).
 
 ## The operational traversal
 
-The operational traversal is explicit:
-
 ```text
 Need current project facts?
   → recall through Vault or AKASHA
-  → preserve source, heading/record, authority, and selection reasons
+  → preserve source, heading or record, authority, and selection reasons
 
 Need durable continuity?
   → remember through the authorized store
   → make the body stand alone; source paths are provenance, not substance
 
 Need reusable practice?
-  → query the typed lesson store before risky work
-  → respect project, type, stage, register, and scope eligibility
+  → query typed lessons before risky work
+  → respect project, family, stage, register, and scope eligibility
 
 Need candidate review?
   → treat GIGA output as a proposal
   → review and promote explicitly; never cite a candidate as authority
 
-Need work delegation?
-  → resolve a bounded worker lane or familiar
-  → inspect the packet; the harness performs the spawn
+Need repeatable workflows or delegation?
+  → run a verified Spell or resolve a bounded familiar lane
+  → inspect proof receipts; deterministic checks guard delivery
 ```
 
-The agent should read [Usage](../USAGE.md) for operation names and
-[Architecture](./ARCHITECTURE.md) for authority boundaries before teaching
-behavior it has not verified.
+Read [Usage](../USAGE.md) for tool names and [Architecture](./ARCHITECTURE.md) for ownership boundaries.
 
 ## Thirty seconds
 
-> The Athanor makes AI tools more reliable on real projects by controlling how
+> The Athanor makes AI tools more reliable on real projects by governing how
 > they receive context. Vault searches local project files and returns bounded
 > excerpts with exact attribution. AKASHA adds PostgreSQL-backed memory, typed
-> lessons, semantic retrieval, corrections, and governed cognitive workers. The
-> model can change; the sources, authority, and continuity contracts remain
-> inspectable.
+> lessons, semantic retrieval, corrections, verified Spells, and governed
+> cognitive workers. The model can change while sources, authority, and
+> continuity stay inspectable.
 
 ## Two minutes
 
-> Most AI tools either forget between sessions or recover context by dumping
-> files, transcript summaries, and vector-search results into a prompt. That can
-> retrieve useful text, but it does not distinguish current truth from stale
-> memory or a machine-generated suggestion.
+> Most AI tools either forget between sessions or dump raw transcripts and
+> vector hits into a prompt. That surfaces text, but it cannot separate current
+> truth from stale memory or unreviewed suggestions.
 >
-> The Athanor supplies that missing structure. Its Vault profile is the small
-> path: point it at one or several project corpora and it returns relevant
-> bounded excerpts with source and match attribution. Its AKASHA profile adds a
-> PostgreSQL authority layer, typed memories and lessons, semantic retrieval,
-> chronology, supersession, and GIGA workers whose output is explicitly
-> non-authoritative until reviewed.
+> The Athanor supplies that missing structure. Vault searches local project
+> files and returns bounded excerpts with source attribution. AKASHA adds
+> PostgreSQL authority, typed memories and lessons, hybrid BM25F and semantic
+> retrieval, corrections and amendments, SQL operator scoping, verified Spells,
+> and GIGA workers whose proposals stay non-authoritative until reviewed.
 >
-> A House is the sovereign continuity boundary; rooms keep identities and
-> relationships separate inside it. Deterministic organs handle known mechanics
-> such as retrieval, validation, lifecycle, and routing so models can spend
-> judgment on ambiguity and novel work. Today the only supported release target
-> is Windows x64 with OMP. The Pulse web surface at `gui-prototype/` reads Host
-> state and posts chat turns to the Host.
-
-`bun gui-prototype/serve.ts` serves Pulse. It needs the installed
-`C:/ProgramData/Solarisael/Athanor/config/runtime.json` and the runtime secrets
-file (`gui-prototype/serve.ts:16-18,32-41`). It binds `127.0.0.1`, serves one
-room from `PULSE_ROOM` (default `kodo`) on port 4175, and adds the Host bearer
-server-side (`serve.ts:34-36,44,58-65`). The `/live/chat/say` route writes a
-chat turn on the Host (`gui-prototype/chat.js:146`;
-`gui-prototype/live-routes.json:15`). The comment at `serve.ts:3-6` still says
-"read-only"; that comment is wrong. Planned surfaces are in the
-[Roadmap](./ROADMAP.md).
+> One House Host serves every active room on loopback and keeps identities
+> separate. Deterministic organs handle retrieval, validation, lifecycle, and
+> routing so models spend judgment on ambiguity and novel work. Windows x64
+> with OMP is the bundled installer release target, Linux x64 Host archives
+> build in release CI, and `adapters/house-mcp` plus `adapters/antigravity`
+> connect non-OMP harnesses. Pulse serves a multi-room web operator surface over
+> loopback proxies; see [Architecture](./ARCHITECTURE.md#6-pulse-and-ui-surfaces)
+> for proxy routes and [Roadmap](./ROADMAP.md) for planned surfaces.
 
 ## What The Athanor is not
 
@@ -322,41 +199,34 @@ The Athanor is not:
 
 - merely a chatbot memory plugin;
 - a vector database with mythology around it;
-- a multi-agent orchestration framework whose main purpose is spawning agents;
-- a claim that a model process possesses metaphysical personal continuity;
-- an enterprise knowledge platform already supporting teams and tenancy;
-- a privacy layer that prevents model providers from seeing prompts;
-- a cross-platform, one-click, harness-agnostic release today;
-- a finished native application;
-- a system where GIGA candidates, retrieved memories, or Anamnesis counsel are
-  automatically authoritative.
+- a multi-agent framework built mainly to spawn agents;
+- a claim that a model process has metaphysical personal continuity;
+- a complete multi-tenant enterprise login platform today;
+- a privacy layer that hides sent prompts from hosted model providers;
+- a finished native cross-platform desktop application;
+- a system where GIGA candidates, loose memories, or Anamnesis counsel become canon automatically.
 
-The distinctions below carry the architecture:
+Keep these distinctions sharp:
 
 | Keep distinct | Why |
 |---|---|
-| Vault / AKASHA | File authority and typed database authority are different deployment contracts |
-| retrieval / truth | Relevance ranking does not create authority |
-| model body / room identity | A process carrying context is not the continuity contract itself |
+| Vault / AKASHA | File authority and typed database authority are separate contracts |
+| retrieval / truth | Relevance ranking never creates factual authority |
+| model body / room identity | A running model is compute, not the continuity record |
 | candidate / memory | Generation is not promotion |
 | counsel / canon | Useful repetition is not current authoritative fact |
-| Paper Boat / complete memory | A handoff points into continuity; it does not replace the archive |
-| Pulse surface / Host authority | Pulse reads Host state and posts chat turns through a loopback proxy; the Host keeps the state |
-| provider-neutral core / supported harnesses | Architectural portability is not a shipped adapter matrix |
+| Paper Boat / complete memory | A handoff bridges sessions; it never replaces the archive |
+| Pulse surface / Host authority | Pulse proxies browser requests on loopback; the Host owns state |
+| bundled installer / source adapters | Windows + OMP is the installer target; MCP and Antigravity adapters run from source |
 
 ## Status language
 
-Use status words exactly:
+Use status words precisely:
 
-- **Current:** used by the reference House now.
-- **Specified:** a written contract exists; implementation may not.
+- **Current:** verified in live source and runtime contracts.
+- **Specified:** written contract exists; implementation may not.
 - **Planned:** accepted roadmap direction.
-- **Research:** an investigated possibility without a release promise.
-
-For the built system, consult [Architecture](./ARCHITECTURE.md). For planned
-work, consult the [Roadmap](./ROADMAP.md). For measured claims, consult
-[Evidence](./EVIDENCE.md). For the supported boundary, consult
-[Limitations](./LIMITATIONS.md).
+- **Research:** investigated idea without a release commitment.
 
 ## Recommended reading by question
 
@@ -364,11 +234,13 @@ work, consult the [Roadmap](./ROADMAP.md). For measured claims, consult
 |---|---|
 | How do I install the supported release? | [Install](../INSTALL.md) |
 | How do I use rooms and organs? | [Usage](../USAGE.md) |
-| How does current retrieval work? | [Retrieval](./RETRIEVAL.md) |
-| What is authoritative? | [Architecture](./ARCHITECTURE.md) |
+| What do House terms mean? | [Vocabulary](./VOCABULARY.md) |
+| How does retrieval work? | [Retrieval](./RETRIEVAL.md) |
+| What is authoritative and how do processes connect? | [Architecture](./ARCHITECTURE.md) |
 | How do typed lessons work? | [Lessons](./LESSONS.md) |
+| How do verified Spells work? | [Spells](./SPELLS.md) |
 | What may GIGA write? | [Hippocampus](./HIPPOCAMPUS.md) |
-| What is actually measured? | [Evidence](./EVIDENCE.md) |
-| What is unsupported? | [Limitations](./LIMITATIONS.md) |
+| What is measured and proved? | [Evidence](./EVIDENCE.md) |
+| What is unsupported or bounded? | [Limitations](./LIMITATIONS.md) |
 | What is planned? | [Roadmap](./ROADMAP.md) |
-| Why is the architecture this strange? | [For latent-space explorers](./FOR_EXPLORERS.md) |
+| Why is the architecture built this way? | [For latent-space explorers](./FOR_EXPLORERS.md) |

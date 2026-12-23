@@ -1,79 +1,111 @@
 # protocol
 
-The wire shapes that cross a process boundary. The Host WebSocket carries one JSON command in each text frame (`crates/host/src/server.rs:435-468`). This crate converts the shapes into `hearth` requests.
+The wire shapes that cross a process boundary. The Host WebSocket carries one JSON command in each text frame (`crates/host/src/server.rs:469-525`). This crate converts the shapes into `hearth` requests.
 
-Each section names one concern. A section that points at `src/lib.rs` names a concern that still waits for its own module.
+`src/lib.rs` declares `contract`, `failure`, `harness`, `host`, `launch`, `organ`, and `restart` (re-exporting `contract`, `failure`, and `host` at crate root). Each section below names one concern. A section that points at `src/lib.rs` names a concern that stays in the crate root.
 
 ### mod host (src/host.rs)
 
-The Host command socket. One file holds the projection constants, the recall policy wire, the chat shapes, the Presence wire, the client command parser, and the projection events.
+The Host command socket. One file holds `HOST_API_VERSION = 3` (`host.rs:15`), `HOST_SCHEMA_VERSION = 1` (`host.rs:14`), the projection constants, the recall policy wire, the chat shapes, the Presence wire, the client command parser, and the projection events.
 
-**Commands and projections.** Every command carries `CommandMeta`. `command_projection` maps each command type to the projection that owns it (`host.rs:881-916`). `RawClientCommand::meta` refuses a known type that carries another projection. The type match in `parse_client_command` refuses an unknown type. `ClientCommand` has 33 variants (`host.rs:1007-1168`). Ten projections exist:
+**Commands and projections.** Every command carries `CommandMeta`. `command_projection` maps each command type to the projection that owns it (`host.rs:918-951`). `RawClientCommand::meta` refuses a known type that carries another projection. The type match in `parse_client_command` refuses an unknown type (`host.rs:1364`). `ClientCommand` has 40 variants (`host.rs:1042-1203`). Fourteen projections exist:
 
 | Projection | Commands in | Events out | Lines |
 |---|---|---|---|
-| `recall_policy` | Subscribe, Resync, SetRequestedMode, JudgedMode, Evaluate, CompleteRefresh, FailRefresh, InvalidateAfterCompaction, Acknowledge | SnapshotEvent, DeltaEvent, CommandOutcomeEvent | 62-79, 916-954, 1775-1879 |
-| `context` | AnalyzeContext, ApplyRecallViewport | ContextAnalysisEvent, ContextViewportEvent | 18-22, 1652-1663 |
-| `hallway` | ProjectHallwayInbox, ClaimHallwayKnock, SettleHallwayKnock | HallwayInboxProjectionEvent, HallwayKnockClaimedEvent, HallwayKnockSettledEvent | 23-31, 385-390, 1666-1685 |
-| `akasha` | AkashaRecallQuery, AkashaLessonQuery | AkashaRecallResultEvent, AkashaLessonResultEvent | 32-37, 392-398, 1690-1702 |
-| `presence` | PresenceOpen, PresenceCompile, PresenceSettle, PresenceClose | PresenceResultEvent | 38-47, 979-994, 1705 |
-| `routing` | RoutingStatus, RoutingDispatch, FamiliarStatus, SpellbookWrite | RoutingResultEvent | 48-53 |
-| `lineage` | NormalizeLineage, SettleLineage | LineageResultEvent | 53-56, 1009-1016, 1719-1727 |
-| `shell` | LogConversation, PlanTriggerLessons, BraidTriggerLessons | ShellResultEvent | 57-61, 607-633, 1732-1736 |
-| `chat` | ChatSubscribe, ChatSay, ChatTurn, ChatDraft | ChatEvent (snapshot or delta), command accepted or refused | 80-88, 1034-1048, 1742 |
-| `paper_boat_receipt` | PaperBoatReceiptSubscribe | PaperBoatReceiptEvent | 15-17, 1883-1904 |
+| `recall_policy` | Subscribe, Resync, SetRequestedMode, JudgedMode, Evaluate, CompleteRefresh, FailRefresh, InvalidateAfterCompaction, Acknowledge | SnapshotEvent, DeltaEvent, CommandOutcomeEvent | 69-86, 1043-1077, 2024-2177 |
+| `context` | AnalyzeContext, ApplyRecallViewport, PrepareContext, ContextLessonPlan | ContextAnalysisEvent, ContextViewportEvent, `athanor.context.prepared`, `athanor.context.lesson_planned` | 21-26, 108-111, 1078-1202, 1901-1913 |
+| `hallway` | ProjectHallwayInbox, ClaimHallwayKnock, SettleHallwayKnock | HallwayInboxProjectionEvent, HallwayKnockClaimedEvent, HallwayKnockSettledEvent | 27-36, 495-502, 1915-1935 |
+| `akasha` | AkashaRecallQuery, AkashaLessonQuery | AkashaRecallResultEvent, AkashaLessonResultEvent | 38-43, 503-511, 1939-1952 |
+| `presence` | PresenceOpen, PresenceCompile, PresenceSettle, PresenceClose | PresenceResultEvent | 44-53, 1106-1121, 1954-1959 |
+| `routing` | RoutingStatus, RoutingDispatch, FamiliarStatus, SpellbookWrite | RoutingResultEvent | 54-59, 1122-1137, 1961-1966 |
+| `lineage` | NormalizeLineage, SettleLineage | LineageResultEvent | 60-63, 1138-1145, 1968-1976 |
+| `shell` | LogConversation, PlanTriggerLessons, BraidTriggerLessons | ShellResultEvent | 64-68, 695-742, 1981-1986 |
+| `chat` | ChatSubscribe, ChatSay, ChatTurn, ChatDraft | ChatEvent (snapshot or delta), command accepted or refused | 87-95, 1164-1178, 1991-1998 |
+| `paper_boat_receipt` | PaperBoatReceiptSubscribe | PaperBoatReceiptEvent | 18-20, 1046-1048, 2190-2195 |
+| `room` | RoomState | `athanor.room.state_result` | 96-98, 1179-1182 |
+| `organ` | OrganCall | `athanor.organ.result` | 99-101, 1183-1186 |
+| `judgment` | JudgmentRun | `athanor.judgment.result` | 102-104, 1187-1190 |
+| `lifecycle` | LifecyclePlan | `athanor.lifecycle.result` | 105-107, 1191-1194 |
 
-- `AkashaLessonQuery` takes the room from the binding, not from the payload (`host.rs:392-398`).
-- `SettleHallwayKnock` carries the knock identifier, the outcome, and an optional reason (`host.rs:385-390`).
+- `AkashaLessonQuery` takes the room from the binding, not from the payload (`host.rs:503-511`).
+- `SettleHallwayKnock` carries the knock identifier, the outcome, and an optional reason (`host.rs:495-502`).
 - `RoutingDispatch` and `FamiliarStatus` carry no room directory. The Host uses its own configured room.
 - `SpellbookWrite` (`athanor.spellbook.write`) carries `{scope, page}` in `routing_request`.
+- `PrepareContext` (`athanor.context.prepare`) and `ContextLessonPlan` (`athanor.context.lesson_plan`) carry Host-orchestrated context and lesson-guard requests under the `context` projection (`host.rs:108-111,1195-1202`).
+- `SystemPromptAppendix` (`host.rs:160-164`) carries `{text, hash, mode}` for the frozen session-level system prompt appendix.
+- `TurnMessage` (`host.rs:169-174`) carries `{text, hash, customType}` for per-turn observational context, stamped with `TURN_CONTEXT_CUSTOM_TYPE` (`"athanor-turn-context"`, `host.rs:112`).
 
 **Metadata.**
 
-- `CommandMeta` carries the sender room, the sender spirit, the sender session, the correlation chain, the scope, the visibility, and the authority class (`host.rs:789-809`).
-- `CommandMeta` and `EventMeta` carry no sender operator (`host.rs:793-795,1755-1757`).
-- A parse failure keeps the message identifier and the idempotency key, so the Host can still answer (`CommandParseError`, `host.rs:1092-1096`).
-- `COMMAND_REFUSED` (`athanor.command_refused`) is the refusal kind for a frame whose command type no projection owns (`host.rs:16-17`).
-- `ChatEvent` flattens `EventMeta` (`host.rs:1742-1749`).
-- A source record reference names a record type and a record identifier (`host.rs:378-381`).
+- `CommandMeta` carries the sender room, the sender spirit, the sender session, the correlation chain, the scope, the visibility, and the authority class (`host.rs:894-914`).
+- `CommandMeta` and `EventMeta` carry no sender operator (`host.rs:894-914,2000-2022`).
+- A parse failure keeps the message identifier and the idempotency key, so the Host can still answer (`CommandParseError`, `host.rs:1253-1277`).
+- `COMMAND_REFUSED` (`athanor.command_refused`) is the refusal kind for a frame whose command type no projection owns (`host.rs:17`).
+- `ChatEvent` flattens `EventMeta` (`host.rs:1991-1998`).
+- A source record reference names a record type and a record identifier (`host.rs:464-468`).
 
 **Chat.**
 
-- `ChatAuthor` is `Operator` or `Spirit`. It names a side, not an identity (`host.rs:635-642`).
-- `ChatMessage` carries the sequence, the author, `author_name`, the text, the time, the turn identifier, the steps, the thinking, and the outcome (`host.rs:705-723`). On an operator line, the turn identifier is the say identifier.
-- `ChatStep` carries the tool call identifier, the tool, a summary, a status, the start time, and an optional elapsed time. The status is `Running`, `Ok`, or `Error` (`host.rs:647-666`).
-- `ChatOutcome` is `Complete`, `Error`, or `Aborted`. `Complete` is the default (`host.rs:670-700`).
-- `ChatDraft` is the live spirit line: the turn identifier, `author_name`, the text, the steps, the thinking, and the time (`host.rs:730-738`).
-- A say is `{room, text, say_id}` and nothing else (`ChatSayPayload`, `host.rs:743-748`).
-- A turn and a draft carry the spirit side: the room, the turn identifier, `author_name`, the text, the steps, and the thinking. A turn adds the outcome (`host.rs:753-778`).
-- A say needs a non-blank room, text, and say identifier. A turn and a draft need a non-blank room and turn identifier. A subscribe refuses any chat payload (`host.rs:1515-1562`).
+- `ChatAuthor` is `Operator` or `Spirit`. It names a side, not an identity (`host.rs:744-750`).
+- `ChatMessage` carries the sequence, the author, `author_name`, the text, the time, the turn identifier, the steps, the thinking, and the outcome (`host.rs:810-833`). On an operator line, the turn identifier is the say identifier.
+- `ChatStep` carries the tool call identifier, the tool, a summary, a status, the start time, and an optional elapsed time. The status is `Running`, `Ok`, or `Error` (`host.rs:752-773`).
+- `ChatOutcome` is `Complete`, `Error`, or `Aborted`. `Complete` is the default (`host.rs:775-808`).
+- `ChatDraft` is the live spirit line: the turn identifier, `author_name`, the text, the steps, the thinking, and the time (`host.rs:835-846`).
+- A say is `{room, text, say_id}` and nothing else (`ChatSayPayload`, `host.rs:848-856`).
+- A turn and a draft carry the spirit side: the room, the turn identifier, `author_name`, the text, the steps, and the thinking. A turn adds the outcome (`host.rs:858-888`).
+- A say needs a non-blank room, text, and say identifier. A turn and a draft need a non-blank room and turn identifier. A subscribe refuses any chat payload (`host.rs:1773-1820`).
 - `ChatMessage.author_name` is the only person-shaped field on an operator line. The Host fills it; see [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#4-identity).
 
 **Presence.**
 
 - The Presence request and result types come from `summoning::presence` (`host.rs:9-12`).
-- A raw command has four optional slots: open, compile, settle, and close (`host.rs:587-593`).
-- The parser refuses more than one Presence payload, and a payload sent under the wrong command type (`host.rs:1153-1187,1228-1254`).
-- `PresenceResultEvent` carries the metadata and one `PresenceResult` (`host.rs:1705-1709`).
+- A raw command has four optional slots: open, compile, settle, and close (`host.rs:640-655`).
+- The parser refuses more than one Presence payload, and a payload sent under the wrong command type (`host.rs:1480-1565`).
+- `PresenceResultEvent` carries the metadata and one `PresenceResult` (`host.rs:1954-1959`).
 
 **Recall policy.**
 
-- The policy resolves into four modes: conversation, work, mixed, and quiet (consumer: `crates/host/src/policy.rs:220-221,364-429`).
-- A policy decision returns one action: none, clear, refresh, or clear then refresh (`crates/host/src/policy.rs:274-284`).
-
-Not re-verified at a6ab453; `crates/protocol` (`host.rs:92-375`) would decide:
-
-- The recall policy holds five requested modes: auto, conversation, work, mixed, and quiet.
-- The action says whether it clears the working set and whether it refreshes.
-- The policy state reads a legacy shape and writes the current shape.
-- A delta lists only the changed fields. Eleven policy fields can change, and each change becomes one field update mutation.
+- `RecallRequestedMode` holds five requested modes: `auto`, `conversation`, `work`, `mixed`, and `quiet` (`host.rs:115-134`).
+- `RecallResolvedMode` resolves into four modes: `conversation`, `work`, `mixed`, and `quiet` (`host.rs:137-156`).
+- A policy decision returns one action: none, clear, refresh, or clear then refresh (`crates/host/src/policy.rs:274-284`), stating whether it clears the working set and whether it refreshes.
+- `RecallPolicyState` reads legacy snake_case receipts and writes camelCase (`host.rs:188-201,2200-2218`).
+- `RecallPolicyMutation` lists only changed fields as `field_update` mutations over 11 recall policy fields (`host.rs:2032-2104`).
 
 **Shell and receipts.**
 
-- The conversation request carries the session identifier, the operator, the spirit, and a persist flag. A replayed session observes turns without making them durable (`host.rs:607-622`).
-- The trigger request carries an optional trigger and the lesson rows the adapter fetched (`ProcessTriggerRequest`, `host.rs:57-61,607-633`).
-- `PaperBoatReceiptEvent` carries a snapshot identifier and a state. The state carries a status, an optional receipt, and an optional diagnostic (`host.rs:1883-1904`).
-- A boat receipt has four states: pending, delivered, degraded, and refused (`host.rs:1883-1904`).
+- The conversation request carries the session identifier, the operator, the spirit, and a persist flag. A replayed session observes turns without making them durable (`host.rs:695-731`).
+- The trigger request carries an optional trigger and the lesson rows the adapter fetched (`ProcessTriggerRequest`, `host.rs:733-742`).
+- `PaperBoatReceiptEvent` carries a snapshot identifier and a state. The state carries a status, an optional receipt, and an optional diagnostic (`host.rs:2179-2195`).
+- A boat receipt has four states: pending, delivered, degraded, and refused (`host.rs:2171-2177`).
+
+### mod failure (src/failure.rs)
+
+Typed failure contract on the Host wire, re-exported at the crate root.
+
+- `FailureClass` is a closed 12-variant snake_case enum: `InputRefused`, `NotPermitted`, `Conflict`, `OutcomeUnknown`, `NoConnection`, `ProviderBusy`, `ProviderDown`, `Deadline`, `BudgetExhausted`, `InvalidResponse`, `Configuration`, and `Internal`.
+- `FailureClass::retryable()` returns true for `NoConnection`, `ProviderBusy`, `ProviderDown`, and `Deadline`.
+- `Failure` carries `class`, `code`, `message`, ordered `hops` (`Vec<FailureHop>`), and optional `details`. `Failure::new` captures the caller's crate layer, file, and line as its first hop.
+- `FailureHop` records `layer`, `file`, `line`, `op`, and optional `observed`.
+- `Failure::retryable()` returns true for retryable classes plus `room_state_unavailable`.
+
+### mod launch (src/launch.rs)
+
+One-use launch manifests for Host-driven terminal relaunches (`athanor launch-session --manifest <path>`).
+
+- Constants: `LAUNCH_SESSION_MODE = "launch-session"`, `MANIFEST_FLAG = "--manifest"`, `MANIFEST_FORMAT = 1`, `MANIFEST_DIR = "portable-launch"`, `MANIFEST_MAX_BYTES = 64 KiB`, and `MANIFEST_TTL_SECS = 120`.
+- `LaunchManifest` carries `format`, lowercase hyphenated UUID `launchId`, `expiresAtUnix`, absolute `program`, bounded `args` (at most 256), absolute `cwd`, and `environment`.
+- `ROOM_ENV` requires all four room variables (`ATHANOR_CLIENT_ROOM_DIR`, `ATHANOR_HOST_URL`, `ATHANOR_HOST_TOKEN`, `ATHANOR_HOST_HOUSE_ID`).
+- `PROFILE_ENV` allows only the four OMP profile variables (`PI_CODING_AGENT_DIR`, `OMP_PROFILE`, `PI_PROFILE`, `PI_CONFIG_DIR`), validated by `validate_profile_value`.
+- `CLEARED_ENV` names `ATHANOR_KEEPER_INSTANCE_ID`, removed so a relaunched harness is never mistaken for a keeper child.
+
+### mod organ (src/organ.rs)
+
+Typed native organ dispatch wire carried by `OrganCall`.
+
+- `OrganOperation` is a 59-variant snake_case enum spanning canon, memory, paper boats, recall, vault recall, anamnesis, lessons, design documents, entity resolution, hallways, docket quests, restarts, worker lifecycle, Orihon (`orihon`, `unfold`, `orihon_capture`, `orihon_mode`, `orihon_turn`, `orihon_zoom`, `orihon_date`), GIGA, substrate health, and the 8 House spell operations (`SpellList`, `SpellUpsert`, `SpellTierChainsResolve`, `SpellTierChainUpsert`, `SpellCastRecord`, `SpellCastsList`, `SpellEvalRecord`, `SpellEvalLatest`).
+- `OrganTargetScope` selects `Room` (default) or `House`.
+- `OrganRequest` pairs `operation`, raw JSON `params`, and `target_scope`, denying unknown fields.
+- `OrganOperation::method()` maps each variant to its substrate method name; `OrganOperation::is_read_only()` identifies the 20 read-only operations that the Host WebSocket may cancel on disconnect.
 
 ### mod restart (src/restart/mod.rs)
 
@@ -114,7 +146,7 @@ Shared Host address constants. This module declares no types.
 - `HOST_ROOM_PATH_PREFIX` is `/room/` (`contract.rs:25`). The installer joins the prefix and the path into `/room/<room>/athanor/v1/ws` (`crates/athanor-install/src/omp.rs:71-81`).
 - `is_safe_room_key` accepts lowercase letters, digits, and single inner hyphens. It refuses `house` (`contract.rs:34-43`).
 
-### envelope (src/lib.rs, lines 34-43, 760-814, 1449-1484, 2436-2438, 2467-2473, 2538-2546)
+### envelope (src/lib.rs, lines 49-60, 933-989, 1718-1770, 2810-2818, 2847-2855, 2921-2930)
 
 - The protocol version is 1. A request with any other version refuses.
 - A request carries the version, an identifier, a method name, and raw parameters.
@@ -126,16 +158,16 @@ Shared Host address constants. This module declares no types.
 - Each kind maps to a stable error code, and all four are not retryable.
 - The error body keeps `details` as raw JSON, so an older producer stays readable.
 
-### request_parsing (src/lib.rs, lines 2153-2439)
+### request_parsing (src/lib.rs, lines 2532-2818)
 
-- Twenty-five accessors turn one envelope into one domain request.
+- Twenty-five accessors turn one envelope into one domain request (plus `parse_line`).
 - Each accessor checks the version first, then the method name, then the parameters.
 - A wrong method name returns an unknown method error and keeps the name.
 - Parameter decoding failures become invalid parameter errors, and keep the decoder message.
 - Every parameter shape denies an unknown field, so a typed field can never pass silently.
 - The health accessor also checks that the backup age is finite and above zero.
 
-### diagnostics (src/lib.rs, lines 816-1237)
+### diagnostics (src/lib.rs, lines 990-1474)
 
 - Typed diagnostics ride inside the version-1 `details` object, so an older reader keeps working.
 - A category names the broad failure area. Twelve categories exist.
@@ -153,7 +185,7 @@ Shared Host address constants. This module declares no types.
 - Key redaction catches 13 exact key names, and any key that ends with password, secret, or token.
 - Redaction walks arrays and nested objects.
 
-### giga_wire (src/lib.rs, lines 2548-4031)
+### giga_wire (src/lib.rs, lines 2931-4475)
 
 - One macro guards each known string. A parameter decode fails when the domain rejects the value.
 - Ten guarded strings exist: visibility, source type, event type, risk, candidate kind, authority, review state, finish outcome, queue state, and promotion authority.
@@ -167,17 +199,18 @@ Shared Host address constants. This module declares no types.
 - The health result reports whether GIGA is on, whether the store answers, the queue depth, counts by kind and state, and the classifier identity.
 - Each result converts back from the matching domain receipt.
 
-### remember_wire (src/lib.rs, lines 103-156, 1239-1330, 1486-1623, 2441-2465)
+### remember_wire (src/lib.rs, lines 112-218, 1476-1580, 1772-1908, 2820-2845)
 
 - One parameter shape covers a memory write and all five lesson writes.
 - A lesson write and a memory write pick different room key constructors, so only a memory reaches the commons.
 - A thread continuation carries the previous memory identifier as text, and converts to a number.
+- `MemoryAmendmentParams` carries optional memory amendments on a memory write.
 - Defaults exist for the backup flag and the similarity thresholds.
 - The result hides the room and the source path for a lesson write.
 - The result reports the lesson identifier only when it is not zero.
 - The result always states that the authority is Postgres.
 
-### recall_wire (src/lib.rs, lines 179-194, 276-540, 1335-1352)
+### recall_wire (src/lib.rs, lines 220-254, 340-688, 1581-1620)
 
 - Parameters carry the room, the query, both lane counts, both similarity floors, and the decay flag.
 - Every count and every floor has a default, so a caller may send only the room and the query.
@@ -189,7 +222,7 @@ Shared Host address constants. This module declares no types.
 - A memory handle lets the caller re-open one exact memory.
 - Warnings ride with the result, so a partial answer is still readable.
 
-### recall_presentation (src/lib.rs, lines 542-696)
+### recall_presentation (src/lib.rs, lines 697-870)
 
 - The presentation layer is a separate shape from the raw result.
 - Every list has a presentation twin: candidate, canon match, raw chunk, date match, taxonomy, cluster profile, cluster resonance, memory handle, and vault.
@@ -197,22 +230,22 @@ Shared Host address constants. This module declares no types.
 - Empty fields drop out of the wire, so a presentation stays small.
 - A cluster nudge is a single line of text for the reader.
 
-### recall_viewport (src/lib.rs, lines 698-720)
+### recall_viewport (src/lib.rs, lines 689-696, 871-893)
 
 - The viewport runs in two modes: automatic and manual.
 - The result keeps the candidates it kept, and lists every suppression with its identity and its reason.
 - Diagnostics count what was kept, what was suppressed, and how many times each reason fired.
 - The result carries the full presentation beside the viewport decision.
 
-### canon_wire (src/lib.rs, lines 1803-1979)
+### canon_wire (src/lib.rs, lines 2103-2313)
 
-- Write parameters carry the attribution, the pointer files, the aliases, and the superseded identifiers.
-- Read parameters carry an optional identifier and an optional name.
+- `CanonWriteParams` carries the attribution, the pointer files, the aliases, the superseded identifiers, and optional operator-axis fields: `subject`, `scope`, `min_elevation`, and `operator`.
+- `CanonReadParams` carries an optional identifier, an optional name, `include_history`, and optional operator-axis fields: `subject` and `operator`. An identifier does not combine with `subject`.
 - Identifiers arrive as text and convert to unsigned numbers, so a large identifier survives JSON.
-- The entity result carries the whole canon body, and the read result may carry its history.
+- `CanonEntityResult` carries the whole canon body plus `subject` and `scope`, and the read result may carry its history.
 - The write result reports the new identifier and every superseded identifier.
 
-### anamnesis_wire (src/lib.rs, lines 1624-1801, 2474-2536)
+### anamnesis_wire (src/lib.rs, lines 1910-2101, 2856-2919)
 
 - The read limit defaults to 10.
 - Write parameters split into add and append. Each converts to its own domain request.
@@ -221,17 +254,18 @@ Shared Host address constants. This module declares no types.
 - The write result names the operation, so a reader can tell an add from an append.
 - The write result always states that the authority is Postgres.
 
-### boats_wire (src/lib.rs, lines 62-93, 1981-2151)
+### boats_wire (src/lib.rs, lines 79-110, 2315-2530)
 
 - Sleep parameters carry the room, the body, and a backup flag that defaults to on.
 - Wake parameters carry only the room.
-- The wake result builds a ready-to-read wake context as one hidden reminder.
+- `PaperBoatWakeResult` carries optional `author: Option<PaperBoatAuthor>` (`PaperBoatAuthor::Operator { name }`) to distinguish operator-authored handoffs from spirit continuity.
+- `format_paper_boat_wake_context` builds a ready-to-read wake context with distinct orientation text for operator-authored boats versus lived spirit continuity.
 - The wake body clips at 6000 characters, and says how many characters it dropped.
 - An unboated memory raises a stale boat warning inside the wake context.
 - The warning lists each unboated memory by identifier and title, and tells the reader to recall them first.
 - The wake result says when the unboated list truncated.
 
-### cluster_wire (src/lib.rs, lines 236-274, 722-758, 1353-1447)
+### cluster_wire (src/lib.rs, lines 302-339, 895-931, 1621-1716)
 
 - Parameters carry the room, the operation, a dry run flag, an if-stale flag, and a cluster count that defaults to 8.
 - The operation text converts into a check request or a rebuild request.
@@ -240,13 +274,13 @@ Shared Host address constants. This module declares no types.
 - Telemetry shapes let a recall answer carry the same staleness numbers.
 - A unit fraction reader refuses a value that is not finite and between 0 and 1.
 
-### vault_recall_wire (src/lib.rs, lines 196-223)
+### vault_recall_wire (src/lib.rs, lines 256-300)
 
-- Parameters carry the room, the room directory, and the query.
-- All three must carry text. A blank value returns an invalid parameter error that names the field.
-- These parameters stay as they are. There is no domain request behind them.
+- Parameters carry the room, the room directory, the query, and an optional `limit`.
+- The room, directory, and query must carry text. A blank value returns an invalid parameter error that names the field.
+- These parameters convert into `vault::VaultRecallRequest`.
 
-### substrate_wire (src/lib.rs, lines 45-60, 2410-2435)
+### substrate_wire (src/lib.rs, lines 66-77, 2790-2809)
 
 - Health parameters carry a skip flag for embedding and a maximum backup age that defaults to 24 hours.
 - The backup age must be finite and above zero.

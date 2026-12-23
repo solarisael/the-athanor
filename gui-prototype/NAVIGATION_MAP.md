@@ -32,6 +32,7 @@ Escape closes the current overlay or moves outward through the drawer.
 | Family | Existing source or operation | Owner |
 |---|---|---|
 | Direct Chat | Room chat snapshot and operator chat submission | `chat.js` |
+| Continuity Actions | Record memory, fold paper boat, and stop session dialog | `continuity/index.js`, `sessions/index.js` |
 | Direct Status | Room identity, policies, health, and portable session status | `mechanics-live.js`, `sessions/index.js` |
 | Direct Memories | Selected room timeline and full memory read | `sediment/index.js` |
 | Hallway Thread | Inbox and bounded message reads | `hallways.js`, `board/hallway-messages.js` |

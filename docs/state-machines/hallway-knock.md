@@ -1,6 +1,6 @@
 # Hallway knock lifecycle
 
-Status: `census` (2026-11-06).
+Status: `ruled` (2026-12-23; store transitions and turn planner hardened in `crates/hearth/src/machines/`; adapter step and SQL trigger remain open).
 
 ## What it is
 
@@ -37,24 +37,24 @@ Two more states are derived and have no value:
 A partial unique index permits one current row for each hallway and room (`0021:30-32`).
 No current row means "deny" (`knocks.rs:422-427`).
 
-### Store and Host (`crates/origami/src/hallways/knocks.rs`, `crates/host/src/lifecycle.rs`)
+### Store, Hearth, and Host (`crates/origami/src/hallways/knocks.rs`, `crates/hearth/src/machines/`, `crates/host/src/lifecycle.rs`)
 
 The store writes the row and keeps no state.
 `HallwayKnockStatus` and `knock_step(status, event)` in `crates/hearth/src/machines/hallway_knock.rs` own every status move.
 The store calls `knock_step` before each UPDATE (`knocks.rs:121-135`). The pointer and the settle receipt carry `HallwayKnockStatus`.
-`HallwayKnockOutcome` is the settle request: `Started`, `Completed`, `Failed` (`hallway.rs:498-502`).
-`expire_overdue` (`knocks.rs:160-189`) closes every overdue row. `knock`, `claim`, and `settle` call it first, in its own transaction (ruling R4).
+`HallwayKnockOutcome` is the settle request: `Started`, `Completed`, `Failed` (`hallway.rs:499-503`).
+`expire_overdue` (`knocks.rs:163-189`) closes every overdue row. `knock`, `claim`, and `settle` call it first, in its own transaction (ruling R4).
 Each committed move becomes one `insula.transitions` row: machine `hallway_knock`, the event name from `KnockEvent::as_str`, and the presence whose call made the move (`akasha/src/hallway.rs`).
 A move that the sweep commits before a refusal is still recorded.
 
 The Host stores no knock state.
-`KnockPlan` (`lifecycle.rs:27-34`) is a pure decision on the adapter's flags: `lifecycle.rs:124-158`.
-It returns `deliver`, a list of settlements, and an optional failure.
-Its timers are 25 s for the start settle, 60 s for the turn start, and 25 s for the completion settle (`lifecycle.rs:135-146`).
+`plan_knock_turn` (`crates/hearth/src/machines/knock_turn.rs:40-69`) is the pure decision over `KnockTurnFacts` (`knock_turn.rs:14-24`). `crates/host/src/lifecycle.rs:129-145` delegates `LifecycleRequest::KnockPlan` directly to it.
+It returns `deliver`, a list of settlements (`KnockSettlement`, `knock_turn.rs:26-31`), and an optional failure (`KnockTurnPlan`, `knock_turn.rs:33-38`).
+Its timers are 25 s for the start settle (`START_SETTLE_LIMIT_MS`), 60 s for the turn start (`TURN_START_LIMIT_MS`), and 25 s for the completion settle (`COMPLETION_SETTLE_LIMIT_MS`), plus started-turn expiry when `expires_in_ms <= 0` (`knock_turn.rs:8-12`, `knock_turn.rs:73-96`).
 
 ### Adapter doorman (`adapters/omp/house-proof/knock.ts`)
 
-`KnockDoormanState` (`knock.ts:119-140`) holds the state in fields:
+`KnockDoormanState` (`knock.ts:120-141`) holds the state in fields:
 
 - `active`: the claimed knock pointer, or null.
 - `claiming`, `delivered`, `startSettled`, `turnStarted`, `turnEnded`, `settling`: phase latches.
@@ -81,28 +81,28 @@ No field names these states.
 | SQL | `started` → `completed` | same lines; `knock_step(_, Settle(Completed))` |
 | SQL | `claimed` (lease active)/`started` → `failed` | same lines; `knock_step(_, Settle(Failed))` |
 | SQL | same outcome and reason again → no move | `knocks.rs:818-826` |
-| Host | not delivered → `deliver` | `lifecycle.rs:132-134` |
-| Host | timer exceeded → `failure` | `lifecycle.rs:135-146` |
-| Host | flags → settlements | `lifecycle.rs:147-156` |
+| Hearth/Host | not delivered → `deliver` | `plan_knock_turn`, `knock_turn.rs:41-47` (delegated from `lifecycle.rs:129-145`) |
+| Hearth/Host | timer exceeded or started turn expired → `failure` | `turn_failure`, `knock_turn.rs:49-56`, `knock_turn.rs:73-96` |
+| Hearth/Host | flags → settlements | `plan_knock_turn`, `knock_turn.rs:58-68` |
 | Adapter | `Idle` → `Claiming` → `Claimed` | `tickDoorman`, `knock.ts:339-358` |
 | Adapter | `Claiming` → `Idle` (no knock, or error with backoff) | `knock.ts:356`, `knock.ts:360-381` |
-| Adapter | `Claimed` → `Delivered` | `deliverActiveKnock`, `knock.ts:252-264` |
+| Adapter | `Claimed` → `Delivered` | `deliverActiveKnock`, `knock.ts:246-264` |
 | Adapter | `Delivered` → `Started` (settle `started`) | `settleObservedTurn`, `knock.ts:307-310`; called at `knock.ts:265` |
-| Adapter | busy session: send interrupt | `interruptActiveTurn`, `knock.ts:220-245`; called at `knock.ts:266` |
-| Adapter | turn start observed | `noteHallwayKnockTurnStart`, `knock.ts:447-464`; called at `index.ts:812` (`message_start`) |
-| Adapter | `Started` → `Ended` | `noteHallwayKnockTurnEnd`, `knock.ts:466-479`; called at `index.ts:1083` (`agent_end`) |
+| Adapter | busy session: send interrupt | `interruptActiveTurn`, `knock.ts:219-244`; called at `knock.ts:266` |
+| Adapter | turn start observed | `noteHallwayKnockTurnStart`, `knock.ts:448-465`; called at `index.ts:1254` (`message_start`) |
+| Adapter | `Started` → `Ended` | `noteHallwayKnockTurnEnd`, `knock.ts:467-480`; called at `index.ts:1392` (`agent_end`) |
 | Adapter | `Ended` → `Idle` (settle `completed`) | `knock.ts:311` |
-| Adapter | any active state → `Idle` (settle `failed`) | `failActiveKnock`, `knock.ts:208-218`; called at `knock.ts:230`, `knock.ts:238`, `knock.ts:268`, `knock.ts:304`, `knock.ts:329`, `knock.ts:404`, `knock.ts:489` |
-| Adapter | session switch retires the old doorman | `knock.ts:399-409` |
-| Adapter | session stop | `stopHallwayKnockDoorman`, `knock.ts:481-491`; called at `index.ts:445` |
+| Adapter | any active state → `Idle` (settle `failed`) | `failActiveKnock`, `knock.ts:207-217`; called at `knock.ts:229`, `knock.ts:237`, `knock.ts:268`, `knock.ts:304`, `knock.ts:329`, `knock.ts:405`, `knock.ts:490` |
+| Adapter | session switch retires the old doorman | `knock.ts:400-410` |
+| Adapter | session stop | `stopHallwayKnockDoorman`, `knock.ts:482-492`; called at `index.ts:555` |
 
 The cross-layer links:
 
 - Adapter `Claimed` requires SQL `claimed` and its 30-second lease.
-- Adapter `Delivered` makes `KnockPlan` return `started` at once (`lifecycle.rs:152`). SQL `started` therefore means "delivered to OMP".
-- Adapter `Ended` makes `KnockPlan` return `completed`, which makes SQL `completed`.
+- Adapter `Delivered` makes `plan_knock_turn` return `started` at once (`knock_turn.rs:59-64`). SQL `started` therefore means "delivered to OMP".
+- Adapter `Ended` makes `plan_knock_turn` return `completed`, which makes SQL `completed`.
 - An adapter failure makes SQL `failed` when the Host answers. When the Host does not answer, the row waits for the sweep.
-- The Host refuses claims and settles when `KnockAutonomy` is off (`server.rs:1838-1841`). The adapter also reads the same variable (`knock.ts:385`).
+- The Host refuses claims and settles when `KnockAutonomy` is off (`server.rs:1767-1772`). The adapter also reads the same variable (`knock.ts:386`).
 
 ## Rules
 
@@ -120,7 +120,7 @@ The cross-layer links:
 | L10 | The adapter holds at most one active knock. | holds | `knock.ts:321-338` |
 | L11 | Every adapter state except `Idle` leaves within a bounded time. | holds | D4 fixed in `bfb4364`: a started turn fails at `expiresAt` (`hearth/src/machines/knock_turn.rs`) |
 | L12 | SQL `completed` means that the knock turn ran. | **broken in a race** (`unverified`) | See defect D6. |
-| L13 | The Hearth turn limits agree with the SQL CHECKs. | holds today | 20 and 10 at `hallway.rs:9-10` and `0031:28-37`; no read source checks the agreement |
+| L13 | The Hearth turn limits agree with the SQL CHECKs. | holds today | 20 and 10 at `hallway.rs:10-11` and `0031:28-37`; no read source checks the agreement |
 
 ## Defects
 
@@ -137,32 +137,32 @@ The cross-layer links:
   The adapter sends `expiresInMs`, the time left until the pointer's `expiresAt` (`knock.ts:283-296`).
   A turn that started and did not end fails when that time reaches zero (ruling R2).
 - **D5. A crash loses the active knock.**
-  The doorman state lives only in memory (`knockDoormen`, `knock.ts:146`).
+  The doorman state lives only in memory (`knockDoormen`, `knock.ts:147`).
   A `claimed` row becomes `Reclaimable` after 30 s, and the next claim injects it again (`knocks.rs:710`).
   A `started` row has no reclaim path. It fails at `expires_at`, 15 to 60 minutes later, and only when D2 permits.
-  A clean stop fails the knock at once (`knock.ts:489`).
+  A clean stop fails the knock at once (`knock.ts:490`).
 - **D6. The turn end is not bound to the knock id.**
-  `noteHallwayKnockTurnEnd` runs on every `agent_end` (`index.ts:1041-1084`). It checks only `state.active` (`knock.ts:468`).
+  `noteHallwayKnockTurnEnd` runs on every `agent_end` (`index.ts:1349-1393`). It checks only `state.active` (`knock.ts:469`).
   For a busy session, the `started` settle at `knock.ts:265` awaits two Host round trips before the interrupt at `knock.ts:266`.
   When the busy turn ends inside that window, `interruptSent` is false.
-  Lines `knock.ts:474-478` then treat that end as the knock turn, and the next plan settles `completed`.
-  The later `message_start` of the real knock turn returns early at `knock.ts:458`.
+  Lines `knock.ts:475-479` then treat that end as the knock turn, and the next plan settles `completed`.
+  The later `message_start` of the real knock turn returns early at `knock.ts:459`.
   `unverified`: this order comes from code reading. No test observed it.
 - **D7. SQL `started` records the delivery, not the turn start.**
-  `KnockPlan` returns `started` when `delivered` is true and `turnStarted` is false (`lifecycle.rs:152`).
+  `plan_knock_turn` returns `started` when `delivered` is true and `turn_started` is false (`knock_turn.rs:59-64`).
   `started_at` therefore holds the delivery time.
-  The 60-second "did not start" failure (`lifecycle.rs:139-141`) fires on a row that SQL already calls `started`.
+  The 60-second "did not start" failure (`knock_turn.rs:88-89`) fires on a row that SQL already calls `started`.
 - **D8. The adapter types permit contradictory combinations.**
-  `startSettled` with `delivered === false`, and `turnEnded` with `active === null`, are representable (`knock.ts:119-140`).
-  `clearActiveKnock` (`knock.ts:160-171`) keeps the phase latches consistent. It does not reset `settling`.
+  `startSettled` with `delivered === false`, and `turnEnded` with `active === null`, are representable (`knock.ts:120-141`).
+  `clearActiveKnock` (`knock.ts:161-172`) keeps the phase latches consistent. It does not reset `settling`.
 - **D9. Fixed in Rust.** The status vocabulary had no single type.
-  `HallwayKnockStatus` names all six values. The pointer and the settle receipt use it (`hallway.rs:469`, `hallway.rs:533`).
+  `HallwayKnockStatus` names all six values. The pointer and the settle receipt use it (`hallway.rs:470`, `hallway.rs:534`).
   The adapter keeps `status: string` (`knock.ts:28`). It never branches on the value.
 
 ## Target shape
 
-1. **Bend2 model.** Model the SQL machine, the `KnockPlan` decision, and the adapter machine, then prove L1 to L13.
-   The proof must fail on L1, L9, L11, and L12 against today's transitions; this shows that it catches real defects.
+1. **Bend2 model.** Model the SQL machine, `plan_knock_turn`, and the adapter machine, then prove L1 to L13.
+   L1, L9, and L11 already hold in today's store and turn planner; the proof must still fail on L12 until the adapter binds turn end to the knock turn (D6).
 2. **SQL and store (both owners).** Done for the store: `knock_step(status, event)` and `HallwayKnockStatus` are in `crates/hearth/src/machines/hallway_knock.rs`.
    `knocks.rs` calls `knock_step` before each UPDATE.
    Open: a SQL `BEFORE UPDATE` trigger on `hallway_knocks` that refuses every edge outside the same set.

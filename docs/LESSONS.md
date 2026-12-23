@@ -1,7 +1,6 @@
 # House Lessons
 
-Not re-verified at a6ab453.
-The 2026-10-04 census did not walk `crates/akasha`; claims below keep their earlier date.
+Status: current. Verified against the code at commit `cf940f2`.
 
 Lessons preserve reusable guidance in typed stores. They are not a second name for memories.
 
@@ -40,8 +39,8 @@ This is a packing rule, not a registry limit or proof that a page arrived whole.
 Keep each family-and-ID pair once in a file. One lesson can be in more than one file.
 The stage is in the file name, not in the line, because `stage` is a filter of the `lessons` organ.
 
-The 2026-11-23 split puts 266 lessons into the five files.
-It leaves out 9 lessons that do not apply to this repository:
+The five stage files hold 267 distinct lessons across `lessons/*.jsonl`.
+They leave out 9 lessons that do not apply to this repository:
 
 - Project lessons 70, 130, and 338 and coding lesson 98 describe code or a Windows host that no longer exist.
 - Project lesson 76 records an event, not a rule.
@@ -125,9 +124,9 @@ Follow it with the assignment on the next line. The nonproject form is `Athanor-
 
 Use this test:
 
-- “Would this still be correct in another repository using the same tools?” → coding lesson.
-- “Is this true because of this repository's architecture, client, deployment, naming, or history?” → project lesson.
-- “Did this happen?” → memory.
+- "Would this still be correct in another repository using the same tools?" -> coding lesson.
+- "Is this true because of this repository's architecture, client, deployment, naming, or history?" -> project lesson.
+- "Did this happen?" -> memory.
 
 ## Coding lesson contract
 
@@ -138,7 +137,7 @@ Write coding lessons through `remember` with `kind: "coding-lesson"`.
 | `title` | Stable, short lesson name |
 | `body` | The action, boundary, and reason |
 | `shape` | Compact retrieval taxonomy such as `process`, `testing`, `naming`, `tooling`, `security`, or `refusal` |
-| `scope` | `shared` or one room key; omitted scope defaults to `shared` |
+| `scope` | `"house"` or the caller's room key; omitted scope defaults to `"house"`. `"shared"` is refused (`crates/hearth/src/remember.rs:300-308`). |
 | `project` | Optional project label or provenance; it does not make a coding lesson project-exclusive |
 | `proofPattern` | Observable evidence that the rule was followed |
 | `triggerContext` | The operation, uncertainty, or decision boundary used to retrieve the lesson |
@@ -153,7 +152,7 @@ Example:
   "body": "A bundle is not verified by inspecting its build script. Build it, extract it into a clean temporary directory, and invoke the documented command from the documented working directory.",
   "kind": "coding-lesson",
   "shape": "testing",
-  "scope": "shared",
+  "scope": "house",
   "project": "the-athanor",
   "proofPattern": "The generated archive is extracted; required paths are asserted; the documented verifier exits successfully from the adapter directory.",
   "triggerContext": "Changing packaging, installers, archive layout, or release instructions.",
@@ -183,7 +182,7 @@ A coding lesson with `project` set remains a coding lesson. The project label im
 
 ## Writing, design, and audio lessons
 
-Writing lessons preserve a specific prose decision and its retrieval context. Avoid vague instructions such as “write better.” Name the register, sentence behavior, humor mechanism, or prohibited shape.
+Writing lessons preserve a specific prose decision and its retrieval context. Avoid vague instructions such as "write better." Name the register, sentence behavior, humor mechanism, or prohibited shape.
 
 Design lessons preserve reusable design-system taste: why a token, component, contract, or guideline is shaped the way it is, and when the rule should govern new work. Bind each one to a named design system. The catalogue itself is read through the `design_doc` organ and written through `design_doc_write`; a design lesson refers to those entries rather than replacing them.
 
@@ -224,13 +223,14 @@ Use the `lessons` organ when durable guidance matters to the current decision. A
 
 ### Automatic delivery in OMP
 
-The Host reads the lesson registry for each turn. Manual queries still find lessons outside the current mode.
+The Host reads the lesson registry for each turn (`crates/host/src/server/context_session/delivery.rs:1-166`).
+Manual queries still find lessons outside the current mode.
 
-- Set `alwaysOn` to true to pin a lesson. Each matching top-level turn gets the instruction, even when Jev selects nothing.
-- Add the `contextual` tag to let Jev choose the lesson. A pin takes precedence. If the judge is unavailable or inactive, the eligible candidates stay in order.
-- Use an approved trigger for a reminder or refusal when an action matches. A trigger alone adds no standing instruction. It can also guard a pinned or contextual lesson.
+Presence receives `"lessons": []` (`crates/host/src/server/context_session/assembly.rs:582`).
+Pinned and contextual lesson directives are no longer injected into Presence.
+Instead, `LessonPlan` emits native OMP TTSR guard `rules` only, built from lessons carrying the `ttsr-approved` tag.
 
-Use one or more of these exact tags to restrict automatic delivery:
+Use one or more exact mode tags to bind a guard to specific Recall modes:
 
 | Tag | Resolved mode |
 |---|---|
@@ -239,12 +239,16 @@ Use one or more of these exact tags to restrict automatic delivery:
 | `recall-mode:mixed` | Paladin |
 | `recall-mode:quiet` | Rogue |
 
-Warrior uses the mode it resolves for the turn. An unknown `recall-mode:` value excludes the lesson and produces a warning.
-Without mode tags, pins and contextual lessons apply in Work. Unrestricted triggers stay armed across modes.
-Workers receive native guards for the current mode. Their role lessons remain separate.
+An unknown `recall-mode:` value excludes the lesson and produces a warning.
 
-Presence reserves two of its 64 directives for identity and the response guard. Put the instruction in the first 1,000 characters of each lesson.
-More than 62 pins in one mode cause an explicit preparation error. Contextual lessons use the remaining slots. The Host warns when they do not fit.
+Mode filtering follows these exact rules (`delivery.rs:107-166`):
+
+- **`Conversation` and `Quiet`**: disarm all engineering-family (`coding`, `project`, `design`) triggers and all untagged (`modes.is_empty()`) triggers. Only non-engineering triggers explicitly tagged for that mode stay armed.
+- **`Mixed`**: keeps engineering-family triggers only on `tool` and `tool:*` scopes and strips `text` scopes so prose conversation is not interrupted. An engineering trigger with no remaining tool scope is dropped.
+- **`Work`**: admits untagged triggers and `recall-mode:work` triggers across all declared scopes.
+
+Workers stop after planning and receive native guards for the resolved mode; their role lessons remain separate.
+When a parent resolves `Auto` mode differently during preparation, `LessonPlan::corrected_rules` updates the active rules for that turn.
 
 ### Native guards
 
@@ -256,8 +260,9 @@ Use OMP `/omfg <complaint>` to author a new guard from an observed offense. Revi
 
 ## Familiar role lessons
 
-The sixteen named kittens and dragonlings receive their role lessons with every wake, resume included.
-Each one needs the `familiar-role:shared` tag and the tag of its role.
+Fourteen named role-tagged familiars in the static roster receive their role lessons with every wake, resume included (`crates/hearth/src/worker_lifecycle/familiar.rs`).
+Each roster familiar needs the `familiar-role:shared` tag and its role tag.
+In addition, `<room>-kitten` for any valid `RoomKey` (for example `kodo-kitten` or `kintsu-kitten`) is resolved dynamically and receives `familiar-role:shared` only, without editing the roster.
 The Host matches the exact agent definition name, not the spellbook lane.
 The match ignores ASCII letter case and surrounding whitespace.
 
@@ -268,9 +273,9 @@ The match ignores ASCII letter case and surrounding whitespace.
 | `familiar-role:tester` | `tempera-kitten`, `crisol-dragonling`, `burr-kitten` |
 | `familiar-role:verifier` | `prumo-kitten`, `fiel-dragonling`, `plumb-kitten` |
 | `familiar-role:builder` | `forja-kitten`, `lavra-dragonling` |
-| Shared tag only | `kintsu-kitten`, `kodo-kitten` |
+| Shared tag only (dynamic) | `<room>-kitten` for any valid `RoomKey` |
 
-Put these tags on coding lessons with the house scope or the room's scope.
+Put these tags on coding lessons with the `house` scope or the room's scope.
 At each wake, the Host reads every matching lesson with its complete body.
 The adapter inserts the latest complete lesson set once per provider context, with the lesson IDs.
 The lessons remain separate from wake messages, so earlier handoffs stay in context.
@@ -298,7 +303,7 @@ This table is a routing index only. The lesson bodies stay in PostgreSQL.
 
 ## Updating lessons
 
-`update_lesson` revises one coding, project, writing, or design lesson in place.
+`update_lesson` revises one coding, project, writing, or design lesson in place. `audio-lesson` is not yet supported by `update_lesson`.
 
 The request envelope is `{ kind, id, expectedTitle, patch }`. The guard requires:
 
@@ -314,7 +319,7 @@ Update a lesson when its rule keeps the same identity but its wording or typed m
 
 ## Deleting lessons
 
-`delete_lesson` permanently deletes exactly one coding, project, writing, or design lesson. It requires the numeric ID and exact current title.
+`delete_lesson` permanently deletes exactly one coding, project, writing, or design lesson. `audio-lesson` is not yet supported by `delete_lesson`. It requires the numeric ID and exact current title.
 
 Use deletion for an obsolete rule that should no longer remain recoverable in the active lesson store. For consolidation, update and verify the surviving lesson first, then delete the redundant row.
 
@@ -324,10 +329,10 @@ Deletion is not a bulk-cleanup mechanism.
 
 After importing lessons:
 
-1. retrieve several distinctive shapes;
-2. retrieve project names and exact lesson titles;
-3. confirm shared and room scopes;
-4. confirm project-only constraints did not become global craft;
-5. inspect proof patterns and trigger contexts;
-6. confirm copied prose became actionable atomic rules;
-7. confirm the original source path remains available where exact evidence matters.
+1. Retrieve several distinctive shapes.
+2. Retrieve project names and exact lesson titles.
+3. Confirm `house` and room scopes.
+4. Confirm project-only constraints did not become global craft.
+5. Inspect proof patterns and trigger contexts.
+6. Confirm copied prose became actionable atomic rules.
+7. Confirm the original source path remains available where exact evidence matters.

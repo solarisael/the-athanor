@@ -1,7 +1,6 @@
 # Athanor Retrieval
 
-Not re-verified at a6ab453.
-The 2026-10-04 census did not walk `crates/akasha`; claims below keep their earlier date.
+Status: current. Verified against the code at commit `cf940f2`.
 
 A House retrieves the smallest useful evidence surface for the current turn while preserving source, scope, and authority.
 
@@ -15,7 +14,7 @@ Use `recall` when older context matters or either person is uncertain:
 
 > Check the House before answering; I think we decided this already.
 
-Sharp queries work best. Use distinctive terms, dates, entities, project names, or exact phrases. Follow returned taxonomy, threads, and related candidates when the first viewport reveals a nearby trail.
+Use sharp queries with distinctive terms, dates, entities, project names, or exact phrases. Follow returned taxonomy, threads, and related candidates when the first viewport reveals a nearby trail.
 
 The evidence viewport depends on the active storage profile.
 
@@ -48,9 +47,7 @@ Vault can return:
 - exact-content and matching-field reasons;
 - bounded source excerpts.
 
-AKASHA can additionally return canon, named entities, thread candidates,
-semantic and direct-content memory chunks, dates, taxonomy, cluster resonance,
-authority, lifecycle state, and suppression reasons.
+AKASHA can also return canon, named entities, thread candidates, semantic and direct-content memory chunks, dates, taxonomy, cluster resonance, authority, lifecycle state, and suppression reasons.
 
 AKASHA removes casual English and Portuguese filler from lexical query terms.
 It also removes recognized keyboard laughter.
@@ -67,8 +64,7 @@ Both passes use the same scope, floor, and limits.
 Retry hits identify their pass in the evidence.
 A retry failure preserves lexical results and adds a warning.
 
-Treat the cited source as evidence. Relevance selects a viewport; it does not
-change the source's authority.
+Treat the cited source as evidence. Relevance selects a viewport; it does not change the source's authority.
 
 ### Manual read limits
 
@@ -86,18 +82,20 @@ Orihon search uses its limit for candidates.
 Its provider byte limits still apply.
 Automatic context budgets, panel pagination budgets, access checks, and transport byte limits remain in place.
 
-
 ## Automatic retrieval
 
-The adapter can retrieve room context before the model answers. The core merges bounded streams:
+The Host prepares automatic room context before the model answers and delivers it through two cache-safe channels (`adapters/omp/index.ts`, `crates/host/src/server/context_session/assembly.rs`):
 
-1. pinned room context;
-2. named entities supported by the room and shared House indexes;
-3. lexical thread matches;
-4. deferred candidates prefetched from the prior turn;
-5. semantic memory chunks.
+1. **Channel 1 (`system_prompt_appendix`)**: carries mode-invariant standing context. It includes room identity, optional `presence-pulse.md`, the standing operator card, and the wake snapshot (paper boat, quest board, and Anamnesis wake). OMP appends it in `before_agent_start`, with an idempotent `before_provider_request` backstop for idle wakes (`chat-say`, knock, restart, and after-handoff). Because Channel 1 stays mode-invariant and avoids per-call message re-splicing, provider prompt caches stay valid across mode changes.
+2. **Channel 2 (`turn_message`)**: carries per-turn observational context. It merges the Work-mode note, keyword notes, Hallway bells, automatic Recall notes, and automatic Work-mode Orihon notes. The Host deduplicates `turn_message` by SHA-256 hash against the previous turn (`crates/host/src/server/context_session/render.rs`). OMP delivers it in `before_agent_start`, or stages it for `before_provider_request` on idle wakes.
 
-Candidates are fused, deduplicated, and trimmed to a context budget.
+Before querying the store, the Host builds deterministic query-plan candidates (`crates/host/src/server/context_session/recall.rs`).
+The planner reads the prompt, up to three preceding turns, the active project, the working-set query, and recognized entities.
+Outside Quiet mode, when candidate plans disagree, the Host asks Jev (`JudgmentRequest::RecallPlan`) to choose the plan within the turn deadline.
+If Jev is unavailable or times out, the Host keeps the deterministic fallback plan.
+
+When automatic AKASHA Recall runs, the Host can also request an optional Jev reranking sidecar by setting `rerank_candidate_top_k: 64` (`0` disables the sidecar).
+The sidecar runs only when the room's `jevRecall` grant is approved in `active` or `shadow` mode.
 Automatic AKASHA Recall applies age decay with a default base half-life of 15 days.
 Reviewed durability can slow this decay.
 The age weight affects candidate ranking before Jev's contextual judgment.
@@ -107,6 +105,22 @@ Subject continuity can change the query and the context supplied to Jev.
 Retrieval does not refresh memory timestamps.
 
 Casual acknowledgments, operational commands, and low-information chatter can retrieve nothing. Explicit `recall` remains broader than the automatic viewport.
+
+### Recall mode ranking profiles
+
+AKASHA applies one ranking profile for each Recall mode (`crates/akasha/src/recall/profile.rs`).
+A profile reorders scored candidates and breaks ties inside a canon exactness tier.
+It never selects or drops a row, and all modes stay flat when the room gate is off.
+
+| Mode | Canon kind lift (2.0x) | Memory type lift (1.5x) | Recency lift (< 30 days) |
+|---|---|---|---|
+| `conversation` | `person`, `ritual`, `mythology`, `alter` | `narrative`, `relationship` | `1.1x` |
+| `work` | `project`, `role`, `preference` | `decision`, `technical` | `1.0x` (none) |
+| `mixed` | none (flat) | none (flat) | `1.0x` (none) |
+| `quiet` | none (flat) | none (flat) | `1.0x` (none) |
+
+`quiet` also skips proactive automatic retrieval.
+A manual `recall` call defaults to `mixed` when no mode is supplied.
 
 ## Query routing
 
@@ -124,32 +138,100 @@ Entity resolution is data-backed. Capitalization alone does not establish identi
 
 ### Vault
 
-Vault searches configured operator-controlled roots directly. It parses
-Markdown into heading-addressed sections, JSON into pointer-addressed records,
-JSONL line by line, and eligible text into bounded chunks.
+Vault searches configured operator-controlled roots directly. It parses Markdown into heading-addressed sections, JSON into pointer-addressed records, JSONL line by line, and eligible text into bounded chunks.
 
 Its native lanes are:
 
-- field-aware BM25F over relative path, title, heading, structured keys, tags,
-  metadata, and body;
-- direct exact-content matching for identifiers, filenames, symbols, UUIDs,
-  quoted strings, and errors.
+- field-aware BM25F over relative path, title, heading, structured keys, tags, metadata, and body;
+- direct exact-content matching for identifiers, filenames, symbols, UUIDs, quoted strings, and errors.
 
-The scanner applies configured limits and ignore patterns, honors each root's
-top-level `.gitignore`, skips common generated and secret-bearing paths, and
-does not follow symlinks. The in-memory index is derived and briefly cached;
-files remain authoritative. Missing embeddings do not weaken lexical Vault
-retrieval because embeddings are not a Vault requirement.
+The scanner applies configured limits and ignore patterns, honors each root's top-level `.gitignore`, skips common generated and secret-bearing paths, and does not follow symlinks. The in-memory index is derived and briefly cached; files remain authoritative. Missing embeddings do not weaken lexical Vault retrieval because embeddings are not a Vault requirement.
 
 ### AKASHA
 
-AKASHA uses PostgreSQL source lanes for full-text and trigram search, direct
-content, named entities and aliases, dates, threads, taxonomy, typed lessons,
-pgvector semantic search, controlled lexical expansion, and cluster resonance.
+AKASHA uses PostgreSQL source lanes for full-text and trigram search, direct content, named entities and aliases, dates, threads, taxonomy, typed lessons, pgvector semantic search, controlled lexical expansion, and cluster resonance.
 
-AKASHA source failures are explicit diagnostics. An absent substrate selects
-Vault; a configured but unhealthy substrate reports degraded AKASHA rather than
-silently changing authority profiles.
+The direct-content lane runs as a three-stage hybrid pipeline (`crates/akasha/src/recall/content_lane.rs`):
+
+1. **Stage 1 (PostgreSQL scoped scan)**: applies transaction-local `SET LOCAL` planner settings (`parallel_tuple_cost = 0`) and scans active `(chunk_id, body)` rows. Single-pattern queries keep SQL `c.body ILIKE $3` so rare one-term lookups still use `memory_chunks_body_trgm`. Multi-pattern queries omit `ILIKE` from SQL and enforce room, lifecycle, type, and operator scope strictly in PostgreSQL.
+2. **Stage 2 (off-reactor Rust filter)**: runs inside `tokio::task::spawn_blocking` with scoped worker threads. It applies deduplicated SIMD `ILIKE` matching and Rust `pg_trgm`-compatible `word_similarity` with a safety margin. When zero candidates survive, the lane returns with no second query.
+3. **Stage 3 (PostgreSQL hydration)**: hydrates and verifies surviving chunk IDs in the same transaction with PostgreSQL `word_similarity` and all scope guards, preserving exact database collation and tie-breaking. Above 256 surviving candidates, Stage 3 passes exact ASCII Rust scores through `unnest` and still computes PostgreSQL `word_similarity` for non-ASCII or near-threshold rows.
+
+AKASHA source failures are explicit diagnostics. An absent substrate selects Vault; a configured but unhealthy substrate reports degraded AKASHA rather than silently changing authority profiles.
+
+## Orihon conversation archive
+
+Orihon records and navigates archived room conversations across three modes controlled by `/orihon`:
+
+- `off`: disables Orihon capture and live view folding.
+- `log`: records archived turns for explicit `orihon` searches and child-log inspection.
+- `fold`: compacts archived turns into a live `<chat>` view using `orihon_folder` (`crates/akasha/src/orihon_folder/`). It uses a local loopback Ollama endpoint (`http://127.0.0.1:11434`, `/orihon fold local MODEL:TAG`). It also supports a hosted gateway (`/orihon fold hosted [@role|provider/model]`).
+
+Tool availability follows the active mode without churning tool schemas mid-turn:
+
+- `orihon` stays active in every mode.
+- `zoom`, `date`, and `unfold` activate in OMP only during live `fold` mode, reconciled on session attach and `/orihon` mode changes to protect tool-definition caching.
+- Outside live `fold` mode, the Host refuses `zoom(id, n)`, `zoom(id, 1, rawOffset)`, and `date(id)` with `orihon_not_live`.
+- `zoom(name)` opens a task child's log in both `log` and `fold` modes.
+
+On top-level `work`-mode turns with a Recall refresh query, the Host runs bounded automatic Orihon navigation (`crates/host/src/server/context_session/orihon.rs`).
+It excludes the current session and attaches matching archived notes to Channel 2 (`turn_message`).
+
+## Operator axis and operator canon
+
+Memories and canon enforce operator visibility in SQL before ordering and before `LIMIT`.
+
+### Memory visibility (`ScopeFilter`)
+
+Every memory retrieval lane shares `ScopeFilter` (`crates/akasha/src/recall/scope.rs`).
+Memories carry `operator` and `scope` (`company`, `up`, or `private`).
+A reader sees rows with `operator IS NULL`, rows with `scope = 'company'`, and the reader's own rows.
+A reader also sees `up` rows when the reader's unit contains the writer's unit and `reader.rank > writer.rank`.
+The `up` check runs as an uncorrelated `ARRAY(SELECT ...)` InitPlan so PostgreSQL keeps parallel scan plans.
+Visible rows never expose hidden `superseded_by` successors.
+
+### Operator canon (First Pass)
+
+Migration `0048_operator_canon.sql` places `named_entities` on the operator axis:
+
+- Adds `subject` (foreign key to `operators(key)`), `scope` (`company`, `up`, or `private`), and `min_elevation`.
+- Replaces active uniqueness with `(room, COALESCE(subject, ''), name)` so two subjects can hold the same active fact name in one room.
+- Restricts `substrate_refresh_semantic_vocabulary_sources()` to active canon rows with `scope = 'company'`.
+
+The shipped First Pass enforces `subject IS NULL OR scope = 'company' OR subject = reader` (`crates/akasha/src/canon_scope.rs`).
+That predicate covers direct reads, lineage projection (`superseded_by` and `supersedes`), Recall, and entity resolution.
+In Recall's canon lane (`crates/akasha/src/recall/mod.rs`), a person fact enters Tier 1 only when the query mentions its subject's key or display name.
+Tier 0 whole-phrase exact matches and Tier 2 summary matches still apply.
+
+The Host stamps its configured `operator` key onto `Recall`, `CanonRead`, `CanonWrite`, and `EntityResolve` (`crates/host/src/organ/mod.rs`).
+It also stamps `operator` onto memory writes (`Remember` for `memory`, `MemoryThreadJoin`, `MemoryThreadLeave`, and `MemoryAmend`).
+
+### Standing operator card
+
+On session open and frame rotation, the Host loads active, `weighty` canon facts for the Host operator (`crates/akasha/src/operator_card.rs`).
+It reads those rows from the session room and `house` (`crates/host/src/server/context_session/materials.rs`).
+Each row enters Presence continuity with ID `operator-card:<id>` and renders into Channel 1 (`system_prompt_appendix`), including in `quiet` mode.
+The card holds at most 40 rows and 4096 characters, appending a truncation notice when a limit cuts the list.
+
+### Registration and canon tools
+
+Register units and operators with `athanor-substrate operator-register` (`crates/akasha/src/operator_registry.rs`, `crates/akasha/src/main.rs`).
+The command is idempotent and refuses to move an existing operator to a different unit. No Host tool registers operators.
+
+`canon_read` accepts an optional `subject` (`adapters/omp/house-proof/tools.ts`, `crates/hearth/src/canon.rs`):
+
+- `subject` alone lists visible facts for that subject across the session room and `house`.
+- `subject` with `name` reads one fact about that subject.
+- `id` never combines with `subject`.
+
+`canon_write` accepts optional `subject` and `scope` (`company` or `private`):
+
+- With `subject` and no `scope`, `scope` defaults to `private`.
+- Only the subject can write a `private` fact; any registered operator can write a `company` fact.
+- A write with `subject` requires a Host-configured operator.
+
+OMEGA canon `scope: "up"` and `minElevation` remain deferred and are refused in the First Pass (`crates/hearth/src/canon.rs`).
+Read [`history/2026-12-23-OPERATOR_CANON_DESIGN.md`](./history/2026-12-23-OPERATOR_CANON_DESIGN.md) for the deferred OMEGA design provenance.
 
 ## Ordered continuity
 
@@ -256,7 +338,6 @@ The receipt shows `wasMember` for each memory.
 The receipt names only memories that the caller can read.
 The tool does not change titles or bodies.
 Use `thread_memories` to add a memory to the thread again. The archive row stays.
-
 
 ## Authority
 
@@ -366,20 +447,16 @@ Cross-room retrieval requires a deliberate room name or exact memory address. A 
 
 When retrieval misses:
 
-1. use explicit `recall` rather than relying on automatic context;
-2. retry with one to three distinctive names, dates, identifiers, or project
-   terms;
-3. inspect matched and missing terms, reasons, source scope, and warnings;
-4. verify the room and active Vault or AKASHA profile;
-5. in Vault, verify `vaultRoots`, ignore rules, file eligibility, and scan
-   limits;
-6. in AKASHA, inspect substrate health, authority suppression, and source-lane
-   diagnostics;
-7. fetch the exact source when the viewport gives a path;
-8. record an evaluation fixture only after the intended authority is known.
+1. Use explicit `recall` rather than relying on automatic context.
+2. Retry with one to three distinctive names, dates, identifiers, or project terms.
+3. Inspect matched and missing terms, reasons, source scope, and warnings.
+4. Verify the room and active Vault or AKASHA profile.
+5. In Vault, verify `vaultRoots`, ignore rules, file eligibility, and scan limits.
+6. In AKASHA, inspect substrate health, authority suppression, and source-lane diagnostics.
+7. Fetch the exact source when the viewport gives a path.
+8. Record an evaluation fixture only after the intended authority is known.
 
-A miss can mean query mismatch, ignored or ineligible files, scan limits,
-indexing lag, scope, authority suppression, source failure, or true absence.
+A miss can mean query mismatch, ignored or ineligible files, scan limits, indexing lag, scope, authority suppression, source failure, or true absence.
 Diagnostics and attributed results distinguish those cases.
 
 ## Public evaluation

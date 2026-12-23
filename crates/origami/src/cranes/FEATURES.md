@@ -1,8 +1,5 @@
 # origami::cranes
 
-Not re-verified at a6ab453.
-The 2026-10-04 census did not walk `crates/origami/src/cranes`; claims below keep their earlier date.
-
 Movement with a destination. A crane carries a pointer, never a body.
 
 ### outbox
@@ -58,6 +55,7 @@ Movement with a destination. A crane carries a pointer, never a body.
 
 ### delivery
 
-Not re-verified at a6ab453; `crates/origami` (`src/cranes/delivery.rs`) would decide:
-
-- `cranes::delivery` walks the crane shapes above. The outbox never calls back into it.
+- `DeliveryService::serve` (`src/cranes/delivery.rs`) runs the crane delivery loop for one House lifetime: it claims due outbox rows, publishes them to JetStream, consumes receipts, records receipts in PostgreSQL, and acknowledges messages.
+- `publish_once` returns `PublishOutcome` (`Idle`, `Published`, `RetryScheduled`, or `DeadLettered`).
+- `consume_once` returns `ConsumeOutcome` (`Idle`, `Received`, `ReceiptReplay`, `DeadLettered`, or `RetryRequested`).
+- The outbox never calls back into `delivery`.

@@ -1,13 +1,13 @@
 # athanor-install
 
-The native installer and the managed runtime for Windows. It builds the one exe, `athanor.exe`. Every mode is a door of that binary.
+The native installer and the managed runtime for the House. It builds the single executable (`athanor` on Linux, `athanor.exe` on Windows). Every mode is a door of that binary. Windows owns the native installer and Windows service host; Linux resolves roots through XDG state directories (`src/layout.rs`) and shuts the Host down cleanly on `SIGINT` or `SIGTERM` (`src/app.rs`).
 
 ### installer
 
 `src/installer.rs`. Install, upgrade, rollback, and removal. Every public entry takes the operation lock first.
 
 - **Install and upgrade.** `install` validates the manifest, resolves and validates the House configuration, runs the preflight, then refuses a version that is already active.
-- **Install order.** It creates the directories, restricts the access list, writes a missing room state file under its own rooms root, backs up the database, and imports a legacy tree once. It then stops the service, stages the release, verifies it, renames it into place, and verifies it again. Next it copies the manager binary, writes the configuration, the secrets, and the pointers, and migrates the database. Last, it installs and starts the service, waits for readiness, then writes the operator integration (`installer.rs:235-340`).
+- **Install order.** It creates the directories, restricts the access list, writes a missing room state file under its own rooms root, backs up the database, and imports a legacy tree once. It then stops the service, stages the release, verifies it, renames it into place, and verifies it again. Next it copies the manager binary, writes the configuration, the secrets, and the pointers, and migrates the database. Last, it installs and starts the service, waits for readiness, then writes the operator integration (`installer.rs:315-420`).
 - **Staged activation.** Artifacts land in a hidden staging directory, then move with one rename. Verification runs before the rename and again after it.
 - **Failed install.** A failure restores the prior installation and reports both the original error and every restoration failure. Nothing is silently half applied.
 - **Restore order.** The restore replaces the pointers, then the database, then the configuration and the secrets, then the remaining files. It removes the failed release, then restores or removes the service.
@@ -25,7 +25,7 @@ The native installer and the managed runtime for Windows. It builds the one exe,
 - **Memory ownership.** Each room accepts an optional `operator` key.
   Installation and startup validate the key through `OperatorKey`.
   The desktop Host receives that key and does not derive it from the room-state display name.
-- **Operator integration.** `write_operator_integration` writes the client projection, restricts it to the operator, then registers the loader. The projection holds one `hostUrl` for the House and a `rooms` map, not one endpoint per room (`installer.rs:1316-1340`; `omp.rs:14-22`).
+- **Operator integration.** `write_operator_integration` writes the client projection, restricts it to the operator, then registers the loader. The projection holds one `hostUrl` for the House and a `rooms` map, not one endpoint per room (`installer.rs:1434-1460`; `omp.rs:14-22`).
 - **Legacy import.** `import_legacy_once` runs one time. A marker file stops every later attempt.
 - **Uninstall and purge.** `uninstall` stops and removes the service, unregisters the loader, removes the client directory, then removes the program tree. `purge` adds the data tree and demands explicit confirmation.
 - **Pointer lineage.** Reads and writes refuse an unsafe version and refuse a previous version equal to the active one.
@@ -56,9 +56,9 @@ The native installer and the managed runtime for Windows. It builds the one exe,
 - **Verified kill.** The supervisor refuses to kill a name it does not own. It never touches an unverified process identifier.
 - **Graceful stop.** On Windows it sends a break event to the process group of the child.
 - **Readiness.** A child is ready when a loopback port accepts a connection, or when a readiness file exists. A stale readiness file is removed before the spawn.
-- **`runtime_plan`.** It builds the child list: PostgreSQL first, in managed mode only, then NATS with JetStream. The list holds nothing else (`supervisor.rs:417-459`).
+- **`runtime_plan`.** It builds the child list: PostgreSQL first, in managed mode only, then NATS with JetStream. The list holds nothing else (`supervisor.rs:432-475`).
 - **Plan validation.** It requires loopback addresses, an absolute rooms root, at least one room, safe and unique room keys, and unique ports that avoid the database and broker ports.
-- **No Host children.** The supervisor starts no Host. `app.rs` builds one `HostConfig` for each room and serves every room in one Host process (`app.rs:30-58,85-134`). See [app](#app).
+- **No Host children.** The supervisor starts no Host. `app.rs` builds `(host::HouseConfig, host::RoomSource::Spirits { seed, factory })` through `host_rooms()` and serves every active room in one Host process (`app.rs:38-109,178-179`). See [app](#app).
 - **`prepare_service_console`.** It ignores console control events, so a break sent to a child never stops the service.
 
 ### harness
@@ -72,7 +72,7 @@ The native installer and the managed runtime for Windows. It builds the one exe,
 - **Ownership.** `owner.rs` keeps every child handle. Before it spawns a keeper it tries the room's `omp-keeper.lock`; a lock another process holds is reported as running with the detail `held by another owner`, and nothing is spawned. It starts, stops, and restarts one harness by identifier, and it reports one status for each declared harness: running with its process identifier, stopped, or failed with its detail. A stop waits 15 seconds, then reports the child is still alive.
 - **Shutdown.** `shutdown` stops every child this app owns and reports each child that does not stop cleanly.
 - **Control.** `control.rs` binds a loopback socket on an ephemeral port. It reads one JSON line for each connection, validates it, checks the token, then dispatches List, Start, Stop, or Restart (`control.rs:31-42,66-118`).
-- **Control reach.** The control token is random for each run, and the app never prints or exports it (`app.rs:92`; `config.rs:254-260`). `CONTROL_TOKEN_ENV` and `CONTROL_ADDR_ENV` exist, but no code in the repository reads them (`control.rs:17-18`). Under `athanor start` the readiness JSON goes to a null stdout (`cli/start.rs:121`).
+- **Control reach.** The control token is random for each run, and the app never prints or exports it (`app.rs:157`; `config.rs:265-271`). `CONTROL_TOKEN_ENV` and `CONTROL_ADDR_ENV` exist, but no code in the repository reads them (`control.rs:18-19`). Under `athanor start` the readiness JSON goes to a null stdout (`cli/start.rs:139-141`).
 
 ### native_runtime
 
@@ -156,11 +156,16 @@ The native installer and the managed runtime for Windows. It builds the one exe,
 
 ### cli
 
-`src/cli/`. The one exe's doors. `athanor.exe` with no arguments is the Host; the first argument names every other mode.
+`src/cli/`. The single executable's doors. Running `athanor` with no arguments starts the Host; the first argument names every other mode (`cli/mod.rs:48-84`).
 
 - **Modes.** `status`, `start`, `keeper`, `chat`, `deploy`, and `doctor` provide the main operator commands.
+  `summon`, `retire`, `rename`, `move`, and `spirits` manage rooms in the PostgreSQL spirit record and room folders.
+  `launch-session` runs a Host-prepared one-use terminal relaunch from a launch manifest (`cli/launch.rs`).
   `install`, `update`, `install-omp-adapter`, `rollback-omp-adapter`, `rollback`, `uninstall`, and `purge` provide installation operations.
   `service` runs under the Windows service manager. `help` lists the modes.
+- **`summon`, `retire`, `rename`, and `spirits`.** `cli/spirits.rs` edits table `spirits` and notifies the running Host on `athanor_spirits`: `summon ROOM SPIRIT --operator NAME` adds a room and prepares its folder, `retire ROOM` retires a room so the Host closes it, `rename OLD NEW [--spirit NAME]` renames a room that has not woken, and `spirits` prints active rooms as JSON.
+- **`move`.** `cli/room_move.rs` moves a room out of `roomsRoot` into `<dataRoot>/rooms/<room>` (`--file NAME`, `--offline`), so the running Host rebuilds the room at its installed path.
+- **`launch-session`.** `cli/launch.rs` accepts `--manifest FILE`, validates and deletes the one-use manifest, strips `ATHANOR_KEEPER_INSTANCE_ID`, applies the room and profile environment, and launches the target program.
 - **`status`.** One JSON matrix. Each component reports installed, running, reachable, and healthy, or `null` when the mode has no honest way to know. The service is read through `sc query`; PostgreSQL, NATS, and Ollama through their ports; the Host through its port and its room health route; each registered keeper through its lock. `missing` lists what the House needs and does not have; `elevationRequired` lists the part of `missing` that needs administrator rights.
 - **`start`.** Starts only what `status` reports missing, in order. The service starts only with `--service`, through `sc start`; a denied start is the typed refusal `needs_elevation` and exit code 3. PostgreSQL and NATS are waited for after the service. The Host starts detached and is waited for on its port. Keepers are never started; the report names the command.
 - **`deploy`.** `prepare` runs the source deployment driver with `-PrepareOnly`.
@@ -180,26 +185,27 @@ The native installer and the managed runtime for Windows. It builds the one exe,
 
 ### app
 
-`src/app.rs`. The Host start order. `athanor.exe` with no arguments runs `app::run` (`cli/mod.rs:38-57`).
+`src/app.rs`. The Host start order. Running `athanor` with no arguments runs `app::run` (`cli/mod.rs:48-55`).
 
-- **Start order.** `run` takes these steps in order (`app.rs:85-134`):
-  1. It builds the install layout from the environment.
-  2. It reads and validates `runtime.json` and the secrets.
-  3. It calls `service::ensure_running`. On Windows, this waits until the service runs and the PostgreSQL and NATS ports accept. On other platforms, it waits only for the two ports.
-  4. It loads `harnesses.json` one time.
-  5. It draws a random control token.
-  6. On Windows, it installs a console control handler.
+- **Start order.** `run` takes these steps in order (`app.rs:142-217`):
+  1. It initializes tracing to stderr.
+  2. It builds the install layout from the environment (`InstallLayout::from_environment`).
+  3. It reads and validates `runtime.json` and the secrets (requiring installed NATS credentials).
+  4. It calls `service::ensure_running`. On Windows, this waits until the service runs and the PostgreSQL and NATS ports accept. On other platforms, it waits only for the two ports.
+  5. It loads `harnesses.json` one time, draws a random control token, and attaches the cutover state root.
+  6. On Windows, it installs a console control handler (`console_control`, `app.rs:115-132`).
   7. It binds the control server on `127.0.0.1:0`.
-  8. It calls `host::start` with one `HostConfig` for each room.
+  8. It calls `host_rooms(&layout, &config, &secrets)` (`app.rs:76-109`) to build `(host::HouseConfig, host::RoomSource::Spirits { seed, factory })`, then starts the Host with `host::start(house, rooms)` (`app.rs:178-179`).
   9. It starts each `autoStart` harness in file order. It collects each failure and continues.
-  10. It prints the readiness JSON to stdout, then waits on the Host. On Unix, it also waits for SIGINT or SIGTERM.
-- **`ensure_running` on Windows.** It starts the service one time when the service is stopped. It fails when the service is still stopped after the request. Readiness means the service runs and both ports connect within 90 seconds (`service.rs:40-111`).
-- **`ensure_running` on other platforms.** The operating system's service manager starts PostgreSQL and NATS, for example systemd. `ensure_running` waits until both ports connect within 90 seconds. It writes a progress line every 5 seconds (`service.rs:365-418`).
-- **Database probe.** `ensure_running` always probes the configured database port, also when the database mode is external (`service.rs:40-111,365-418`).
-- **Rooms.** One Host process serves every room on `127.0.0.1:hostPort` with one bearer token. [`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md#31-one-process-many-rooms) lists the source of every `HostConfig` field (`app.rs:30-58`).
-- **Waits.** The Host waits for the service. Harnesses start only after `host::start` returns. A harness start does not wait for that harness to be ready (`app.rs:88,104-113`).
-- **Shutdown.** When `RunOwner` drops, it shuts the harnesses down. On Windows, a Ctrl, close, logoff, or shutdown event shuts the owner down, and the process exits with 0 (`app.rs:60-75,95-102`). On Unix, SIGINT or SIGTERM shuts the Host down. The process exits after the Host stops (`app.rs:163-193`).
-- **Other platforms.** The service mode is Windows only (`service.rs:360-363`). See [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#3-linux-today).
+  10. It prints the readiness JSON to stdout, then waits on the Host. On Unix, `wait_for_stop_signal` listens for `SIGINT` or `SIGTERM` and calls `host.shutdown()` (`app.rs:221-250`).
+- **`RoomPlaces` and `host_rooms`.** `RoomPlaces` (`app.rs:38-72`) resolves each room's paths: a room under `<dataRoot>/rooms/<room>` stores Host state in `host/` and points `house_dir` at `<roomsRoot>/house`; a legacy room under `<roomsRoot>/<room>` stores Host state in `<dataRoot>/state/host/<room>` with `house_dir: None`. `host_rooms()` builds the shared `host::HouseConfig`, turns `runtime.json` rooms into the initial `seed`, and supplies a `RoomFactory` closure so the Host opens rooms dynamically from PostgreSQL `spirits`.
+- **`ensure_running` on Windows.** It starts the service one time when the service is stopped. It fails when the service is still stopped after the request. Readiness means the service runs and both ports connect within 90 seconds (`service.rs:39-111`).
+- **`ensure_running` on other platforms.** The operating system's service manager starts PostgreSQL and NATS, such as systemd. `ensure_running` waits until both ports connect within 90 seconds. It writes a progress line every 5 seconds (`service.rs:369-422`).
+- **Database probe.** `ensure_running` always probes the configured database port, also when the database mode is external (`service.rs:39-111,369-422`).
+- **Rooms.** One Host process serves every active room on `127.0.0.1:hostPort` with one bearer token. [`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md#31-one-process-many-rooms) lists the source of every `HostConfig` field (`app.rs:38-109`).
+- **Waits.** The Host waits for the service. Harnesses start only after `host::start` returns. A harness start does not wait for that harness to be ready (`app.rs:154,178-190`).
+- **Shutdown.** When `RunOwner` drops, it shuts the harnesses down (`app.rs:134-140`). On Windows, a Ctrl, close, logoff, or shutdown event shuts the owner down, and the process exits with 0 (`app.rs:115-132,163-176`). On Unix, `SIGINT` or `SIGTERM` shuts the Host down through `wait_for_stop_signal`, and `RunOwner` then stops owned harnesses (`app.rs:212-250`).
+- **Other platforms.** The service mode is Windows only (`service.rs:361-364`). See [`LIMITATIONS.md`](../../docs/LIMITATIONS.md#3-linux-today).
 
 ### endpoints
 

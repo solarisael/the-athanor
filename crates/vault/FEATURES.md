@@ -1,8 +1,5 @@
 # vault
 
-Not re-verified at a6ab453.
-The 2026-10-04 census did not walk `crates/vault`; claims below keep their earlier date.
-
 Vault retrieval without a database. The configured files stay the authority. One request builds its whole index in memory.
 
 ### BM25F scoring
@@ -78,7 +75,7 @@ Vault retrieval without a database. The configured files stay the authority. One
 ### the recall door
 
 - `recall` is the only public function of the crate.
-- It takes the room directory, the room name, and the query.
+- `VaultRecallRequest` takes `room_dir`, `room`, `query`, and an optional `limit: Option<NonZeroU32>` that overrides `vaultMaxResults` for that call.
 - An empty query, a relative directory, or a name that differs from the directory name gives an error with a code.
 - The room directory must be a plain directory, and never a symbolic link.
 - One call builds the config, the index, and the ranking. Nothing survives the call.

@@ -1,139 +1,135 @@
 # Limitations
 
-Status: current. Verified against the code at commit `a6ab453` on 2026-10-04. Each limit names the code that imposes it. The architecture that these limits belong to is in [`ARCHITECTURE.md`](./ARCHITECTURE.md). The work that removes them is in [`ROADMAP.md`](./ROADMAP.md).
-
-The earlier Windows repairs were deployed after isolated verification.
-The Host API 2 cutover is source-verified and awaits deployment.
-Pulse's separate proxy installation was verified on 2026-10-04.
+Status: current. Verified against source at commit `cf940f2` (2026-12-23).
+The Host runs API version `3` (`HOST_API_VERSION = 3`) with 53 SQL migrations (`0001` through `0053_spells.sql`; `hearth::SUBSTRATE_SCHEMA_VERSION = 51`).
+Each limit names the code that imposes it.
+Runtime ownership lives in [Architecture](./ARCHITECTURE.md).
+Planned work lives in [Roadmap](./ROADMAP.md).
 
 ## 1. Supported install
 
-- The only supported target is Windows 11 x64 with OMP as the harness. The release manifest requires platform `windows-x64` (`crates/athanor-install/src/manifest.rs:104-106`). The release workflow has two jobs. The `windows-x64` job builds the installer. The `linux-x64` job builds only a Linux Host archive, without an installer (`.github/workflows/release.yml`).
-- Installation requires Administrator (`installer/athanor.iss:17`).
-- The installer bundles PostgreSQL 18.4-2, pgvector 0.8.6, and NATS 2.14.4 (`installer/dependencies.json`). It needs no WSL, Python, Bun, Cargo, or Rust at run time.
-- The installer does not carry the Pulse window. `scripts/install-pulse.ps1` builds and places `pulse.exe` separately (`scripts/install-pulse.ps1:18-61`).
-- The product version is `0.7.2` (`package.json:3`). Older labels such as `0.9.6` and `1.0.0-rc.3` are history.
+- The supported installer target is Windows 11 x64 with OMP as the bundled harness. The release manifest requires `windows-x64` (`crates/athanor-install/src/manifest.rs`). The release workflow runs two jobs: `windows-x64` builds the installer, and `linux-x64` builds a Linux Host archive without an installer (`.github/workflows/release.yml`).
+- Windows installation requires Administrator privileges (`installer/athanor.iss`).
+- The Windows installer bundles PostgreSQL 18.4-2, pgvector 0.8.6, and NATS 2.14.4 (`installer/dependencies.json`). It needs no WSL, Python, Bun, Cargo, or Rust at run time.
+- The installer does not bundle Pulse. `scripts/install-pulse.ps1` builds and places `pulse.exe` separately.
+- The product version is `0.7.2` (`package.json`). Older labels such as `0.9.6` and `1.0.0-rc.3` are history.
 
-## 2. Other platforms
+## 2. Other platforms and harnesses
 
-| Platform | State |
+| Target | State |
 |---|---|
 | Windows 11 x64 | installer target and reference workstation |
-| Windows 10 x64 | installer target, not re-proved for the current source |
-| Linux | the substrate, Host, adapter, and keeper are portable in source; `athanor` starts the Host, see 3 |
+| Windows 10 x64 | installer target, not separately re-proved |
+| Linux x64 | Host, substrate, keeper, and adapters run in source and CI (`rust-linux`, `house-mcp`, `adapter-core`); release CI ships a Host archive without an installer |
 | macOS | unsupported |
-| Harnesses other than OMP | unsupported; the adapter registry refuses any `driver` field (`crates/athanor-install/src/harness/config.rs:44-45`) |
+| Non-OMP harnesses | source-supported through `adapters/house-mcp` (50 stdio MCP tools), `adapters/antigravity` (hooks and room wiring), and shared `adapters/core`; not bundled in the Windows installer |
+
+In `harnesses.json`, the legacy `driver` field is rejected by name (`crates/athanor-install/src/harness/config.rs:44-45`).
+That refusal exists because `athanor keeper` replaced the old in-Host supervision driver, not to block non-OMP harnesses.
+Non-OMP harnesses connect directly to the Host through `adapters/house-mcp` and `adapters/antigravity` without registering a `driver`.
 
 ## 3. Linux today
 
-- `athanor` with no arguments starts the Host for every room on one port. It does not start PostgreSQL or NATS. The service manager must start them first, for example systemd (`crates/athanor-install/src/service.rs:365-418`).
-- `athanor` waits up to 90 seconds for the PostgreSQL and NATS ports. SIGINT or SIGTERM stops the Host cleanly (`crates/athanor-install/src/app.rs:163-193`).
-- `athanor start` is not ported. It expects the Windows service (`crates/athanor-install/src/cli/start.rs:132-162`).
-- Pulse (`athanor-pulse`) is not proved on Linux. Its build needs system libraries that the Host does not use, for example `dbus-1`. Cargo commands without `-p` or `--workspace` skip it (`Cargo.toml:19`).
-- The installed OMP loader requires platform `windows-x64` and `USERPROFILE` (`adapters/omp/installed-loader.ts:376,565`). A Linux session must load `adapters/omp/index.ts` directly.
-- Fixed Windows paths remain in the Pulse launchers. The adapter no longer discovers substrate or broker processes.
-- The service, the installer, ACL hardening, and the release are Windows only. Off Windows, ACL hardening reports success and does nothing (`crates/athanor-install/src/boundaries.rs:377-380,431-435`).
-- The keeper lock does not exclude a second keeper off Windows, and a kill reaches only the direct child (`crates/omp-keeper/src/keeper.rs:82-87,128-136`).
-
-The substrate has run on Linux before: the organ matrix of 2026-08-30 ran on a NixOS laptop. That run used hand-written units, not this code path.
+- `athanor` with no arguments starts the Host for every active room on one port. It does not start PostgreSQL or NATS; the system service manager (such as systemd) starts them first (`crates/athanor-install/src/service.rs:365-418`).
+- `athanor` polls PostgreSQL and NATS loopback ports for up to 90 seconds. `SIGINT` or `SIGTERM` stops the Host cleanly (`crates/athanor-install/src/app.rs`).
+- `athanor` resolves Linux roots from the executable directory and `$XDG_STATE_HOME/athanor` (else `$HOME/.local/state/athanor`), unless both `ATHANOR_PROGRAM_ROOT` and `ATHANOR_DATA_ROOT` are set (`crates/athanor-install/src/layout.rs`).
+- `athanor start` expects the Windows service and is not ported to Linux (`crates/athanor-install/src/cli/start.rs`).
+- Pulse (`athanor-pulse`) is not proved on Linux and requires desktop system libraries such as `dbus-1`. Default Cargo commands exclude it (`Cargo.toml`).
+- The installed OMP loader requires `windows-x64` and `USERPROFILE` (`adapters/omp/installed-loader.ts`). Linux OMP sessions load `adapters/omp/index.ts` directly.
+- Fixed Windows paths remain in `gui-prototype/serve.ts` and `gui-leptos-trial/serve.ts`.
+- Managed service dispatch, installer flows, ACL hardening, and Inno Setup packaging are Windows-only. Off Windows, ACL hardening returns success without changing permissions (`crates/athanor-install/src/boundaries.rs`).
+- The keeper lock does not exclude a second keeper off Windows, and termination reaches only the direct child (`crates/omp-keeper/src/keeper.rs`).
 
 ## 4. Identity
 
-- No person identity exists anywhere. One bearer token serves every room of a House and proves reach, not identity (`crates/host/src/house.rs:205-234`; `server.rs:282,301-323`).
-- A chat say is `{room, text, say_id}`. The Host stamps `author_name` from the room file's single `operator` (`crates/protocol/src/host.rs:743-748`; `crates/host/src/surface.rs:85`). Two people in one room get the same name.
-- `CommandMeta` has `sender_room`, `sender_spirit`, and `sender_session`, and no `sender_operator`. `sender_session` is caller-chosen (`protocol/src/host.rs:789-809`; `server.rs:2567-2581`).
-- Each room has one operator. Native room state owns the current identity. A shared bearer still does not prove person-level authority.
-- The boat door names `Sol` unless the room supplies `handoff-door.md`. This remains OMP presentation text.
-- Pulse has no login. The proxy injects the shared bearer for any local caller (`serve.ts:60-63`; `gui-desktop/src/proxy.rs:99`).
+- The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) models `units` (`ltree`) and `operators` and filters memory and canon visibility before retrieval (`crates/akasha/src/recall/scope.rs`, `crates/akasha/src/canon_scope.rs`).
+- Per-request human login and person-level authentication remain unbuilt. One bearer token serves every room of a House and proves local reach, not person identity (`crates/host/src/house.rs`, `server.rs`).
+- A chat say carries `{room, text, say_id}`. The Host stamps `author_name` from the room's single `operator` (`crates/protocol/src/host.rs`, `crates/host/src/surface.rs`). Two people sharing one room receive the same author name.
+- `CommandMeta` carries `sender_room`, `sender_spirit`, and `sender_session`, with no `sender_operator`. `sender_session` stays caller-chosen.
+- Pulse has no login. Both proxies inject the shared House bearer for any allowed local caller (`gui-prototype/serve.ts`, `gui-desktop/src/proxy.rs`).
+- The OMP boat door names `Sol` unless the room provides `handoff-door.md`.
 
 ## 5. Rooms and sessions
 
-- One Host process serves every room. Pulse selects configured rooms and keeps one room active per page lifecycle.
-- The installer has no room-add command and refuses an already-installed version (`crates/athanor-install/src/installer.rs:217-223`; `cli/manage.rs:32-134`). Manual configuration does not require a new release. [Add a room](../INSTALL.md#add-a-room) lists the configuration surfaces and the remaining procedure gaps.
-- Bounded chat and draft checkpoints survive Host restart. Corrupt checkpoints refuse room startup.
-- Pulse lists registered sessions and exposes their offered controls. New session creation and arbitrary saved-history selection remain unavailable.
-- Pulse mirrors only chat-born turns. Turns typed in the OMP terminal never enter the ring.
-- With no logged-in Windows user, only PostgreSQL and NATS run. The Host, the keepers, OMP, and Pulse are user processes (`cli/start.rs:119-125`; `harness/config.rs:25-29`).
+- One Host process serves every active room. Pulse selects configured rooms and keeps one room active per page lifecycle.
+- Live room management uses `athanor summon`, `athanor retire`, `athanor rename`, `athanor move`, and `athanor spirits`. Each command updates table `spirits` (`0051_spirits.sql`) and notifies the running Host via `NOTIFY athanor_spirits`, requiring no new release or Host restart.
+- The Windows installer still refuses an already-installed version (`crates/athanor-install/src/installer.rs`) and never writes `harnesses.json`.
+- Bounded chat and draft checkpoints survive Host restart (`crates/host/src/chat.rs`). Corrupt checkpoints refuse room startup.
+- Pulse lists registered sessions and forwards bounded session controls, but creating new sessions or selecting arbitrary saved histories stays unavailable.
+- Pulse mirrors only chat-born turns. Turns typed directly in the OMP terminal do not enter the chat ring.
+- With no logged-in Windows user, only PostgreSQL and NATS run. The Host, keepers, OMP, and Pulse run as user processes.
 
 ## 6. Network
 
-- Everything binds loopback. The Host refuses a non-loopback bind (`crates/host/src/config.rs:92-120`). The adapter refuses a non-loopback Host URL (`host.ts:88-90`). Both proxies bind `127.0.0.1`.
-- No TLS anywhere. A public door needs a TLS reverse proxy in front of the Pulse proxy.
-- The Pulse guard was installed and verified on 2026-10-04. It checks canonical loopback Host and Origin headers. It provides neither operator authentication nor a public-network deployment policy. The desktop webview still has no CSP.
-- `/health` is unauthenticated and exposes `state_hash`, version, sequence, and Insula health (`server.rs:252,261-275`).
-- The bearer is checked once at the WebSocket upgrade. Frames are not re-authenticated (`server.rs:282,432-483`).
-- The harness control door cannot be reached from outside the Host process. Its token is random per run and never exported (`app.rs:92`; `harness/control.rs:17-18`).
+- Every listener binds loopback. The Host refuses non-loopback addresses (`crates/host/src/config.rs`), adapters refuse non-loopback Host URLs (`adapters/omp/house-proof/host.ts`), and both Pulse proxies bind `127.0.0.1`.
+- No TLS exists inside the House. Remote access requires a separate TLS reverse proxy and external authentication.
+- The Pulse proxy guard verifies canonical loopback `Host` and `Origin` headers and rejects cross-site Fetch Metadata. It does not provide operator login or a public-network security policy. The desktop webview has no CSP.
+- `GET /health` is unauthenticated and reports `state_hash`, version, `hostApi`, sequence, and Insula health (`crates/host/src/server.rs`).
+- WebSocket authentication runs once at upgrade; later frames are not re-authenticated.
+- The harness control door uses a per-run random token that is never exported outside the Host process (`crates/athanor-install/src/app.rs`, `harness/control.rs`).
 
 ## 7. Doors that need the Host
 
-All House tool operations now require the Host.
-The adapter does not fall back to a substrate child when the Host is absent.
-Local lineage diagnostics and OMP-specific guards remain local.
+All House tool operations require a running Host.
+Adapters never fall back to spawning substrate children when the Host is absent.
+Local lineage diagnostics (`kitten_lineage_status`) and OMP-local hooks remain inside the adapter.
 
 Vault retrieval runs through the Host without PostgreSQL.
-AKASHA failures remain explicit, and optional embedding failures preserve lexical retrieval.
-The generic organ boundary does not make every native write idempotent.
-Unknown write outcomes require reconciliation before retry.
+AKASHA errors return explicit refusals, and embedding outages degrade cleanly to lexical retrieval.
+The generic `OrganCall` door does not make every native write idempotent; unknown write outcomes require reconciliation before retry.
 
-## 8. Known defects in the current code
+## 8. Known defects and surface gaps
 
-- Conversation logging refuses directories outside its configured room before writing.
-- `room/state` returns every presence `session` and `operator` to any bearer holder (`surface.rs:118-121,133`).
-- Memory timeline and by-ID reads enforce the configured room plus House commons. Foreign filters and IDs receive refusals.
-- Pulse's chat route writes a turn. The serving header now describes the proxy boundary accurately.
-- Pulse uses observed mechanics and retention data. Typed configuration mutation, GIGA review, and worker lineage still need GUI contracts.
-
-[`BUGS.md`](../BUGS.md) tracks each of these.
+- `POST /room/<room>/athanor/v1/room/state` returns every active presence `session`, `spirit`, and `operator` for the room to any bearer holder (`crates/host/src/surface.rs:124-127`).
+- Pulse still lacks Host write contracts for lessons, canon edits, Docket writes, Hallway posts, GIGA review, worker lineage, and typed configuration updates.
+- Open runtime and evaluation defects—including Recall latency tails under load, long-session compaction drift, and lesson-trigger error measurement—stay tracked in [BUGS.md](../BUGS.md).
 
 ## 9. Retrieval boundary
 
-The House retrieves bounded evidence. It does not load an entire archive into every prompt.
-
-Automatic retrieval is narrower than explicit `recall`. Low-information turns may retrieve nothing. Explicit recall remains available for deliberate archive investigation.
-
-Semantic proximity is a candidate signal, not factual authority. Important answers follow the cited source and its authority state. Imported corporate or project documents require an explicit source-precedence policy.
+The House retrieves bounded evidence instead of loading an entire archive into every prompt.
+Automatic retrieval is narrower than explicit `recall`, and low-information turns may retrieve nothing.
+Semantic proximity signals relevance, never factual authority.
+Imported external corpora require an explicit source-precedence policy.
 
 ## 10. Context-budget boundary
 
-The adapter bounds each context organ independently. Room context, tool schemas, a fresh paper boat, Anamnesis counsel, active lessons, automatic recall, canon, thread neighbors, directives, and growth nudges each have their own rules. No single coordinator assigns one turn budget across all of them. Several valid organs can stack into a context surface larger than a short task warrants.
+Each context organ bounds itself independently.
+Room identity, tool schemas, paper boat, Anamnesis, lessons, automatic Recall, operator card, thread neighbors, directives, and nudges each use separate rules.
+No single turn-level budget coordinator allocates tokens across all of them.
 
-The Athanor has not established that retrieval and continuity reduce total input tokens or total task cost against a no-Athanor baseline. Treat net efficiency as an evaluation question, not a product claim.
+The Athanor has not yet published a controlled baseline proving net input-token savings or task-cost reduction against a no-Athanor run.
+Treat net efficiency as an open evaluation question; see [Evidence](./EVIDENCE.md).
 
 ## 11. Memory boundary
 
-The Athanor is not indiscriminate transcript storage. Durable memory is deliberate by default.
-
-- Events and realizations belong in memories.
-- Transferable engineering rules belong in coding lessons.
-- Project-bound rules belong in project lessons.
-- Current state can supersede older current state.
-- Narrative history remains recoverable.
-- Secrets belong in a secret manager, never in memory.
-
-The Athanor can preserve a wrong interpretation if an operator or agent records it. Correction and supersession make the trail repairable. They do not remove the need for judgment.
+Durable memory is deliberate by default, not indiscriminate transcript capture.
+Events belong in memories, transferable rules in coding lessons, and project rules in project lessons.
+Secrets belong in a secret manager, never in memory.
+Corrections, supersession, and memory amendments make mistakes repairable, but they do not replace human judgment.
 
 ## 12. Identity boundary
 
-The House preserves and loads an identity contract. It does not prove metaphysical identity, consciousness, or equivalence between model providers.
-
-A room keeps names, voice, commitments, corrections, and shared history across model changes. Different models express the same contract with different capability, style, or reliability.
-
-Identity prose is co-authored. The installer does not manufacture intimacy or a personality on the operator's behalf. A personality package is starting material. A model or LoRA is a replaceable body, not proof of identity.
+The House preserves and loads an identity contract.
+It does not prove metaphysical identity, consciousness, or behavioral equivalence across model providers.
+Identity prose is co-authored; the installer never manufactures a personality on the operator's behalf.
 
 ## 13. Provider boundary
 
-A local House does not make the model provider local. Context sent to a hosted model is processed under that provider's terms.
-
-Local embeddings keep archive vectorization off a hosted service. They do not prevent selected memory context from reaching the active model provider.
-
-The Athanor cannot remove provider rate limits, model policies, outages, or capability differences. Several OMP sessions on one subscription share that subscription's limits.
+A local House does not make a hosted model provider local.
+Selected context sent to a hosted model remains subject to that provider's terms and rate limits.
+Local embeddings keep archive vectorization off hosted APIs, but retrieved passages still enter the active model prompt.
 
 ## 14. Organizational boundary
 
-The room model is not an enterprise authorization system. The `house` scope is one shared commons with no per-source permissions. Authorization does not run before retrieval and ranking.
+The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) enforces pre-retrieval visibility across `units` (`ltree`) and `operators` for memories and canon.
+It is not yet a complete multi-tenant enterprise authorization system.
 
-A central multi-user deployment requires tenant, team, project, and private scopes; authorization filtering before ranking; source provenance and versioning; retention and deletion policy; auditability; administrative controls; tested connectors. Do not place a company's private corpus behind shared retrieval until those controls exist and are verified. See the OMEGA section of [`ROADMAP.md`](./ROADMAP.md).
+Per-request human login, tenant isolation, role-based access control, key hierarchy, source-connector ACLs, retention policies, and cross-House federation remain unbuilt.
+Do not expose a company's multi-user private corpus behind the single House bearer until those controls ship and pass verification.
+See [OMEGA](./ROADMAP.md#omega-organization-layer).
 
 ## 15. Non-goals
 
-The Athanor does not replace Git for source history, a secret manager for credentials, object storage for large binaries, human judgment over consequential memories and lessons, the AI harness that executes models and tools, or knowledge interfaces such as Obsidian. The House coordinates continuity and retrieval across those systems.
+The Athanor does not replace Git, secret managers, object storage, or external editors such as Obsidian.
+It also does not replace the AI harness or human judgment over consequential writes.
+The House coordinates continuity and retrieval across them.

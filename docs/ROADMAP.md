@@ -1,334 +1,215 @@
 # Roadmap
 
-Status: release work with explicit source and deployment states.
+Status: verified against source at commit `cf940f2` (2026-12-23).
+The Host runs API version `3` (`HOST_API_VERSION = 3`) with 53 SQL migrations (`0001` through `0053_spells.sql`; `hearth::SUBSTRATE_SCHEMA_VERSION = 51`).
 
-The Windows repairs were deployed after their isolated verification.
-The Host API 2 cutover is verified in source and awaits deployment.
-Pulse's local proxy guard was installed separately on 2026-10-04.
-
-This page separates completed source work from remaining release work.
+This page separates shipped source work from planned milestones.
 Read [Architecture](./ARCHITECTURE.md) for runtime ownership.
 Read [Limitations](./LIMITATIONS.md) for current constraints.
 Read [Vocabulary](./VOCABULARY.md) for names and [Evidence](./EVIDENCE.md) for measured results.
 
-The product version is `0.7.2` (`package.json:3`). The labels `0.9.6`, `0.11.0`, and `1.0.0-rc.3` are history. They are numerically above the current version, so do not read them as progress.
+The product version is `0.7.2` (`package.json`).
+Older labels such as `0.9.6`, `0.11.0`, and `1.0.0-rc.3` are history; do not read them as progress.
 
 ## Status guide
 
-Each row on this page has exactly one of these states.
+Each row uses one of these states:
 
 | State | Meaning |
 |---|---|
-| Built | A census row confirms the code at `a6ab453`. Any later work is named in the row. |
-| Partly built | A census row confirms some of the code. The row names the missing part. |
-| Planned | The roadmap includes the work. No code exists for it. |
-| Specified | An accepted technical contract exists. No code exists for it. |
-| Research | The idea needs product and safety work before a contract. |
-| Parked | The work is kept, but it is not part of the active product. |
-| Not re-verified | The census did not reach the code that decides the state. The row names that crate. |
+| Built | Verified in live source at `cf940f2`. |
+| Partly built | One or more slices are verified in source; the row names what remains. |
+| Planned | Accepted roadmap direction with no runtime implementation yet. |
+| Specified | Accepted written contract exists; implementation has not started. |
+| Research | Needs product and safety design before a contract. |
+| Parked | Kept outside the active release path. |
 
-A Built or Partly built state is a census result for one slice. It does not mean that the full promise is delivered or that its benefit is measured.
+A Built state confirms implemented code for that slice. It does not claim unmeasured end-to-end quality; see [Evidence](./EVIDENCE.md).
 
 ## Feature map
 
 | Feature | Promise | State | Evidence and remaining work |
 |---|---|---|---|
-| GIGA Hippocampus Stage 1 | Notice possible memories and lessons, then keep them non-authoritative until review | Built | Seven `giga_*` tools, including review and promote (`adapters/omp/house-proof/tools.ts:1377-1575`). Off unless `ATHANOR_GIGA_ENABLED=1` (`giga.ts:107-108`). Useful classification, consolidation, and later benefit are not proved. |
-| Curios | Keep selected hunches until later context makes them meaningful | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. Automatic resurfacing is Planned. |
-| GIGA Striatum | Keep the right reviewed lessons warm while a work state persists | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. The nearest census row is the adapter lesson bridge (`adapters/omp/index.ts:1033-1056`). Learned work-state behavior is Planned after Docket, shadow first. |
-| Web operator surface | Show House state and send chat through a loopback proxy (`serve.ts` or `pulse.exe`) | Built | Not read-only: the allow-list includes `/live/chat/say` (`gui-prototype/live-routes.json:15`; `chat.js:146`). See [Pulse](./ARCHITECTURE.md#6-pulse). Login and authenticated writes are Planned. |
-| Athanor Host | Give clients authenticated snapshots, deltas, and resync | Built | Host API 2 adds shared context, judgments, room mutations, and native organ execution. Source and isolated runtime proofs pass. Deployment remains pending. |
-| Session Recall Policy | Make proactive retrieval visible and mode-aware | Built | `crates/host/src/policy.rs:130-347`; `recall_policy` tool (`tools.ts:1176`). |
-| GIGA integrity and refinement transactions | Build candidates from explicit fresh evidence and compare predicted outcomes with observed results | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. |
-| PostgreSQL outbox and NATS delivery | Deliver bounded opaque pointers with explicit duplicate windows and durable PostgreSQL idempotency | Partly built | Host `DeliveryService` (`crates/host/src/house.rs:235-248`). The Host also consumes Hallway post projections from JetStream (`server.rs:2855-2894`). The substrate outbox is not re-verified at `a6ab453`; deciding crate: `crates/akasha`. |
-| Paper Boat sleep, wake, and delivery receipt | Commit the boat and outbox together, wake from PostgreSQL, and show only sanitized receipt metadata | Partly built | `sleep` closes Presence, then calls the substrate `paper_boat_sleep`, with backup on by default (`tools.ts:996`). `wake` calls `paper_boat_wake`. The single-transaction commit is not re-verified at `a6ab453`; deciding crates: `crates/origami`, `crates/akasha`. |
-| Presence and restart | Keep a session oriented across close, reopen, process restart, and resumed work | Partly built | Presence reloads from PostgreSQL (`server.rs:1129-1133`). Generated-turn origins (`adapters/omp/house-proof/turn-origin.ts:7-29`). Host session attribution is not re-verified at `a6ab453`; deciding crate: `crates/host`. |
-| Worker routing and familiars | Carry bounded work through room-owned lanes with evidence of its disposition | Built | Every receipt carries `executed: false` and a `spawnPacket` (`crates/host/src/routing/dispatch.rs:176-177,440-456`). Linking execution and evidence to Docket attempts is Planned. |
-| Dynamic model and room execution | Choose local or hosted model bodies for workers, familiars, reflections, and live room dialogue | Partly built | Fixed `model_role` per lane (`crates/host/src/routing.rs:100-157`). Room default through `pi.setModel` (`tools.ts:1222,1278`). Dynamic routing is not built. |
-| Incremental Prolog/Datalog derivations | Index code changes in the background and answer common queries from precomputed authorized relations | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. A census grep found no code row; that does not prove absence. |
-| Lean-backed lesson obligations | Check selected invariants inside a resource-limited wrapper | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. |
-| GIGA Cingulate | Detect workflow divergence and missing proof before a regression is accepted | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. Depends on reliable lifecycle and outcome evidence. |
-| Bounded e-graph/egglog normalization | Canonicalize one small typed IR under reviewed rewrites | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. |
-| Optional Z3 backend | Check SMT-shaped obligations and keep formulas, counterexamples, and inconclusive outcomes | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. |
-| Bounded SyGuS repair | Synthesize small approved functions from reviewed grammars, then test and canary them | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. |
-| Proof-guided repair trajectories | Feed counterexamples into bounded repair and keep reviewed trajectories for offline training | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. |
-| Optional Wasmtime sandbox | Run compatible untrusted helpers with empty default capabilities and hard limits | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: none found. |
-| pgvector HNSW boundary | Keep semantic search in pgvector until a measured ceiling | Partly built | pgvector 0.8.6 is pinned (`crates/athanor-install/src/manifest.rs:11-13`; `installer/dependencies.json:1-28`). The HNSW index is not re-verified at `a6ab453`; deciding crate: `crates/akasha`. |
-| In-world Godot client | Preserve the spatial presentation specification | Parked | The payload carries no Godot (`build-native-release.ps1:146-167`). The client lives in the private repository `solarisael/athanor-godot`, not re-verified. |
-| Companion room sovereignty | Let governing companions create child rooms inside constitutional grants | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: not named by the census. The installer has no room-add command. Manual configuration exists; see [Add a room](../INSTALL.md#add-a-room). |
-| Companion-authored models | Let companions start governed local model or LoRA training with lineage, evaluation, and rollback | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: not named by the census. |
-| BM25F lexical retrieval | Rank structured memory fields with a field-aware sparse baseline | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. |
-| Nemotron-controlled lexical bridge | Expand through at most three stored concepts into a lower-priority BM25F lane | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. |
-| Learned-sparse retrieval successor | Add a local learned lexical model only if measured misses justify it | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. The model choice is open. |
-| Vault file-authoritative retrieval | Search attributed local files without PostgreSQL or a second truth store | Partly built | `recall` calls the substrate `recall/vault_recall` (`adapters/omp/house-proof/recall.ts:150`). Running without PostgreSQL is not re-verified at `a6ab453`; deciding crate: `crates/vault`. |
-| Hallway | Let private rooms share messages and state without merging identities | Built | Seven `hallway_*` tools (`tools.ts:1596-1776`). Bell projection (`crates/host/src/server/context_session/assembly.rs:341-402`). Knock doorman (`knock.ts:73-440`). Idle and headless recipient delivery is Planned. |
-| OMEGA | Give organizations shared knowledge with separate company, team, and personal spirits | Planned | Of 18 OMEGA items, 4 are Built, 3 Partly built, 10 Planned, and 1 Not re-verified. No person identity exists; see [Identity](./LIMITATIONS.md#4-identity). See [OMEGA](#omega-organization-layer). |
-| ANON | Use dedicated remote compute without leaving job content in the service | Planned | Not built. Every runtime address must be loopback (`crates/athanor-install/src/supervisor.rs:250-265`). The census found no attestation code. See [ANON](#anon-execution-policy). |
-| Relay | Borrow remote compute while durable storage stays with the operator | Planned | Not built. Every runtime address must be loopback (`supervisor.rs:250-265`), and the adapter refuses a non-loopback Host URL (`adapters/omp/house-proof/host.ts:87-90`). See [Relay](#relay-processing-route). |
-| Group rooms | Give an approved chatroom its own queryable spirit and shared memory | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: not named by the census. Related limit: one Pulse process serves one room, see [Rooms and sessions](./LIMITATIONS.md#5-rooms-and-sessions). |
-| Embodied rooms | Add approved voice, avatar, expression, and room packages | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: not named by the census. |
-| Typed signed marketplace | Distribute personality seeds, presentation packages, models, and skills with provenance, permissions, revocation, and rollback | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: not named by the census. |
+| Athanor Host (API 3) | Serve all rooms of a House on loopback with snapshots, deltas, context preparation, judgments, and native organs | Built | `crates/host/`, `HOST_API_VERSION = 3`, 53 SQL migrations (`0001`–`0053_spells.sql`). |
+| Dynamic rooms (`spirits`) | Open, rebuild, rename, move, and retire rooms live without Host restart or new release | Built | `0051_spirits.sql`, `NOTIFY athanor_spirits`, `athanor summon`/`retire`/`rename`/`move`/`spirits` (`crates/host/src/house.rs`, `crates/athanor-install/src/cli/spirits.rs`). |
+| Multi-harness adapters | Connect OMP, MCP harnesses, and Antigravity to the same Host boundary | Built | `adapters/omp` (64 tools), `adapters/house-mcp` (50 stdio MCP tools), `adapters/antigravity` (hooks and room wiring), shared `adapters/core`. Three Bun CI jobs (`omp`, `house-mcp`, `adapter-core`) plus `rust-linux`. |
+| Spells runtime and `locust-swarm` | Run reusable House workflows with portable capability tiers, deterministic proof checking, and longitudinal eval scorecards | Built | `0053_spells.sql`, [Spells](./SPELLS.md), `evals/spells/locust-swarm/baseline.json` (live 3-trial `Allow` baseline at `9a5ece8`). Additional spells (`#45`–`#55`, `#77`) are Planned. |
+| Formal `spell_gate` verification (Bend + Lean) | Prove pure spell state transitions and eval verdict laws and emit the verified runtime module | Built | `laws/spell_gate/{LAWS,spell_gate,PROOF}.bend`, `laws/spell_gate/gate.mjs`, `adapters/core/src/spell-gate.ts`. Verified on every push in CI with Bend `2.0.41` and Lean `v4.34.0` (`.github/workflows/ci.yml`). |
+| Orihon live fold tree | Maintain an append-only conversation book with a live binary tree of one-line summary nodes | Built | `crates/origami/src/orihon/live/`, `crates/akasha/src/orihon_folder/`, `orihon`/`zoom`/`date`/`unfold` tools. |
+| PostgreSQL spellbooks and worker routing | Store shared `house` and per-room familiar spellbooks and return validated `spawnPacket` receipts | Built | `0049_spellbook_pages.sql`, `SpellbookWrite`, `crates/host/src/routing/`. Linking worker execution receipts to Docket attempts is Planned. |
+| BM25F lexical retrieval | Rank structured memory and chunk fields with a field-aware sparse baseline | Built | `0009_bm25f_memory_search.sql`, `crates/akasha/src/bm25f.rs`, `crates/akasha/src/recall/bm25f_candidates.rs`. |
+| Semantic vocabulary bridge | Expand recall through company-visible stored vocabulary into a secondary BM25F lane | Built | `semantic_vocabulary` (`crates/akasha/src/canon.rs`, `crates/akasha/src/main.rs` `semantic-vocabulary-refresh`). |
+| Vault file-authoritative retrieval | Search attributed local files without PostgreSQL or a second truth store | Partly built | `crates/vault/` and the Host execute Vault recall without PostgreSQL. A Vault-only installer profile remains Planned. |
+| Session Recall Policy and memory amendments | Keep proactive retrieval visible and amend memories without losing older authority | Built | `crates/host/src/policy.rs`, `0047_memory_amendments.sql`, `recall_policy`, `amend_memories`. |
+| Operator canon and SQL operator axis | Scope memories and canon across `units` (`ltree`) and `operators` before retrieval and serve operator cards in Presence | Built | `0035_operator_axis.sql`, `0048_operator_canon.sql`, `crates/akasha/src/recall/scope.rs`, `crates/akasha/src/canon_scope.rs`. Per-request human login remains Planned. |
+| Paper Boat single-transaction outbox | Commit the paper boat and its `crane_outbox` pointer in one PostgreSQL transaction and wake from PostgreSQL | Built | `crates/origami/src/boats/sleep.rs`, `crates/origami/src/boats/FEATURES.md`, `sleep`/`wake` tools. |
+| PostgreSQL outbox and NATS delivery | Deliver bounded pointers with durable PostgreSQL idempotency and per-identity broker ACLs | Partly built | Host `DeliveryService`, authenticated Host/AKASHA NATS policies, Hallway JetStream projections (`crates/host/src/house.rs`, `server.rs`). Full dead-letter replay and GUI receipt views remain Planned. |
+| Presence, portable sessions, and restart | Keep sessions oriented across close, reopen, restart, and bounded remote controls | Built | PostgreSQL Presence reload (`crates/host/src/server.rs`), `POST /room/<room>/session` (`crates/host/src/portable.rs`), OMP keeper exit-87 restart. |
+| Pulse web operator surface | Show House state, switch rooms, send chat, and issue confirmed continuity and session controls over loopback | Partly built | 18 allowlisted routes in `gui-prototype/live-routes.json`, multi-room `X-Athanor-Room`, atomic chat checkpoints (`crates/host/src/chat.rs`). Remaining GUI write contracts and login stay Planned. |
+| GIGA Hippocampus Stage 1 | Propose grounded candidate memories and lessons without granting authority | Built | 7 `giga_*` tools; off unless `ATHANOR_GIGA_ENABLED=1` (`crates/akasha/src/giga_worker/enablement.rs`). Long-horizon benefit remains unmeasured. |
+| Curios | Keep selected candidates in `curio` review state for later inspection | Built | `GigaReviewState::Curio` (`crates/akasha/src/giga/review.rs`). Automatic resurfacing is Planned. |
+| GIGA Striatum | Keep reviewed lessons warm for active work states | Partly built | Deterministic `ttsr-approved` trigger bridge (`crates/hearth/src/lesson_triggers.rs`, `adapters/omp/index.ts`). Learned work-state selection is Planned. |
+| Hallway | Share messages and bounded Knock turns between rooms without merging identities | Built | 7 `hallway_*` tools, Bell projection, Knock doorman. Idle and headless recipient wake delivery is Planned. |
+| pgvector HNSW boundary | Keep semantic vector search inside PostgreSQL until a measured ceiling | Partly built | pgvector 0.8.6 is pinned. Migration `0002_nemotron_2048.sql` dropped `memory_chunks_emb_hnsw` when widening embeddings to `vector(2048)`; exact scan runs today until corpus scale justifies `halfvec` or another index. |
+| Dynamic model and room execution | Select local or hosted models dynamically for workers, familiars, and dialogue | Partly built | Fixed `model_role` per lane and `spell_tier_chains` for Spells. General dynamic dialogue routing is Planned. |
+| OMEGA | Govern multi-House organizations with tenants, roles, users, and federation | Partly built | SQL operator axis (`units` `ltree`, `operators`, pre-retrieval SQL visibility for memories and canon) is Built. Human login, tenants, roles, key hierarchy, and federation remain Planned. See [OMEGA](#omega-organization-layer). |
+| In-world Godot client | Preserve the spatial presentation client | Parked | Lives in private repository `solarisael/athanor-godot`; not shipped in releases. |
+| Incremental Prolog/Datalog derivations | Precompute authorized code relations in the background | Research | No implementation yet. |
+| Broader Lean / Z3 / e-graph / SyGuS / Wasmtime backends | Check SMT obligations, canonicalize IR, synthesize bounded repairs, and sandbox helpers | Research | Bend + Lean verify `laws/spell_gate/`; general Z3, egglog, SyGuS, and Wasmtime backends remain unbuilt. |
+| GIGA Cingulate | Detect workflow divergence and missing proof before regressions land | Planned | Depends on longitudinal outcome telemetry. |
+| Learned-sparse retrieval successor | Add a local learned sparse model only if measured misses justify it | Research | Open until retrieval benchmarks show a gap. |
+| Companion room sovereignty and companion-authored models | Allow governed child-room creation and audited local model training | Research | Historical design record in [history/2026-10-04-COMPANION_ECOSYSTEM.md](./history/2026-10-04-COMPANION_ECOSYSTEM.md). |
+| Group rooms, embodied rooms, and signed marketplace | Shared chatroom spirits, approved presentation bodies, and signed artifact classes | Research | Not built. |
+| Relay and ANON | Transient remote compute (Relay) and attested zero-retention remote jobs (ANON) | Planned | Every listener remains loopback; no attestation code exists. |
 
-The full contracts for the formal backends and for companions are in [`history/2026-10-04-SYNTHESIS_ARCHITECTURE.md`](./history/2026-10-04-SYNTHESIS_ARCHITECTURE.md) and [`history/2026-10-04-COMPANION_ECOSYSTEM.md`](./history/2026-10-04-COMPANION_ECOSYSTEM.md).
+Historical synthesis and companion designs live in [history/2026-10-04-SYNTHESIS_ARCHITECTURE.md](./history/2026-10-04-SYNTHESIS_ARCHITECTURE.md) and [history/2026-10-04-COMPANION_ECOSYSTEM.md](./history/2026-10-04-COMPANION_ECOSYSTEM.md).
 
 ## The path to 1.0
 
-`1.0.0` adds supported ordinary-user installation around a stable Host and UI. It must keep existing Houses through installation, upgrade, backup, and recovery. Each step below starts from the code at `a6ab453`. Read [ARCHITECTURE.md](./ARCHITECTURE.md) for the full starting point.
+`1.0.0` adds reliable ordinary-user installation around a stable Host, adapters, and UI while preserving existing Houses across upgrade, backup, and recovery.
 
-Three facts change the older plan:
+### 1. Freeze the 1.0 boundary
 
-- One Host process serves every room on one port. Each room is nested under `/room/<room>` (`crates/host/src/house.rs:86-105,166-202`). See [One process, many rooms](./ARCHITECTURE.md#31-one-process-many-rooms).
-- The installer ships NATS 2.14.4 (`installer/dependencies.json`). The broker carries more than `boat.ready`: the Host consumes Hallway post projections from JetStream (`crates/host/src/server.rs:2855-2894`).
-- The source now checkpoints bounded chat and drafts across restart. Native rollout remains pending. See [the chat ring](./ARCHITECTURE.md#34-the-chat-ring).
+The `1.0.0` program covers Rust core stability, the NATS delivery gate, Pulse operator workflows, clean installation and upgrade, and public release evidence.
+It excludes Prolog/Datalog, Z3, SyGuS, Wasmtime, marketplace distribution, companion bodies, and in-world spatial clients.
 
-### 1. Freeze the boundary
+### 2. Close open runtime defects and record baselines
 
-The `1.0.0` program includes Rust convergence, the NATS lane, known fixes, hardening, the usable GUI, installation, migration, and release evidence.
+Track and close the open runtime defects in [BUGS.md](../BUGS.md) and [Limitations](./LIMITATIONS.md#8-known-defects-and-surface-gaps), including Recall latency tails under load, long-session compaction drift, and lesson-trigger precision.
+Record paired retrieval, latency, and restart baselines before cutting `1.0.0`.
 
-Do not add Prolog/Datalog, Lean, Z3, SyGuS, marketplace behavior, new cognitive organs, broker expansion, companion bodies, the GPU-particle constellation, or in-world surfaces.
+### 3. Keep the Host as the single client boundary
 
-### 2. Record a parity baseline and close known fixes
+State: Built.
+Host API `3` owns room mutations, context preparation, judgments, checkpoints, portable sessions, spellbooks, and Spells.
+OMP (`adapters/omp`), MCP harnesses (`adapters/house-mcp`), Antigravity (`adapters/antigravity`), and Pulse all talk exclusively to the Host.
 
-The `0.11.0` runtime label is history, not a target. Inventory each TypeScript, Python, and Rust capability with its owner, callers, tests, persistence effects, and failure behavior. Not re-verified at `a6ab453`: no census row covers a baseline record.
-The OMP file census and its Host ownership cutover are complete in source.
-Other legacy capability inventories remain separate work.
+### 4. Finish Rust convergence
 
-Record retrieval results, correction and room-isolation behavior, p50 and p95 latency, install steps, and restart, backup, restore, update, and rollback behavior.
-
-Close the defects in [Known defects](./LIMITATIONS.md#8-known-defects-in-the-current-code) and [`BUGS.md`](../BUGS.md) first. A green test suite does not replace a run of the real path.
-
-### 3. Make the Host the only client boundary
-
-State: Built in source; deployment remains pending.
-OMP adapter `0.10.0` requires Host API `2`.
-The adapter no longer starts substrate children or writes shared room state.
-
-The Host owns room mutations, context preparation, judgments, cache persistence, and shared lifecycle policy.
-OMP keeps registration, observation, event translation, tool interception, and presentation.
-Native CLI and Host callers share domain execution code.
-
-The isolated proof covers Vault retrieval, AKASHA writes and retrieval, backups, worker lifecycle, and a real OMP context hook.
-Real Typesafe calls exercise mode, verdict, and Recall judgment.
-A real broker verifies the Host's new Hallway publication permission.
-
-Deployment requires matching native and adapter components, broker reload, and an OMP restart.
-The compatibility gate refuses an older running Host.
-See [the adapter contract](../adapters/omp/README.md) and [the dated evidence](./EVIDENCE.md).
-
-### 4. Converge Vault and AKASHA on the Rust core
-
-State: Partly built. The build includes the Host, AKASHA, and install crates (`build-native-release.ps1:136`). TypeScript behavior remains in the adapter. Python behavior is not re-verified at `a6ab453`.
-
-Move one complete vertical path at a time:
-
-1. Find the current contract, owner, callers, and tests.
-2. Run the Rust path through the real boundary.
-3. Prove Vault and AKASHA parity where they share behavior.
-4. Move every caller and remove orphans.
-5. Delete the old owner.
-
-The Vault-to-AKASHA migration is a one-way authority handoff. Not re-verified at `a6ab453`: deciding crate `crates/vault`.
+State: Built for core storage and Host execution; remaining TypeScript lives in harness adapters and eval harnesses.
+Vault-to-AKASHA one-way migration and a Vault-only installer option remain to be packaged.
 
 ### 5. Close the NATS gate
 
-State: Partly built. The Host runs a `DeliveryService` (`crates/host/src/house.rs:235-248`) and dead-letters bad Hallway projections (`server.rs:2895-2901`).
+State: Partly built.
+Authenticated Host and AKASHA broker credentials, subject ACLs, single-transaction `crane_outbox` writes, and JetStream Hallway projections are in source.
 
-The source now provisions separate Host and AKASHA credentials, subject permissions, and private reply prefixes. The authenticated broker rollout remains pending.
+Remaining work:
 
-Delivery API 2 prevents an older generation from reopening an unauthenticated broker. Finish this rollout before adding another delivery lane:
-
-- Close old Host and OMP processes, deploy the protected configuration, and verify the installed clients.
-- Decide whether the Hallway projection lane stays before 1.0.
-  `crates/akasha/src/hallway.rs:38-104` owns its producer.
-  Publication follows the PostgreSQL write and is best-effort.
-  A publication failure records an Insula point and preserves the successful post receipt.
-- Prove commit and publish order, durable idempotency, the duplicate window, rejection of bad pointers, restart, redelivery, and dead-letter recovery.
-- Show delivery receipts in the GUI. No receipt route exists among the 15 Pulse routes (`gui-prototype/live-routes.json:2-16`).
-
-Vault does not need NATS.
+- Prove commit/publish ordering, durable idempotency, duplicate windows, bad-pointer refusal, restart, redelivery, and dead-letter replay end to end.
+- Expose delivery receipts in Pulse (not yet among the 18 routes in `gui-prototype/live-routes.json`).
+- Keep Vault free of NATS dependencies.
 
 ### 6. Complete the operator surface
 
-State: Partly built. The connected web cutover uses existing capabilities across all 18 screen families.
-Both proxies support configured room selection and bounded session controls.
-The interface removes fixture records and preserves explicit unavailable states.
-Direct continuity actions support exact-session spirit requests and confirmed operator-authored memory and paper-boat writes.
-The new write routes require the updated Host. Source implementation does not establish installed availability.
-See the [screen inventory](../gui-prototype/NAVIGATION_MAP.md).
+State: Partly built.
+Pulse covers 18 screen families over 18 live proxy routes with multi-room selection, bounded session controls, and confirmed continuity writes ([navigation map](../gui-prototype/NAVIGATION_MAP.md)).
+A standalone WebAssembly spike also exists in `gui-leptos-trial/` (outside the workspace; archived draft at [history/2026-12-23-LEPTOS_GUI_DESIGN_DRAFT.md](./history/2026-12-23-LEPTOS_GUI_DESIGN_DRAFT.md)).
 
-Remaining capabilities:
+Remaining backend contracts and UI workflows:
 
-- Session creation and a persistent conversation-history selector.
-- Operator-authored Hallway posts, acknowledgments, thread selection, seals, folds, and live presence.
+- Session creation and saved-history selection.
+- Operator-authored Hallway posts, acknowledgments, threads, seals, and live presence.
 - Typed configuration snapshots and bounded setting mutations.
 - Full lesson-body reads, canon editing, and durable correction workflows.
-- GIGA review and worker lineage views.
-- Docket writes and project involvement controls.
-- Login and person-scoped authorization beyond the existing local bearer boundary.
-- Backup, migration, and version controls beyond existing status and desktop repair.
+- GIGA review, Curios inspection, and worker lineage views.
+- Docket writes and project controls.
+- Per-request human login beyond the local bearer boundary.
+- Backup, migration, and version controls beyond status and desktop repair.
 
-These items require backend contracts. Disabled controls and read-only screens do not establish their completion.
-
-Every view must read Host projections. The GUI must not keep a second truth.
-
-Companion bodies, the spatial Hallway, and the memory constellation do not block 1.0.
+Every view reads Host projections and never keeps a second truth.
 
 ### 7. Make installation boring
 
-State: Partly built. The installer provisions managed PostgreSQL (`crates/athanor-install/src/installer.rs:275-277`), the layout (`layout.rs:4-45`), rooms (`installer.rs:240-274`), and the auto-start service (`installer.rs:334-339`). It keeps at least two generations (`manifest.rs:52-55`) and waits for readiness (`installer.rs:334-340`). External PostgreSQL is an option (`installer.rs:1229-1250`).
+State: Partly built.
+Windows installation provisions managed or external PostgreSQL, NATS, layout, rooms, and auto-start service.
+Dynamic room commands (`athanor summon`/`retire`/`rename`/`move`/`spirits`) already remove the need to rebuild a release to add a room.
+Release CI builds both Windows x64 installers and Linux x64 Host archives (`.github/workflows/release.yml`).
 
-Remaining:
+Remaining work:
 
-- Sign the release. The release workflow has no signing step (`.github/workflows/release.yml`).
-- Add a Vault install mode. The installer offers only managed or external PostgreSQL (`installer.rs:1229-1250`).
-- Remove Bun. `serve.ts` and the CI OMP job still need it (`.github/workflows/ci.yml:34-50`).
-- Add a room without a new release, see [Rooms and sessions](./LIMITATIONS.md#5-rooms-and-sessions).
-- Prove the drain of the old generation. Not re-verified at `a6ab453`: deciding crate `crates/athanor-install`.
-- Prove clean install, restart, failed replacement, update, backup, restore, and rollback.
+- Code-sign release binaries.
+- Add a Vault-only install profile (without PostgreSQL or NATS).
+- Reduce Bun runtime dependencies on the operator path where native binaries can replace dev servers (CI currently runs three Bun jobs: `omp`, `house-mcp`, `adapter-core`).
+- Prove clean install, restart, generation drain, upgrade, backup, restore, and rollback on clean machines.
 
 ### 8. Publish evidence and cut 1.0
 
-State: Planned. The release workflow builds on `windows-latest` (`.github/workflows/release.yml`). A clean install proof is not re-verified at `a6ab453`.
-
-The release evidence compares Vault, AKASHA, and the pre-cutover runtime:
-
-- one conformance corpus against both profiles;
-- exact, paraphrase, entity, date, and thread retrieval;
-- correction, supersession, and room isolation;
-- Vault-to-AKASHA migration with record, source, and authority checks;
-- clean install, restart, replacement, backup, restore, and rollback;
-- p50 and p95 latency with corpus and hardware details;
-- bounded context and Recall Policy behavior;
-- NATS delivery, privacy, idempotency, and recovery receipts;
-- rendered GUI operation and degraded states.
-
-AKASHA must outperform Vault where the product claims it. Private memory never becomes a public fixture. See [`EVIDENCE.md`](./EVIDENCE.md).
-
-Before `1.0.0`, build every artifact from a clean checkout. Install both profiles on clean Windows x64 machines. Make every public document agree.
+State: Planned.
+Publish clean-machine install proofs, paired Vault versus AKASHA retrieval evaluations, p50/p95 latency benchmarks, NATS recovery receipts, and rendered UI checks in [Evidence](./EVIDENCE.md) before cutting `1.0.0`.
 
 ## After 1.0: the communication spine
 
-Do these steps in order. PostgreSQL owns records, permissions, idempotency, and application receipts. NATS carries bounded pointers. The Host authenticates, applies, and projects.
+PostgreSQL owns records, permissions, idempotency, and application receipts; NATS carries bounded pointers; the Host authenticates, applies, and projects.
 
 | Step | Work | State |
 |---|---|---|
-| 1 | Add broker credentials, subject ACLs, stream readiness, and true receipt names | Credentials and permissions are verified in source. Installed rollout remains pending; broader delivery evidence stays separate. |
-| 2 | Replace the memory-only Crane reference with a typed authority reference | Not re-verified at `a6ab453`. Deciding crate: `crates/origami`. |
-| 3 | Add crease handlers and PostgreSQL application receipts | Not re-verified at `a6ab453`. Deciding crate: `crates/origami`. |
-| 4 | Prove recipient consumers, dead-letter replay, and NATS rebuild from PostgreSQL | Not re-verified at `a6ab453`. Deciding crate: `crates/host`. |
-| 5 | Replace the polled Knock with recipient-scoped NATS wake hints after steps 1-4 | Partly built, out of order. Knock polls every 2 s (`knock.ts:143`). Hallway posts already use JetStream (`server.rs:2855-2894`). |
-| 6 | Add project identity, membership, and typed project records before project notifications | Planned |
-| 7 | Add addressed kitten work only for a proved dormant-worker need | Planned. Task notebooks and explicit successor packets use the Host organ socket. Broker-based worker delivery remains separate. |
-| 8 | Announce committed turns to asynchronous subscribers; keep live chat on the Host socket | Planned. Chat uses the Host socket (`adapters/omp/house-proof/chat.ts:43,126-153`). |
-| 9 | Add GIGA wake hints only if several dormant workers need them | Planned |
-
-Later threads, in order:
-
-1. Broader GIGA refinement and more workers.
-2. Origami, Pawprints, boat application, and Crane delivery through the spine only.
-3. Model routing for workers, familiars, reflections, and live dialogue.
-4. Prolog/Datalog derivation and Cingulate.
-5. Synthesis, optional Z3, and selected Lean proofs.
-6. The spatial Hallway, the memory constellation, companions, OMEGA, Relay, and ANON.
+| 1 | Broker credentials, subject ACLs, stream readiness, and receipt names | Built in source; full installed rollout proof pending |
+| 2 | Typed authority references for Cranes beyond memory-only pointers | Planned |
+| 3 | Crease handlers and PostgreSQL application receipts | Planned |
+| 4 | Recipient consumers, dead-letter replay, and NATS rebuild from PostgreSQL | Planned |
+| 5 | Replace polled Knock with recipient-scoped NATS wake hints | Partly built (Hallway posts use JetStream; Knock still polls every 2 s) |
+| 6 | Project identity, membership, and typed project records | Planned |
+| 7 | Broker-delivered dormant worker wakes | Planned |
+| 8 | Async committed-turn notifications | Planned |
+| 9 | GIGA wake hints for dormant workers | Planned |
 
 ## OMEGA: organization layer
 
-State: Planned.
+State: Partly built.
 
-OMEGA means **O**rganizational **M**emory, **E**ncryption, **G**overnance, and **A**ccess. It governs one or more Houses for an organization. OMEGA is not a storage profile. The first OMEGA release needs AKASHA.
+OMEGA (**O**rganizational **M**emory, **E**ncryption, **G**overnance, and **A**ccess) governs shared knowledge across teams and Houses on top of AKASHA.
+The archived cross-House design proposal lives in [history/2026-12-23-GUILD_BRIDGE_DESIGN.md](./history/2026-12-23-GUILD_BRIDGE_DESIGN.md); no federation code is claimed.
 
-The [cross-House guild design](GUILD_BRIDGE_DESIGN.md) proposes memberships, Guildkeeper duties, Hallway contact, board access, and scoped record inspection.
-It remains a design candidate. No federation implementation or deployment is claimed.
-
-Starting point: one Host serves one House. The Host refuses rooms that disagree on House id, token, bind, database, or NATS URL (`crates/host/src/house.rs:205-234`). No person identity exists. One bearer proves reach, not identity, see [Identity](./LIMITATIONS.md#4-identity).
-
-Warning: the `house` scope is one shared commons today, with no per-source permissions. Do not put a company's private corpus behind it. See [Organizational boundary](./LIMITATIONS.md#14-organizational-boundary).
-
-Authorization before retrieval and ranking is Planned. The only gate before retrieval is the shared bearer at the WebSocket upgrade (`crates/host/src/server.rs:282,432-483`). Hidden sources must not change visible scores or candidate counts.
-
-Each OMEGA item against the code at `a6ab453`:
+The SQL operator axis (`0035_operator_axis.sql`, `0048_operator_canon.sql`) already enforces pre-retrieval visibility across `units` (`ltree`) and `operators` in `crates/akasha/src/recall/scope.rs` and `crates/akasha/src/canon_scope.rs`.
+One House-wide bearer token still serves every room with no per-request human login.
+Do not expose a multi-user company corpus behind it until human authentication and tenant controls land.
 
 | Item | State | Evidence and remaining work |
 |---|---|---|
-| House scope | Built | One House per Host and install (`crates/host/src/config.rs:55-68`; `house.rs:205-234`). Several Houses per Host are refused. |
-| Rooms and room scopes | Built | One `HostConfig` and one chat ring per room (`house.rs:184-189`). Scope string `room:{room}:recall_policy` (`config.rs:71-84`). |
-| Hallways | Built | `hallway_*` tools (`adapters/omp/house-proof/tools.ts:1596-1776`). Knock claim and settle behind `knock_authority` (`server.rs:1651-1665`). |
-| Private histories not merged | Built | Room level only: a chat ring per room (`house.rs:184-189`). |
-| Projects | Partly built | A trusted project scope for project lessons (`tools.ts:1575`). The source of that scope is not re-verified at `a6ab453`. |
-| Access policy | Partly built | Shared bearer (`server.rs:282,301-323`), equality checks (`server.rs:2551-2581`), and Knock policy per Hallway (`tools.ts:1677`). A policy engine is Planned. |
-| Audit history | Partly built | Docket ledger and the Presence ledger (`presence.rs:12-14,62-69,373-419`). An organization audit is Planned. |
-| Tenants | Planned | No tenant field in `HostConfig` (`config.rs:55-68`) or `runtime.json`. |
-| Users | Planned | No command names a person (`server.rs:2551-2573`). One shared Host token (`gui-prototype/serve.ts:62`). |
-| Roles | Planned | One bearer per House (`house.rs:205-234`). |
-| Teams | Planned | No team field exists. |
-| Key hierarchy | Planned | One flat `runtime-secrets.json` (`crates/athanor-install/src/installer.rs:1254-1286`). |
-| Retention policy | Planned | Only fixed caps: 256 chat entries (`crates/host/src/chat.rs:16-23`), 512 receipts (`store.rs:285-320`). |
-| Managed and dedicated deployment | Planned | One Windows machine, loopback only (`crates/athanor-install/src/boundaries.rs:471-475`; `supervisor.rs:250-265`). |
-| Company and team spirits | Planned | One spirit per room configuration (`config.rs:87-120`). No team entity exists. |
-| Personal spirits and consent | Planned | Needs person identity first. |
-| Source permissions | Not re-verified | Not re-verified at `a6ab453`. Deciding crate: `crates/akasha`. |
-| Authorization before retrieval and ranking | Planned | Per-source ranking is not re-verified at `a6ab453`. Deciding code: `crates/akasha` and `crates/host/src/viewport.rs`. |
+| House scope | Built | One Host per House (`crates/host/src/house.rs`). |
+| Rooms and room scopes | Built | Dynamic `spirits` table (`0051_spirits.sql`), per-room `HostConfig` and chat checkpoints. |
+| Hallways | Built | 7 `hallway_*` tools, Knock claims behind `knock_authority`. |
+| Private histories not merged | Built | Separate rooms, chat checkpoints, and room-scoped queries. |
+| Operator hierarchy (`units` `ltree` and `operators`) | Built | `0035_operator_axis.sql`, `0048_operator_canon.sql`. |
+| Pre-retrieval SQL visibility predicates | Built | `crates/akasha/src/recall/scope.rs` (memories) and `crates/akasha/src/canon_scope.rs` (canon). |
+| Projects | Partly built | Project-lesson scopes exist; full project membership records remain Planned. |
+| Access policy | Partly built | Shared bearer, room identity checks, Knock policies, SQL operator scope; policy engine Planned. |
+| Audit history | Partly built | Docket, Presence, and Spell cast ledgers; org-wide audit trail Planned. |
+| Per-request human users and login | Planned | No `sender_operator` authentication on the wire yet; one House bearer remains. |
+| Tenants, roles, and teams | Planned | No tenant or RBAC layer beyond `units` `ltree` hierarchy. |
+| Key hierarchy and retention policy | Planned | Flat secrets file; fixed chat/receipt caps only. |
+| Managed and dedicated deployment | Planned | Loopback single-machine topology today. |
+| Company, team, and personal spirits with consent | Planned | Requires per-request human identity and consent contracts. |
+| Source connector permissions | Planned | External connector ACL synchronization remains unbuilt. |
 
 ### Organization spirit topology
 
-An organization gets residents, not masks.
+An organization gets residents, not masks:
 
-- A **company spirit** keeps the shared continuity of the organization.
-- **Team spirits** keep the continuity of each team.
-- **Personal spirits** keep one person's relationship. A personal spirit needs consent from the person and from the spirit.
+- A **company spirit** holds shared organizational continuity.
+- **Team spirits** hold team continuity.
+- **Personal spirits** hold one person's relationship with mutual consent.
 
-A person can use a team or company spirit without a personal spirit. OMEGA shares approved organization sources. It does not merge private room histories into one identity. An archetype can seed many spirits. It never makes them one identity. One assistant must not become fifty hidden masks.
+Shared organizational sources never merge private room histories into one identity.
 
-## Relay processing route
+## Relay and ANON
 
-State: Planned.
-
-Relay uses remote compute from The Athanor. The operator keeps durable storage. Relay can process one bounded request for AKASHA or GIGA and return validated output to the operator's House.
-
-| Property | Relay | Managed processing |
-|---|---|---|
-| Durable House storage | Operator-controlled | Can use managed storage |
-| Request retention | Transient contract | Managed service contract |
-| Result destination | Operator House | Operator or managed House |
-| Long-lived server state | No content state by default | Allowed under explicit retention |
-| Primary use | Weak devices and phones | Complete hosted service |
-
-Warning: Relay is not confidential computing. The remote worker sees plaintext while it processes the request.
-
-## ANON execution policy
-
-State: Planned.
-
-ANON means **A**ttested **N**onpersistent **O**ne-shot **N**ode. It is a strict private policy for one bounded remote job.
-
-An ANON worker must:
-
-- prove its worker image through attestation;
-- receive one encrypted job;
-- hold no durable customer key;
-- decrypt only inside isolated worker memory;
-- disable content logs and persistent caches;
-- encrypt the result for the client;
-- erase plaintext and job state after success, failure, cancellation, or timeout.
-
-The service keeps no job content after the job ends. ANON can protect AKASHA, GIGA, or OMEGA work.
-
-Warning: ANON does not give network anonymity. The service can still see timing and payload size.
+- **Relay (Planned):** transient remote compute that processes a bounded AKASHA or GIGA request and returns validated output to an operator-owned House. Relay is not confidential computing; the remote worker sees plaintext during execution.
+- **ANON (Planned):** **A**ttested **N**onpersistent **O**ne-shot **N**ode running one encrypted job in attested isolated memory. It holds no durable customer key, disables content logs, and erases state immediately. ANON does not hide network timing or payload size.
 
 ## Rules that stay true
 
 - The operator controls House custody, physical resources, outer security, and constitutional grants.
 - A model invocation is not an identity.
-- Shared memory does not merge private selves.
-- Generated pointers do not become truth without review.
-- A delivery broker never becomes memory or authority.
-- A solver result cannot approve or install its own candidate.
-- Hidden sources do not change visible retrieval scores.
-- Managed services must support complete export.
-- Privacy claims name their limits.
+- Shared memory never merges private selves.
+- Generated candidates never become truth without review.
+- A broker never becomes memory or authority.
+- A solver result never approves or installs its own candidate.
+- Hidden sources never alter visible retrieval scores.
+- Privacy claims state their exact boundaries.
 
 ## Release rule
 
-Do not change the version because a document sounds finished. Change it when the named behavior runs through the release artifact, survives a restart, shows its evidence, and matches the public claim.
-
-The dated planning record of 2026-09-06 and the older roadmap are in [`history/2026-10-04-roadmap.md`](./history/2026-10-04-roadmap.md) and [`history/2026-08-06-roadmap-snapshot.md`](./history/2026-08-06-roadmap-snapshot.md).
+Change a version number only when the named behavior runs through the release artifact, survives restart, shows evidence, and matches the public claim.
+Earlier planning snapshots live in [history/2026-10-04-roadmap.md](./history/2026-10-04-roadmap.md) and [history/2026-08-06-roadmap-snapshot.md](./history/2026-08-06-roadmap-snapshot.md).

@@ -2,7 +2,7 @@
 
 Domain rules and invariants for the House. This crate holds no input and no output: it never reads a file, a socket, a database, or a clock.
 
-Each section names one concern. A section that points at `src/lib.rs` names a concern that still waits for its own module.
+`src/lib.rs` exports `SUBSTRATE_SCHEMA_VERSION` (`51`) and declares 20 domain modules. Each section below names one module.
 
 Anamnesis and Paper Boat live in `summoning`.
 
@@ -25,16 +25,32 @@ Anamnesis and Paper Boat live in `summoning`.
 
 ### domain_error (src/error.rs)
 
-- One enum holds all 36 refusals the domain makes.
+- One enum (`DomainError`) holds all 40 refusals the domain makes.
 - Most variants name the exact field and the exact reason.
 - Each variant writes one operator-readable line.
 - The enum is a standard error type, so callers can chain it.
+
+### backup (src/backup.rs)
+
+- `BackupOutcome` has four states: `Skipped`, `Fresh(FreshDump)`, `Ok(BackupReceipt)`, and `Failed(BackupFailure)`.
+- `BackupReceipt` validates a non-empty dump path, a 64-character hexadecimal SHA-256 digest, byte count, elapsed milliseconds, and the `pg_dump` tool route.
+- `FreshDump` records a recent covering dump path, its age in seconds, and its freshness bound in hours.
+- `BackupFailure` carries one of seven mechanical `BackupFailureCode` variants (`pg_dump_not_found`, `pg_restore_not_found`, `backup_error.config`, `backup_error.state`, `backup_error.io`, `backup_error.command`, `backup_error.manifest`).
+- Failure details collapse to one line capped at `MAX_BACKUP_DETAIL_BYTES` (512) and strip URL credentials.
+
+### operator (src/operator.rs)
+
+- `OperatorKey` validates an operator identifier with the same safe slug rule as room keys.
+- `MemoryScope` has three values: `Company` (every reader), `Up` (writer and readers above in the writer's unit), and `Private` (writer only).
+- `MemoryScope::default_for` chooses `Up` when an operator exists and `Company` when no operator is set.
 
 ### remember (src/remember.rs)
 
 - Six write kinds exist: memory, and lessons for coding, projects, writing, design, and audio.
 - `is_lesson` separates a lesson write from a memory write. Only the memory write may reach the commons.
-- A memory write carries a source path, threads, thread continuations, superseded identifiers, and a backup flag.
+- A memory write carries a source path, threads, thread continuations, superseded identifiers, optional `amends` (`MemoryAmendment`), an optional `OperatorKey`, a `MemoryScope`, and a backup flag.
+- Each `MemoryAmendment` binds a positive target memory identifier, a required `changed` note, and an optional `keeps` note, each capped at `MAX_AMENDMENT_CHARS` (500 characters).
+- A memory write keeps `MemoryScope::default_for` unless the caller sets an explicit scope.
 - A lesson write carries shape, voice, register, scope, project, proof pattern, trigger context, and example text.
 - A lesson write also carries language keys, technology keys, thread keys, and tags.
 - A lesson write carries its trigger columns as a `LessonTriggerSpec`.
@@ -59,7 +75,8 @@ Anamnesis and Paper Boat live in `summoning`.
 - Authority has three states: active, superseded, and archived.
 - Attribution is mandatory. Both the actor and the origin must carry text.
 - Canon may be room-local or shared in the commons.
-- A read selects exactly one positive identifier or exactly one named entity. Both or neither refuses.
+- A write carries optional operator-axis fields: `writer` (`OperatorKey`), `subject` (`OperatorKey`), `scope` (`CanonScope`: `Company`, `Up`, or `Private`), and `min_elevation`.
+- A read selects one positive identifier, one named entity, or one `subject` (`CanonReadRequest::for_subject`), and carries an optional reader (`with_reader`). An identifier does not combine with a subject.
 - A read may also ask for the retained history.
 - A pointer names a file and an optional line range. The start must not exceed the end.
 - Text fields trim. Blank text refuses.
@@ -143,7 +160,7 @@ Anamnesis and Paper Boat live in `summoning`.
 - An idempotency key must pass its own check.
 - A create, a join, and a post each report a disposition, so a repeat is visible as a duplicate.
 - The knock policy has two modes: manual and allow list. Manual is the default.
-- A knock runs at most 8 turns. The default is 4.
+- A knock runs at most 20 turns (`HALLWAY_MAX_KNOCK_TURNS`). The default is 10 (`HALLWAY_DEFAULT_KNOCK_TURNS`). (`src/hallway.rs:9-10`).
 - A knock reason holds at most 2048 bytes.
 - A knock claim and a knock settle are separate steps.
 - A settle carries an outcome from a closed list.
@@ -185,11 +202,41 @@ Anamnesis and Paper Boat live in `summoning`.
 - The braid shows the identifier, the title, the lesson, the proof pattern, and the trigger context.
 - A blank field drops out of the braid.
 
+### orihon (src/orihon/)
+
+- Defines the pure Orihon recording and live-folding contract without I/O (`DIRECTORY = "orihon"`, `MAX_BATCH_RECORDS = 64`, `MAX_READ_RECORDS = 200`, `ECHO_CHARACTERS = 30_000`, `MAX_CHILDREN = 16`).
+- `Mode` holds three recording modes: `Off`, `Log` (default), and `Fold`.
+- `RecordingState` holds the active `mode`, `generation`, `generation_start_seq`, and optional `FolderSettings`.
+- `FolderSettings` names the `model`, `FolderBackend` (`Local` or `Hosted`), and optional non-secret `FolderRuntime` launch identity.
+- Defines record `Kind` (`User`, `Talk`, `Tool`, `Echo`, `Work`, `Note`), `CaptureRecord`, `CaptureBatch`, `ReadRequest`, `Record`, `CaptureReceipt`, `Reconciled`, `ReadReceipt`, and live tree contracts in `src/orihon/live.rs`.
+
+### spells (src/spells.rs)
+
+- Owns pure validation and domain types for portable House spells (`HOUSE_SCOPE = "house"`, `MAX_RECALL_BP = 10_000`).
+- `validate_portable_tier` requires lowercase kebab-case capability tier slugs and refuses raw provider or model identifiers containing `/` or `:`.
+- `validate_spell_version` accepts positive integers or valid SemVer strings; `validate_git_sha` requires 7 to 40 lowercase hexadecimal characters.
+- `SpellClass` defines `MapReduce` and `StatefulWorkflow`; `ProofChecker` defines `FileQuote`, `CommandRepro`, `BrowserWalk`, and `RepoDiff`.
+- Models `SpellDefinition`, `TierChain`, `SpellCastInput`, `CastOutcome`, `ModelHonesty`, `SpellEvalRunInput`, and `EvalVerdict`.
+
+### worker_lifecycle (src/worker_lifecycle/)
+
+- Single pure owner of task-lineage continuity and ownership rules shared by AKASHA PostgreSQL storage and the Host Vault journal.
+- Worker instances move monotonically through `working -> wrapping -> handoff_only -> retired`.
+- Thresholds and bounds: `WARN_PERCENT = 40`, `HANDOFF_PERCENT = 60`, `HANDOFF_REQUEST_LIMIT = 2`, `WAKE_LIMIT_CHARS = 12_000`, `BODY_LIMIT_BYTES = 64 KiB`, `REPORT_LIMIT_BYTES = 256 KiB`, `TASK_EXCERPT_CHARS = 2_000`, `FAMILIAR_LESSON_LIMIT_BYTES = 64 KiB`.
+- `apply` takes one `Call`, mutates the swarm aggregate, and returns `Step` with deterministic `Applied` output and `Effects`.
+
 ### machines (src/machines/)
 
 - Each module owns one state machine: its states, its legal moves, and the decision for the next move.
+- `Transition` (`src/machines/mod.rs`) records one committed move (`machine`, `subject_id`, `from`, `event`, `to`) for Insula's transition log.
 - Time arrives as input. No module reads a clock.
 - The contract for each machine is in `docs/state-machines/`.
+
+#### hallway_knock (src/machines/hallway_knock.rs)
+
+- Owns the six SQL statuses of one Hallway Knock: `pending`, `claimed`, `started`, `completed`, `failed`, and `expired`.
+- `knock_step` validates the legal transitions for `Claim`, `Settle(Started | Completed | Failed)`, and `Expire` before every store update.
+- `knock_transition` builds the `Transition` record (`machine = "hallway_knock"`) for each allowed move.
 
 #### knock_turn (src/machines/knock_turn.rs)
 

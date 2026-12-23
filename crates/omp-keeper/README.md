@@ -19,22 +19,37 @@ operator places one per room. Its body is `@"%~dp0athanor.exe" keeper kodo %*`.
 
 The keeper owns omp. The operator starts the keeper. While it runs, the keeper
 holds `omp-keeper.lock` open with no sharing. The lock file sits next to the
-config file (`src/keeper.rs:108-126`). A second keeper for the same room then
+config file (`src/keeper.rs:141-159`). A second keeper for the same room then
 refuses to start and names the lock.
 
 The single-keeper lock works on Windows only. Off Windows the keeper creates the
-lock file but excludes nothing (`src/keeper.rs:128-136`).
+lock file but excludes nothing (`src/keeper.rs:161-169`).
 
 On an installed House, the Host can also start a keeper as an ordinary process
 harness: the registry entry names `athanor.exe` as the program and
 `keeper --config <room runtime>/omp-keeper.json` as the arguments. Before it
 spawns, the Host tries the same lock; a room whose keeper is alive elsewhere is
-reported as running and spawned again never. The Host holds no OMP driver.
+reported as running and never spawned again. The Host holds no OMP driver.
+
+Embedded callers drive the loop through `run_controlled` (`src/keeper.rs:216-240`)
+using `src/control.rs`:
+
+- `StopControl` provides a clonable, process-local stop flag (`request_stop` / `is_stop_requested`) so a caller ends the loop cleanly without killing the host process.
+- `KeeperObserver` (`child_started(pid)` and `child_stopped(pid)`) reports the live OMP child process identifier, with `NoopObserver` for standalone runs.
+- `ConsoleMode` (`src/config.rs:11-16`) selects `ConsoleMode::Inherit` for standalone terminal runs or `ConsoleMode::NewWindow` for interactive child windows owned by a harness.
+
+Each spawned OMP child receives a fresh UUID in `ATHANOR_KEEPER_INSTANCE_ID`
+(`KEEPER_INSTANCE_ENV`, `src/keeper.rs:38-48`). When the keeper inspects a
+pending restart intent, `requested_by_own_child` (`src/keeper.rs:58-67`) hashes
+its current child instance id with SHA-256 and compares the hex digest against
+`intent.requester_instance_sha256`. A workspace match alone is never enough: an
+intent armed by a sibling session in the same workspace never claims or kills
+this keeper's child.
 
 The installed OMP loader does not start the Host. It probes Host health, warns
 when the Host is absent, and loads anyway
-(`adapters/omp/installed-loader.ts:514-528,647-650`). `athanor start` starts
-the Host (`crates/athanor-install/src/cli/start.rs:116-143`). Only the keeper
+(`adapters/omp/installed-loader.ts:551-579,753-759`). `athanor start` starts
+the Host (`crates/athanor-install/src/cli/start.rs:133-161`). Only the keeper
 is the parent of an omp session.
 
 ## What the keeper does
@@ -226,17 +241,19 @@ Deadlines and refusals:
   `exitingDeadlineAt` and `relaunchingDeadlineAt` as absolute RFC3339 times, and
   the keeper obeys those. A keeper that starts after the adapter already armed is
   therefore late on its first look, and acts on it.
-- The keeper kills the omp child only when the intent says `exiting` and the
-  deadline has passed. The deadline is the published `exitingDeadlineAt`. When
-  the House published no instant, the keeper uses a 60-second net. It counts
-  that net from the moment of its own poll (`src/decide.rs:53-66`,
-  `src/clock.rs:58-67`).
+- The keeper kills the omp child only when the intent says `exiting`,
+  `requested_by_own_child` matches the SHA-256 digest of this child's
+  `ATHANOR_KEEPER_INSTANCE_ID`, and the deadline has passed. The deadline is
+  the published `exitingDeadlineAt`. When the House published no instant, the
+  keeper uses a 60-second net (`EXITING_DEADLINE_SECS`). It counts that net
+  from the moment of its own poll (`src/decide.rs:53-65`, `src/clock.rs:58-67`,
+  `src/keeper.rs:964-982`).
 - A relaunch attempt fails three ways: omp will not start, omp starts and the
   House never confirms it before `relaunchingDeadlineAt`, or the answers from
   the House stop making sense after the spawn. Every one of them kills the
   child. The keeper retries while the attempt count is below the House's
   `relaunch_attempt_limit`. Then it transitions the intent to `failed`
-  (`src/keeper.rs:386-413`, `src/decide.rs:70-76`). The House owns that limit,
+  (`src/keeper.rs:440-467`, `src/decide.rs:70-76`). The House owns that limit,
   not the keeper. A House that is only away fails nothing; see "An absent
   House".
 - Each attempt enters `relaunching` again, because the intent row counts
@@ -285,9 +302,9 @@ before the deployment.
   operator sentence and no retry.
 - The keeper holds one local clock: the 60-second `exiting` net above. It uses
   that net only when the House published no `exitingDeadlineAt`
-  (`src/keeper.rs:24-32`). The relaunch window and the attempt limit come from
-  the House. `src/clock.rs` is the only place that parses an instant and asks
-  whether it has passed.
+  (`src/keeper.rs:967-972`, `src/clock.rs:58-67`). The relaunch window and the
+  attempt limit come from the House. `src/clock.rs` is the only place that
+  parses an instant and asks whether it has passed.
 
 ## Tests
 
@@ -308,4 +325,4 @@ smoke too.
 substrate that dies unanswered or as the `database` answer the real substrate
 gives when its Postgres is gone. The smoke tests live in
 `crates/athanor-install/tests/keeper_smoke.rs`. The lock test runs on Windows
-only (`src/keeper.rs:154-174`).
+only (`src/keeper.rs:190-213`).

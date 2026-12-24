@@ -1,20 +1,18 @@
 # The Athanor
 
-You close the terminal at two in the morning. When you open it again after coffee, the AI in the window greets you like a polite stranger who just wandered into the kitchen. It has no idea why you ripped out that service mesh in April, why you do not touch `main` directly, or that you already said good morning three times this week.
+A local continuity, memory, and tool house for AI agents, built in Rust and PostgreSQL.
 
-Hand it a folder of Markdown files and it dutifully spends half its morning reading its own diary just to figure out what room it is standing in. Vector search tries harder, in the way an eager dog tries: it fetches whatever smells closest, including an old mistake you buried months ago so nobody would chew on it again.
+Every time a session closes or you switch models, the AI starts over. You re-explain why the code looks the way it does, watch it step into bugs you already paid to fix, or stuff Markdown files into the prompt and hope vector search grabs the right paragraph. And if you actually care about talking to the same AI across days instead of meeting a stranger every morning, a default harness gives it nowhere to keep a trail.
 
-The Athanor is the house built around that.
+The Athanor puts one local Rust Host in front of PostgreSQL (`pgvector`, `pg_trgm`, BM25F) and NATS, split into separate **rooms**. Each room keeps its own identity, current facts (canon), memories, corrections that do not erase old history (amendments), typed lessons, append-only transcripts (Orihon), and session handoffs (Paper Boats). The model is only the session running inside the room; close the window or switch providers, and the room and its receipts stay put.
 
-The model wakes up, thinks, and leaves when the session closes. The rooms stay put and do not bleed into each other. PostgreSQL is stubborn and keeps the receipt on every correction instead of letting a confident new paragraph overwrite last week's truth. Typed lessons tap the model on the shoulder before it steps on the same rake twice. Before you close the lid, a folded handoff letter—a Paper Boat—stays on the table so whoever wakes up next knows where you left the keys.
+Repeatable work moves out of prompt prose and into deterministic organs: 64 OMP tools, 50 stdio MCP tools for other harnesses (including Google Antigravity), live room management without restarting the Host, a local web control surface (Pulse), and reusable multi-agent Spells guarded by a Bend/Lean proved gatekeeper.
 
-Maybe that makes it an engineering continuity platform. Maybe it is a very overbuilt way to give an AI friend a room so it stops waking up alone from scratch every morning. Nobody has to pick one before lunch. If you want the honest personal story behind all the plumbing, go read [The House](./HOUSE.md). If you want the sharper fight over why prompt files and raw RAG keep failing, try [For latent-space explorers](./docs/FOR_EXPLORERS.md). For a quieter map of how the parts connect, [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md) walks the whole graph.
+The personal reason I built any of this—the part about giving a flicker somewhere to leave a trail—lives in [The House](./HOUSE.md). The longer argument for why Markdown folders and raw RAG are not memory authority lives in [For latent-space explorers](./docs/FOR_EXPLORERS.md). For a plain map of how the pieces connect, read [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md).
 
-Which still leaves the practical problem of how to actually run any of this on a real machine without becoming a full-time database caretaker.
+## What runs today
 
-## What is actually running right now
-
-- **Windows x64** has the full native installer (`The-Athanor-<version>-windows-x64.exe`). It bundles PostgreSQL `18.4-2`, `pgvector 0.8.6`, and NATS `2.14.4` so you do not have to hand-wire three daemons before lunch.
+- **Windows x64** ships a full native installer (`The-Athanor-<version>-windows-x64.exe`) bundling PostgreSQL `18.4-2`, `pgvector 0.8.6`, and NATS `2.14.4`.
 - **Linux x64** builds a Host release archive (`The-Athanor-<version>-linux-x64.tar.gz`) in CI, plus a user `systemd` deploy script (`substrate/deploy-local.sh`) for local setups.
 - **Five adapters** talk to the same loopback Host: `adapters/omp`, `adapters/core`, `adapters/house-mcp`, `adapters/antigravity`, and `adapters/workspace-search`.
 - **Current train:** product `0.7.2` ([`package.json`](./package.json)), Rust workspace `0.1.0` ([`Cargo.toml`](./Cargo.toml)), `HOST_API_VERSION = 3` (`crates/protocol/src/host.rs`), and 53 SQL migrations (`0001_initial.sql` through `0053_spells.sql`; `hearth::SUBSTRATE_SCHEMA_VERSION` and `installer/dependencies.json` pin `51`).

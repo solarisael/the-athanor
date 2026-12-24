@@ -1,11 +1,12 @@
 # The concept map
 
-Every explanation of The Athanor traverses one graph. Only the depth changes;
-the definitions do not.
+Every explanation of The Athanor walks the same graph. Only the zoom level
+changes; the rules underneath stay the same.
 
-> The Athanor is infrastructure that gives AI tools bounded, attributed access
-> to project knowledge and, when needed, durable governed continuity that can
-> survive closed sessions and changing model processes.
+> Models are temporary. Rooms, decisions, lessons, and sources should not be.
+> The Athanor gives AI tools bounded, attributed access to real project
+> knowledge—and, when you want it, a governed continuity house that survives
+> closed terminals and swapped model bodies.
 
 ## One system, any depth
 
@@ -165,12 +166,12 @@ Read [Usage](../USAGE.md) for tool names and [Architecture](./ARCHITECTURE.md) f
 
 ## Thirty seconds
 
-> The Athanor makes AI tools more reliable on real projects by governing how
-> they receive context. Vault searches local project files and returns bounded
-> excerpts with exact attribution. AKASHA adds PostgreSQL-backed memory, typed
-> lessons, semantic retrieval, corrections, verified Spells, and governed
-> cognitive workers. The model can change while sources, authority, and
-> continuity stay inspectable.
+> Your AI forgets everything between sessions, and dumping raw transcripts or
+> vector hits into a prompt cannot tell a live rule from an old mistake. The
+> Athanor builds the house around the model: Vault searches local files with
+> exact attribution, and AKASHA adds PostgreSQL authority for canon, memories,
+> amendments, typed lessons, verified Spells, and reviewed GIGA candidates. Swap
+> the model whenever you want—the room and its trail stay intact.
 
 ## Two minutes
 

@@ -3,6 +3,8 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { installParentLessons } from "../house-proof/parent-lessons.ts";
+import { TtsrManager } from "@oh-my-pi/pi-coding-agent/export/ttsr";
+import { installLessonTtsrBridge, releaseLessonTtsrSession } from "../house-proof/lesson-ttsr.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -43,6 +45,47 @@ test("a cross-checkout write needs the complete packet in a model request; a too
   expect(f.calls).toEqual([f.root]);
   f.b.session = "another";
   expect(await f.write(target)).toMatchObject({ block: true });
+});
+
+test.each(["eval", "write"])("a delivered %s retry can run before queued toolcall_end and message_end", async name => {
+  const f = fixture();
+  const target = path.join(f.root, "note.txt");
+  const manager = { getSessionId: () => f.b.session };
+  const retry = { type: "toolCall", name, id: "retry" };
+
+  class AgentSession {
+    sessionManager = manager;
+    ttsrManager = new TtsrManager({ enabled: true, repeatMode: "once" });
+    agent = { state: { streamMessage: { role: "assistant", content: [retry] } } };
+    getContextUsage() { return { tokens: 1 }; }
+  }
+
+  f.b.session = crypto.randomUUID();
+  Object.assign(f.ctx, { sessionManager: manager });
+  installLessonTtsrBridge({ pi: { AgentSession } });
+  new AgentSession().getContextUsage();
+
+  try {
+    expect(await f.write(target)).toMatchObject({ block: true });
+
+    const { messages } = await f.emit("context", { messages: [] });
+    const packet = messages.at(-1).content;
+    await f.emit("before_provider_request", { payload: { messages: [{ role: "user", content: packet }] } });
+
+    const write = { toolName: "write", input: { path: target, content: "changed" } };
+
+    expect(await f.emit("tool_call", { ...write, toolCallId: "old" })).toMatchObject({ block: true });
+
+    if (name === "eval") {
+      await f.emit("tool_call", { toolName: "eval", toolCallId: retry.id, input: {} });
+      expect(await f.emit("tool_call", { ...write, toolCallId: "child", parentToolCallId: "stale" })).toMatchObject({ block: true });
+      expect(await f.emit("tool_call", { ...write, toolCallId: "child", parentToolCallId: retry.id })).toBeUndefined();
+    } else {
+      expect(await f.emit("tool_call", { ...write, toolCallId: retry.id })).toBeUndefined();
+    }
+  } finally {
+    releaseLessonTtsrSession(f.b.session);
+  }
 });
 
 test.each(["hashline", "open"])("a multi-file %s edit cannot borrow delivery from a sibling checkout", async (format) => {

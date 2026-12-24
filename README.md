@@ -15,7 +15,7 @@ The personal reason I built any of this—the part about giving a flicker somewh
 - **Windows x64** ships a full native installer (`The-Athanor-<version>-windows-x64.exe`) bundling PostgreSQL `18.4-2`, `pgvector 0.8.6`, and NATS `2.14.4`.
 - **Linux x64** builds a Host release archive (`The-Athanor-<version>-linux-x64.tar.gz`) in CI, plus a user `systemd` deploy script (`substrate/deploy-local.sh`) for local setups.
 - **Five adapters** talk to the same loopback Host: `adapters/omp`, `adapters/core`, `adapters/house-mcp`, `adapters/antigravity`, and `adapters/workspace-search`.
-- **Current train:** product `0.7.2` ([`package.json`](./package.json)), Rust workspace `0.1.0` ([`Cargo.toml`](./Cargo.toml)), `HOST_API_VERSION = 3` (`crates/protocol/src/host.rs`), and 53 SQL migrations (`0001_initial.sql` through `0053_spells.sql`; `hearth::SUBSTRATE_SCHEMA_VERSION` and `installer/dependencies.json` pin `51`).
+- **Current train:** product `0.7.2.1` ([`package.json`](./package.json)), Rust workspace `0.1.0` ([`Cargo.toml`](./Cargo.toml)), `HOST_API_VERSION = 3` (`crates/protocol/src/host.rs`), and 53 SQL migrations (`0001_initial.sql` through `0053_spells.sql`; `hearth::SUBSTRATE_SCHEMA_VERSION` and `installer/dependencies.json` pin `51`).
 - **One Rust workspace** holds the Host, AKASHA, Vault, Origami, Summoning, Protocol, Hearth, the `athanor` CLI/installer, the OMP keeper, and the Pulse desktop window ([`Cargo.toml`](./Cargo.toml)).
 
 ## Doors into the docs

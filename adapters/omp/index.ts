@@ -25,6 +25,8 @@ import { isSubagentSessionContext, setGigaEnablement, settleGigaCapture } from "
 import { automaticRecallAllowed, registerSubagentRecallProtocol } from "./house-proof/recall.ts";
 import { installWorkerLifecycle, isWorkerSession, workerTaskOrigins } from "./house-proof/worker-lifecycle.ts";
 import { installParentLessons } from "./house-proof/parent-lessons.ts";
+import { ASIDE_ENTRY, installAsideBridge, sideRequest } from "./house-proof/aside/index.ts";
+import { asideHistory, belongsTo } from "./house-proof/aside/history.ts";
 import { announceRedWatch } from "./house-proof/omp-watch.ts";
 import {
   noteHallwayKnockTurnEnd,
@@ -442,6 +444,8 @@ export default function solarisaelHouseProof(pi, release) {
   // home instead of racing its attachment.
   installPortableSession(pi, release);
   const orihon = installOrihon(pi);
+  const bindAside = installAsideBridge(pi);
+  let detachAside: (() => void) | undefined;
   registerSubagentRecallProtocol(pi);
   const lessonTtsrInstallWarning = installLessonTtsrBridge(pi);
   const semanticJudgmentShadow = installSemanticJudgmentShadow(pi);
@@ -541,6 +545,8 @@ export default function solarisaelHouseProof(pi, release) {
   // a doorman of the previous conversation can never answer into this one.
   let heldBinding: { room: string; spirit: string; session: string } | null = null;
   const releaseHeldBinding = async () => {
+    detachAside?.();
+    detachAside = undefined;
     const held = heldBinding;
     heldBinding = null;
 
@@ -583,6 +589,17 @@ export default function solarisaelHouseProof(pi, release) {
     // protects the current top-level holder. Only an explicit session switch
     // replaces it.
     adoptTopLevelSession(room, binding.session);
+    detachAside?.();
+    detachAside = undefined;
+
+    if (bindAside && topLevelSession(room) === binding.session && process.env.ATHANOR_REPLAY_MODE !== "1") {
+      detachAside = bindAside(ctx.sessionManager, {
+        binding,
+        current: () => topLevelSession(room) === binding.session && belongsTo(roomBinding(ctx)?.binding, binding),
+        save: (question, answer, conversationKey) => pi.appendEntry(ASIDE_ENTRY, { ...binding, question, answer, conversationKey }),
+      });
+    }
+
     showHouseContextFeedback(ctx, { room, spirit, activities: [] });
     startHallwayKnockDoorman(pi, ctx, binding);
     startChatDoorman(pi, ctx, binding);
@@ -973,7 +990,7 @@ export default function solarisaelHouseProof(pi, release) {
       }
     }
 
-    const pendingTurn = pendingIdleTurnMessage(key);
+    const pendingTurn = sideRequest(ctx) ? undefined : pendingIdleTurnMessage(key);
 
     if (pendingTurn) {
       const withTurn = attachProviderPayloadTurnMessage(current, ctx?.model?.api, pendingTurn.text);
@@ -1001,6 +1018,8 @@ export default function solarisaelHouseProof(pi, release) {
   // no content, return nothing, and swallow their own failures, so no verdict
   // or result they sit beside can be changed by an observation.
   pi.on("tool_call", async (event, ctx) => {
+    if (sideRequest(ctx) || ctx.agent?.id === "btw") return;
+
     try {
       const toolCallId = String(event?.toolCallId ?? "").trim();
       if (!toolCallId) return;
@@ -1024,6 +1043,8 @@ export default function solarisaelHouseProof(pi, release) {
   });
 
   pi.on("tool_result", async (event, ctx) => {
+    if (sideRequest(ctx) || ctx.agent?.id === "btw") return;
+
     try {
       const toolCallId = String(event?.toolCallId ?? "").trim();
       if (!toolCallId) return;
@@ -1220,6 +1241,8 @@ export default function solarisaelHouseProof(pi, release) {
     }
   });
   pi.on("tool_call", async (event, ctx) => {
+    if (sideRequest(ctx) || ctx.agent?.id === "btw") return;
+
     try {
       const resolved = roomBinding(ctx);
       if (!resolved) return undefined;
@@ -1258,6 +1281,8 @@ export default function solarisaelHouseProof(pi, release) {
   // stamps `markPerCallContextMessage` in OMP and breaks Anthropic caching.
   // Only handles worker lesson sync and idle wakes that bypassed before_agent_start.
   pi.on("context", async (event, ctx) => {
+    if (sideRequest(ctx)) return;
+
     let resolvedRoom: ReturnType<typeof roomBinding> = null;
 
     try {
@@ -1400,6 +1425,18 @@ export default function solarisaelHouseProof(pi, release) {
   installOrihonTurns(pi, orihon, (ctx) => {
     const resolved = roomBinding(ctx);
     return resolved ? activeTurnPrompts.get(activeTurnPromptKey(resolved.binding.room, resolved.binding.session)) ?? null : null;
+  });
+  pi.on("context", (event, ctx) => {
+    if (!detachAside || !heldBinding || isSubagentContext(ctx)) return;
+    if (ctx.sessionManager?.getSessionId?.() !== heldBinding.session) return;
+
+    const side = sideRequest(ctx);
+
+    if (side && !side.conversationKey) return;
+
+    const branch = ctx.sessionManager.getBranchView?.() ?? ctx.sessionManager.getBranch();
+
+    return asideHistory(branch, event.messages, heldBinding, side?.conversationKey);
   });
   installParentLessons(pi);
 }

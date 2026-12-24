@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { lifecyclePlan } from "./lifecycle.ts";
+import { sideRequest } from "./aside/index.ts";
 import type { HostBinding } from "./host.ts";
 import { GENERATED_TURN_ORIGINS } from "./turn-origin.ts";
 
@@ -270,6 +271,7 @@ export function installBoatDoor(pi: any, deps: BoatDoorDeps): void {
   // compaction before `sleep` runs. Only the boat turn's requests lose the old
   // tool output; the session keeps every result for the handoff.
   pi.on("context", async (event: any, ctx: any) => {
+    if (sideRequest(ctx)) return;
     if (door?.stage !== "boat" || door.sessionId !== sessionIdOf(ctx)) return undefined;
     const messages: any[] = event?.messages ?? [];
 

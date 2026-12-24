@@ -7,6 +7,9 @@ import { roomBinding } from "./room.ts";
 import { materializeStagePacket } from "./stage-packet.ts";
 import { isWorkerSession } from "./worker-lifecycle.ts";
 import { stagedWorkspace } from "./worker-scope.ts";
+import { sideRequest } from "./aside/index.ts";
+import { capturedAgentSession } from "./lesson-ttsr.ts";
+import { isAdvisorPayload, isCompactionSummarizerPayload } from "./session-context.ts";
 
 const stages = ["start", "plan", "build"];
 const internal = /^[a-z][\w+.-]*:\/\//i;
@@ -57,6 +60,12 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
   const required = new Set<string>();
   const pending = new Map<string, { loading: Promise<string>; text?: string; onWire: boolean }>();
   const responseCalls = new Set<string>();
+  const dispatched = new Set<string>();
+
+  function resetResponse() {
+    responseCalls.clear();
+    dispatched.clear();
+  }
 
   function binding(ctx: any) {
     if (isWorkerSession(ctx)) return;
@@ -68,12 +77,28 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
       completed.clear();
       required.clear();
       pending.clear();
-      responseCalls.clear();
+      resetResponse();
     }
     return b;
   }
 
   pi.on("tool_call", async (e: any, ctx: any) => {
+    if (sideRequest(ctx) || ctx.agent?.id === "btw") return;
+
+    // OMP can dispatch before BOTH queued assistant events. Witness the
+    // top-level model call in the live stream at dispatch, before an eval
+    // cell can start a child, not from the child's self-reported ID.
+    if (pending.size && !e.parentToolCallId && typeof e.toolCallId === "string" && e.toolCallId && !isWorkerSession(ctx)) {
+      const id = ctx.sessionManager?.getSessionId?.();
+      const state = id && capturedAgentSession(id)?.agent?.state;
+      const message = state?.streamMessage ?? state?.messages?.at(-1);
+
+      if (message?.role === "assistant" && message.content?.some((block: any) =>
+        block.type === "toolCall" && block.id === e.toolCallId && block.name === e.toolName)) {
+        dispatched.add(e.toolCallId);
+      }
+    }
+
     if (!isMutateTool(e.toolName)) return;
     try {
       const b = binding(ctx);
@@ -106,7 +131,11 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
         }
       }
 
-      if (!responseCalls.has(e.toolCallId) || [...roots].some(root => !pending.get(root)?.onWire)) {
+      // A programmatic write has its own synthetic ID. Only the enclosing
+      // model call can prove which response caused it, never a stale child.
+      const origin = e.parentToolCallId ?? e.toolCallId;
+
+      if ((!dispatched.has(origin) && !responseCalls.has(origin)) || [...roots].some(root => !pending.get(root)?.onWire)) {
         return { block: true, reason: "No files changed yet — this one-time pause lets the harness attach this project's stage lessons to the next turn. Read the attached project lessons, adjust if needed, and retry your edit." };
       }
       for (const root of roots) {
@@ -119,8 +148,10 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
   });
 
   pi.on("context", (e: any, ctx: any) => {
+    if (sideRequest(ctx)) return;
     if (!pending.size || !binding(ctx)) return;
-    responseCalls.clear();
+
+    resetResponse();
     const messages = [...e.messages];
     for (const entry of pending.values()) {
       entry.onWire = false;
@@ -130,8 +161,10 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
   });
 
   pi.on("before_provider_request", (e: any, ctx: any) => {
+    if (sideRequest(ctx) || isAdvisorPayload(e.payload) || isCompactionSummarizerPayload(e.payload)) return;
     if (!pending.size || !binding(ctx)) return;
-    responseCalls.clear();
+
+    resetResponse();
     for (const entry of pending.values()) entry.onWire = !!entry.text && carries(e.payload, entry.text);
   });
 
@@ -140,7 +173,7 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
     const update = e.assistantMessageEvent;
     if (!pending.size || update?.type !== "toolcall_end" || !binding(ctx)) return;
     const call = update.toolCall ?? e.message?.content?.[update.contentIndex];
-    if (call?.type === "toolCall" && isMutateTool(call.name)) responseCalls.add(call.id);
+    if (call?.type === "toolCall" && typeof call.id === "string" && call.id) responseCalls.add(call.id);
   });
 
   pi.on("message_end", (e: any, ctx: any) => {
@@ -148,7 +181,7 @@ export function installParentLessons(pi: any, load = materializeStagePacket, res
     responseCalls.clear();
     if (e.message.stopReason !== "toolUse") return;
     for (const block of e.message.content) {
-      if (block.type === "toolCall" && isMutateTool(block.name)) responseCalls.add(block.id);
+      if (block.type === "toolCall" && typeof block.id === "string" && block.id) responseCalls.add(block.id);
     }
   });
   pi.on("agent_end", (_e: any, ctx: any) => {

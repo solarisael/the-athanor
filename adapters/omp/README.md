@@ -130,6 +130,14 @@ Compaction, session switch, branch, tree, and shutdown invalidate the cached app
 Room identity changes invalidate derived context and retire the previous Presence contract.
 `EMBODY` updates `embodiedSpirit`, not `agentName`, and preserves manual prose below the generated spirit header.
 
+## Questions while OMP is working
+
+With OMP 19.8.12 and `steeringTarget: aside`, a question asked during work inherits the room and the current conversation. In fold mode the aside uses the prepared view, never the raw history in its place. If the view is unavailable, the side request stops; OMP controls whether the original message returns to the editor or goes to the main turn.
+
+The adapter looks up the question in Recall unless automatic Recall is disabled or the policy is Quiet. A failed lookup leaves the inherited context intact. OMP still limits side tools to `read`, `grep`, and `glob`. Changes and other actions go through the main turn.
+
+The session keeps the question and visible reply as quoted history. Orihon records them under the current page when capture is enabled. A delivered steer is a separate record. The adapter does not copy raw tool results, Recall packets, or unfinished replies into this history. Manual `/btw` stays in OMP's own side history and does not trigger this lookup or carry-back.
+
 ## Boat door and handoff door
 
 `house-proof/boat-door.ts` ensures a top-level spirit casts its paper boat (`sleep`) before handoff compaction runs.

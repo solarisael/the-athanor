@@ -354,7 +354,7 @@ function New-OmpAdapterComponentBundle {
     $Artifacts.Add([ordered]@{
         path   = $Relative
         sha256 = (Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash.ToLowerInvariant()
-        size   = (Get-Item -LiteralPath $Target).Length
+        size   = (Get-Item -LiteralPath $Target -Force).Length
       })
   }
 

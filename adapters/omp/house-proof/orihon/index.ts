@@ -8,6 +8,7 @@ import {
   replayRecords, sourceEntries, splitParts, type Entry, type PendingRecord, type ReplayOptions,
 } from "./source.ts";
 import { childSessionOf } from "./transcript.ts";
+import { sideRequest } from "../aside/index.ts";
 
 type ModeSettings = { mode: "off" | "log" | "fold"; folder?: unknown };
 export const ORIHON_LIVE_TOOLS = ["zoom", "date", "unfold"] as const;
@@ -157,7 +158,7 @@ export function installOrihon(pi: any): OrihonCapture {
     if (ctx?.agent?.kind === "sub" || process.env.ATHANOR_REPLAY_MODE === "1") return null;
     const resolved = roomBinding(ctx);
     if (!resolved) return null;
-    const source = sourceEntries(ctx);
+    const source = sourceEntries(ctx, resolved.binding);
     if (resolved.binding.session !== source.session) throw new Error("Orihon Host and replay session identities disagree");
     return { ...resolved, ...source, key: `${resolved.binding.room}\0${resolved.binding.spirit}\0${source.session}` };
   }
@@ -304,6 +305,7 @@ export function installOrihon(pi: any): OrihonCapture {
 
   // Install before the adapter's input-revising hooks. OMP can bypass this hook before extension dispatch.
   pi.on("tool_call", (event: any, ctx: any) => {
+    if (sideRequest(ctx) || ctx.agent?.id === "btw") return;
     try {
       const current = identity(ctx);
       if (!current || modes.get(current.key)?.mode === "off") return;

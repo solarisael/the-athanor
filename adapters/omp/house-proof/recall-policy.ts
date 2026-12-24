@@ -79,9 +79,9 @@ function commandEnvelope(
   return hostCommand(binding, commandType, "recall_policy", payload, idempotencyKey);
 }
 
-async function send(command: HostCommand): Promise<SnapshotEvent> {
+async function send(command: HostCommand, signal?: AbortSignal): Promise<SnapshotEvent> {
   try {
-    return await sendRawHostCommand(command, new Set([COMMAND_ACCEPTED, POLICY_SNAPSHOT])) as SnapshotEvent;
+    return await sendRawHostCommand(command, new Set([COMMAND_ACCEPTED, POLICY_SNAPSHOT]), signal) as SnapshotEvent;
   } catch (error) {
     // HostRefused extends HostUnavailable, but a refusal is the Host's answer:
     // it keeps its class and code. Only a Host that did not answer is unavailable.
@@ -214,8 +214,8 @@ export function activeProjectFromEvidence(binding: HostBinding): string | null {
 export class RecallPolicyHostClient {
   constructor(readonly binding: HostBinding) {}
 
-  async inspect(): Promise<RecallPolicyHostSnapshot> {
-    return snapshot(await send(commandEnvelope(this.binding, "athanor.recall_policy.subscribe")));
+  async inspect(signal?: AbortSignal): Promise<RecallPolicyHostSnapshot> {
+    return snapshot(await send(commandEnvelope(this.binding, "athanor.recall_policy.subscribe"), signal));
   }
 
   async setRequestedMode(requestedMode: RequestedRecallMode, idempotencyKey?: unknown) {

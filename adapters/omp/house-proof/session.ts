@@ -20,6 +20,7 @@ import { PortableSessionError, sessionRequest } from "./session-transport.ts";
 import { captureTernTerminal, ternLauncher, type Launcher, type TernTerminal } from "./tern-capture.ts";
 import { confirmPaperBoat, exitGuard } from "./exit-guards.ts";
 import { capturedAgentSession } from "./lesson-ttsr.ts";
+import { sideRequest } from "./aside/index.ts";
 
 export const SELECTION_ENTRY = "athanor-home-selection";
 const HOME_CONTEXT_TYPE = "athanor-home-identity";
@@ -1041,9 +1042,14 @@ export function installPortableSession(pi: any, release?: ReleaseRoster & { reco
   // every turn origin: typed input, injected chat says, follow-ups, and workers.
   pi.on("before_provider_request", (_event: any, ctx: any) => {
     const refusal = selectionRefusal(ctx);
+
     if (!refusal) return undefined;
+
+    const side = sideRequest(ctx);
     ctx?.ui?.notify?.(refusal, "error");
-    ctx?.abort?.();
+
+    if (side) side.controller.abort(new Error(refusal));
+    else ctx?.abort?.();
     return undefined;
   });
 

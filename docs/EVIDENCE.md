@@ -152,7 +152,7 @@ They did not prove an installed upgrade or complete OMP lifecycle.
 
 ## Next public evidence
 
-The public proof program for release `0.7.2` (`package.json`) expands in this order.
+The public proof program for release `0.7.2.1` (`package.json`) expands in this order.
 
 ### Restart continuity
 

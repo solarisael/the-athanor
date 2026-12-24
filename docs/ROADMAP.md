@@ -8,7 +8,7 @@ Read [Architecture](./ARCHITECTURE.md) for runtime ownership.
 Read [Limitations](./LIMITATIONS.md) for current constraints.
 Read [Vocabulary](./VOCABULARY.md) for names and [Evidence](./EVIDENCE.md) for measured results.
 
-The product version is `0.7.2` (`package.json`).
+The product version is `0.7.2.1` (`package.json`).
 Older labels such as `0.9.6`, `0.11.0`, and `1.0.0-rc.3` are history; do not read them as progress.
 
 ## Status guide

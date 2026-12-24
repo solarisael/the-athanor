@@ -120,7 +120,7 @@ try {
     $StagedFile = Join-Path $First.Root ([string]$Artifact.path)
     Assert-True (Test-Path -LiteralPath $StagedFile -PathType Leaf) "every manifest artifact must exist in the bundle: $($Artifact.path)"
     Assert-True (((Get-FileHash -LiteralPath $StagedFile -Algorithm SHA256).Hash.ToLowerInvariant()) -ceq [string]$Artifact.sha256) "every manifest hash must describe the shipped bytes: $($Artifact.path)"
-    Assert-True ((Get-Item -LiteralPath $StagedFile).Length -eq [long]$Artifact.size) "every manifest size must describe the shipped bytes: $($Artifact.path)"
+    Assert-True ((Get-Item -LiteralPath $StagedFile -Force).Length -eq [long]$Artifact.size) "every manifest size must describe the shipped bytes: $($Artifact.path)"
     Assert-True ([string]$Artifact.sha256 -cmatch '^[0-9a-f]{64}$') "every manifest hash must be a lowercase full SHA-256: $($Artifact.path)"
   }
 

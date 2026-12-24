@@ -15,7 +15,7 @@ Read [Limitations § Supported install](./docs/LIMITATIONS.md#1-supported-instal
 
 ## Versions and compatibility
 
-- Product source version: `0.7.2` ([`package.json`](./package.json)).
+- Product source version: `0.7.2.1` ([`package.json`](./package.json)).
 - OMP adapter component version: `0.10.0` ([`adapters/omp/package.json`](./adapters/omp/package.json)).
 - Wire protocol: `HOST_API_VERSION = 3` (`crates/protocol/src/host.rs`), `substrateApi = 1`, `deliveryApi = 2` (`installer/dependencies.json`).
 - Database migrations: 53 SQL files (`0001_initial.sql` through `0053_spells.sql`), with `hearth::SUBSTRATE_SCHEMA_VERSION` and `installer/dependencies.json` pinned at `51`.
@@ -159,7 +159,7 @@ The archive root contains three files: `athanor-host`, `athanor-substrate`, and 
 To build the archive locally on Linux x64 (requires `pwsh` for version-contract validation):
 
 ```sh
-bash installer/build-linux-host-release.sh 0.7.2 dist
+bash installer/build-linux-host-release.sh 0.7.2.1 dist
 ```
 
 ### Build and deploy a Linux systemd user House

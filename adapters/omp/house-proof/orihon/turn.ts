@@ -17,6 +17,7 @@ import { currentTurnOrigin, generatedTurnKey, turnKeysByMessage, type TurnOrigin
 import { childResolver, errorDetail, notify, preparationTimeout, type OrihonCapture } from "./index.ts";
 import { isPage, lastSourceIdBefore, message as entryMessage, textContent, type Entry } from "./source.ts";
 import { markViewCache } from "./cache.ts";
+import { sideRequest } from "../aside/index.ts";
 
 export const VIEW_MESSAGE = "athanor-orihon-view";
 export const NOTICE_MESSAGE = "athanor-orihon-notice";
@@ -40,6 +41,7 @@ type ViewReceipt = {
 type Loop = {
   // The turn key of the message this loop answers; fixed until the loop ends.
   originKey: string;
+  generation: string;
   // The first user page of this generation, when earlier history exists that consent never captured.
   firstPage: { timestamp: number; text: string } | null;
   view: Array<Record<string, unknown>>;
@@ -277,6 +279,9 @@ function taskChild(ctx: any): boolean {
 
 export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt: (ctx: any) => string | null): void {
   const loops = new Map<string, Loop>();
+  // Manual /btw can arrive between runs. Retain the last bounded projection
+  // until a new loop or session replaces it, without reopening a Host turn.
+  const lastViews = new Map<string, Loop>();
   const children = new Map<string, Child>();
   const preparedRequests = new Set<string>();
   const loopActive = new Set<string>();
@@ -372,12 +377,13 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
       waitMs: Math.max(1000, timeoutMs - 5000),
     }, { timeoutMs, write: true }), "turn");
     const loop: Loop = {
-      originKey, firstPage: firstPageAfter(prepared.entries, prepared.state.baselineId),
+      originKey, generation: prepared.mode.generation, firstPage: firstPageAfter(prepared.entries, prepared.state.baselineId),
       view: viewMessages(receipt, null), cacheAnchor: receipt.chat.blocks.at(-1) ?? null,
       backstopInstructions,
     };
     if (currentToken(ctx, token)) {
       loops.set(key, loop);
+      lastViews.delete(key);
       trim(loops);
     }
     return { loop, originIndex };
@@ -468,8 +474,44 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
     } };
   });
 
+  function sideContext(ctx: any, messages: any[], side: NonNullable<ReturnType<typeof sideRequest>>) {
+    try {
+      const mode = capture.cachedMode(ctx);
+
+      if (!mode) throw new Error("Orihon recording mode unavailable for this side request");
+      if (mode.mode !== "fold") {
+        side.viewReady = true;
+        return;
+      }
+
+      const key = capture.identity(ctx)?.key;
+      const loop = key && (loops.get(key) ?? lastViews.get(key));
+
+      if (!loop || loop.generation !== mode.generation) throw new Error("No prepared Orihon view for this side request");
+
+      const keys = liveTurnKeys(messages);
+      const origin = messages.findIndex(message => keys.get(message) === loop.originKey);
+
+      if (origin < 0) throw new Error("Orihon view does not cover this side request");
+
+      const projection = replaced(loop, messages, origin);
+      side.backstopInstructions = loop.backstopInstructions;
+      side.viewReady = true;
+
+      return projection;
+    } catch (error) {
+      side.controller.abort(error);
+
+      return { messages: [] };
+    }
+  }
+
   // Registered last, so the generic context hook has anchored this turn's own blocks first.
   pi.on("context", async (event: any, ctx: any) => {
+    const side = sideRequest(ctx);
+
+    if (side) return sideContext(ctx, event.messages, side);
+
     const session = hostSessionIdentity(ctx);
     // Idle wakes (after-handoff, chat-say, knock, restart, boat-before-handoff)
     // bypass before_agent_start; mark the loop active here so before_provider_request
@@ -507,6 +549,15 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
   });
 
   pi.on("before_provider_request", async (event: any, ctx: any) => {
+    const side = sideRequest(ctx);
+
+    if (side) {
+      if (!side.viewReady) side.controller.abort(new Error("Side request has no Orihon preparation"));
+      if (!side.backstopInstructions) return;
+
+      return ensureProviderPayloadSystemPart(event.payload, ctx.model?.api, side.backstopInstructions);
+    }
+
     const session = hostSessionIdentity(ctx);
 
     if (!loopActive.has(session)) return undefined;
@@ -568,21 +619,32 @@ export function installOrihonTurns(pi: any, capture: OrihonCapture, activePrompt
 
   // The observed tool list outlives the turn: the next turn's prefix is built before its own
   // payload exists. It resets with the session, not with agent_end.
-  function forget(ctx: any): void {
+  function forget(ctx: any, retainView = false): void {
     const session = hostSessionIdentity(ctx);
     loopActive.delete(session);
     preparations.delete(session);
     preparedRequests.delete(session);
     try {
       const current = capture.identity(ctx);
-      if (current) loops.delete(current.key);
+      if (!current) return;
+
+      const loop = loops.get(current.key);
+
+      if (retainView && loop) {
+        lastViews.set(current.key, loop);
+        trim(lastViews);
+      } else {
+        lastViews.delete(current.key);
+      }
+
+      loops.delete(current.key);
     } catch {
       // A session without identity holds no loop.
     }
   }
   pi.on("agent_end", (event: any, ctx: any) => {
     if (event?.willContinue === true) return;
-    forget(ctx);
+    forget(ctx, true);
   });
   // An in-loop compaction keeps the loop: its summary stands for the turn's lost start.
   for (const type of ["session_start", "session_switch", "session_branch", "session_tree"]) {

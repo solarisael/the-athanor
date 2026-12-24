@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { GENERATED_TURN_ORIGINS } from "../turn-origin.ts";
+import { ASIDE_ENTRY } from "../aside/index.ts";
+import { belongsTo } from "../aside/history.ts";
+import type { HostBinding } from "../host.ts";
 
 export const ATTEMPT_ENTRY = "athanor-orihon-attempt-v1";
 export const STATE_ENTRY = "athanor-orihon-state-v1";
@@ -49,7 +52,7 @@ export type ReplayOptions = {
   resolveChild?: (jobId: string) => string | null;
 };
 
-export function sourceEntries(ctx: any): { session: string; entries: Entry[] } {
+export function sourceEntries(ctx: any, binding?: HostBinding): { session: string; entries: Entry[] } {
   const manager = ctx?.sessionManager;
   const session = manager?.getSessionId?.();
   const entries = manager?.getEntries?.();
@@ -57,13 +60,22 @@ export function sourceEntries(ctx: any): { session: string; entries: Entry[] } {
     throw new Error("OMP replay source or actual session identity is unavailable");
   }
   const ids = new Set<string>();
+  let scoped: Entry[] | undefined;
+
   for (const entry of entries) {
     if (typeof entry?.id !== "string" || !entry.id || ids.has(entry.id)) {
       throw new Error("OMP replay source has a missing or duplicate entry ID");
     }
+    // Preserve the parent chain, but never import another home's exchange.
+    if (entry.type === "custom" && entry.customType === ASIDE_ENTRY && binding && !belongsTo(entry.data, binding)) {
+      scoped ??= entries.slice();
+      scoped![ids.size] = { ...entry, customType: undefined, data: undefined };
+    }
+
     ids.add(entry.id);
   }
-  return { session, entries };
+
+  return { session, entries: scoped ?? entries };
 }
 
 export function message(entry: Entry): any {
@@ -241,6 +253,9 @@ function backgroundRecord(entry: Entry, value: any, resolveChild?: (jobId: strin
 
 function customRecords(entry: Entry, value: any, resolveChild?: (jobId: string) => string | null): VisibleRecord[] {
   if (value.display !== true) return [];
+  if (value.customType === "btw-inject" && value.attribution === "user") {
+    return [{ suffix: "steer", kind: "work", speaker: "OMP forwarded steer", text: textContent(value.content) }];
+  }
   if (value.customType === "collab-prompt" && value.attribution === "user") {
     return [{ suffix: "note", kind: "note", speaker: "", text: textContent(value.content) }];
   }
@@ -334,8 +349,20 @@ function expandChildren(record: CaptureRecord): CaptureRecord[] {
 export function entryRecords(entry: Entry, session: string, persisted: (toolCallId: string) => PersistedCall | null,
   resolveChild?: (jobId: string) => string | null): CaptureRecord[] {
   const value = message(entry);
-  const records = entry.type === "custom" && entry.customType === ATTEMPT_ENTRY
-    ? attemptedRecords(entry, session, persisted) : value ? messageRecords(entry, value, resolveChild) : [];
+  let records: VisibleRecord[] = [];
+
+  if (entry.type === "custom" && entry.customType === ASIDE_ENTRY) {
+    const data = entry.data;
+
+    if (data?.session !== session) return [];
+
+    records.push({ suffix: "question", kind: "note", speaker: "", text: data.question });
+    records.push({ suffix: "answer", kind: "talk", speaker: "", text: data.answer });
+  } else if (entry.type === "custom" && entry.customType === ATTEMPT_ENTRY) {
+    records = attemptedRecords(entry, session, persisted);
+  } else if (value) {
+    records = messageRecords(entry, value, resolveChild);
+  }
   const images = records.length ? imageReferences(value?.content) : [];
   for (let index = 0; index < images.length; index += 8) {
     records.push({
@@ -405,7 +432,7 @@ function recordOffset(entry: Entry, records: CaptureRecord[], cursor: Cursor | n
 
 export function hasReplayContent(entry: Entry): boolean {
   return entry.type === "message" || entry.type === "custom_message"
-    || (entry.type === "custom" && entry.customType === ATTEMPT_ENTRY);
+    || (entry.type === "custom" && (entry.customType === ATTEMPT_ENTRY || entry.customType === ASIDE_ENTRY));
 }
 
 // The persisted tool call an attempted input duplicates: the assistant message

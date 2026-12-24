@@ -22,7 +22,7 @@ No journal on disk records this sequence; the undo plan, `InstallRollback` (`ins
 - `previous_version`: the release that a rollback activates. It is optional.
 - `rollback_backup`: the database backup that a rollback restores. It is optional, with `serde(default)` at `installer.rs:46`.
 
-The path is `layout.rs:65-67`, with the file name `CURRENT_POINTER` at `layout.rs:7`.
+The path is `layout.rs:109-111`, with the file name `CURRENT_POINTER` at `layout.rs:7`.
 The effective states are `Absent`, `Fresh` (no previous version), and `Paired` (a previous version and a backup).
 The type also permits `previous_version` without `rollback_backup`, and `rollback_backup` without `previous_version`.
 
@@ -34,7 +34,7 @@ The type also permits `previous_version` without `rollback_backup`, and `rollbac
 - `release_id`: the active adapter release, `<version>-<sha256>`.
 - `previous_release_id`: the release that a component rollback activates. It is optional.
 
-The path is `layout.rs:77-79`.
+The path is `layout.rs:121-123`.
 The effective states are `Absent`, `Fresh`, and `Paired`.
 
 ### Readers
@@ -127,7 +127,7 @@ Both restores run only in the process that made the change.
 - **D5. The lineage rule has five copies, and two readers skip it.**
   The copies are `installer.rs:1316-1323`, `installer.rs:1328-1335`, `lib.rs:52-55`, `resolve.rs:54-59`, and `installed-loader.ts:250-256`.
   `native_runtime.rs:19` and `service.rs:321` parse `CurrentRelease` and use `version` as a path segment with no `safe_version` check.
-  `layout.version` at `layout.rs:54-56` joins the value directly.
+  `layout.version` at `layout.rs:98-100` joins the value directly.
 - **D6. A failed pointer restore stops the rest of the rollback recovery.**
   `installer.rs:532`, `installer.rs:540`, `installer.rs:548`, and `installer.rs:561` call `restore_activation_pointers(...)?`.
   If that call fails, the function returns at once.

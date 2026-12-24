@@ -1,14 +1,18 @@
 # Vocabulary
 
-Status: current. Verified against the code at commit `a6ab453` on 2026-10-04. Each row names its evidence. The rows from `harness` to `quest` were added on 2026-11-21 and name evidence at commit `3acbbf9`. Rows marked **Not re-verified at a6ab453** name the code that would decide them. Planned work lives in [`ROADMAP.md`](./ROADMAP.md). What the code does lives in [`ARCHITECTURE.md`](./ARCHITECTURE.md). The earlier naming record is [`history/2026-10-04-PRODUCT_ARCHITECTURE.md`](./history/2026-10-04-PRODUCT_ARCHITECTURE.md).
+Status: current. Verified against source at commit `cf940f2` (2026-12-23).
+Each row names the code or contract that defines it.
+Planned work lives in [Roadmap](./ROADMAP.md).
+Runtime ownership lives in [Architecture](./ARCHITECTURE.md).
+The earlier naming record is [history/2026-10-04-PRODUCT_ARCHITECTURE.md](./history/2026-10-04-PRODUCT_ARCHITECTURE.md).
 
 ## 1. Naming rules
 
-- A name that a machine compares is a contract. Change it only with a migration that rewrites every stored copy.
-- A name that a human reads is register. Change it freely, in one release, everywhere.
-- The formal brand is **The Athanor**, with the capital article. Do not write bare "Athanor" as the product label.
+- A name that a machine compares is a contract. Change it only with a migration that updates every stored copy.
+- A name that a human reads is register. Change it freely across one release.
+- The formal product brand is **The Athanor**, with the capital article. Do not write bare "Athanor" as the product label.
 - An athanor is an alchemical furnace that keeps steady heat through a long transformation. The House keeps identity steady while models change.
-- Write **House** when the word names the continuity domain. Write "house" for the ordinary meaning.
+- Write **House** for the continuity domain. Write "house" for the ordinary word.
 - Do not use "mode" as a generic word. Use profile, capability, layer, route, policy, or custody.
 - The website keeps its alchemical stages (Nigredo, Albedo, Citrinitas, Rubedo, Codex) and the names Cinza and Suul. Do not reuse them for profiles, workers, or policies.
 
@@ -16,93 +20,100 @@ Status: current. Verified against the code at commit `a6ab453` on 2026-10-04. Ea
 
 | Word | Meaning | Evidence |
 |---|---|---|
-| The Athanor | The product. It installs, runs, and updates Houses on one machine. | Start menu entry `The Athanor` (`installer/athanor.iss:35-37`) |
-| House | One continuity domain. It holds rooms, spirits, memories, lessons, and canon. One Host serves exactly one House. | Every room must share `house_id`, the bearer, `DATABASE_URL`, and NATS (`crates/host/src/house.rs:205-234`) |
-| room | A directory that holds `.athanor-room.json`, `active_spirit.md`, or the House state file. The key is the marker's `room`, else the folder name in lowercase. | `adapters/omp/house-proof/room.ts:86-127` |
-| spirit | The active room identity in native state. Embodiment does not rename the configured agent. Person-level authentication remains separate. | `crates/host/src/room_state.rs`; `crates/host/src/store.rs` |
-| operator | The person who keeps the House. Each room has exactly one operator name. No person identity exists. | `room.ts:77-84`; [`LIMITATIONS.md`](./LIMITATIONS.md#4-identity) |
-| Host | The one `athanor.exe` process that serves every room on loopback. | `crates/host/src/house.rs:86-105,166-202` |
-| Pulse | The operator's web surface. `pulse.exe` or `bun gui-prototype/serve.ts` serves one room on `127.0.0.1:4175`. | `serve.ts:17-18,32-41`; `gui-desktop/src/main.rs:54-56` |
-| keeper | `athanor.exe keeper` runs one OMP session for one room. Exit code 87 counts as an armed restart. | `crates/omp-keeper/src/keeper.rs:194-547,863-918` |
-| substrate | Native storage and domain execution. The Host calls the libraries directly; the binary serves administration and keeper operations. | `crates/akasha/src/native/`; `crates/host/src/organ/` |
-| organs | The House tools a spirit calls. 43 are registered. | `adapters/omp/house-proof/tools.ts:491-2011`; `restart-door.ts:574` |
-| Vault | The file-backed storage profile. **Not re-verified at a6ab453**: `crates/vault` decides. Every supported install runs PostgreSQL. | `databaseMode` is `managed` or `external` (`installer.rs:1229-1250`) |
-| AKASHA | The PostgreSQL storage profile: canon, memories, lessons, and hybrid retrieval. Retrieval internals are **Not re-verified at a6ab453** (`crates/akasha`). | PostgreSQL 18.4-2 and pgvector 0.8.6 (`installer/dependencies.json:1-28`) |
-| GIGA | Optional cognitive work above AKASHA. The Host owns explicit enablement and worker lifetime. | `crates/host/src/organ/giga.rs`; `adapters/omp/giga.ts` |
-| Hippocampus | The first GIGA worker. It proposes candidate memories and lessons. A candidate is never authority. **Not re-verified at a6ab453**: the GIGA crate decides. | — |
-| Curios | Candidates that a governing spirit keeps for later review. **Not re-verified at a6ab453**: the GIGA store in `crates/akasha` decides. | — |
-| Striatum | The GIGA slice that keeps reviewed lessons warm while a work state persists. **Not re-verified at a6ab453**: `crates/akasha` and `crates/hearth` decide. | Nearest row: the lesson TTSR bridge (`adapters/omp/index.ts:1033-1056`) |
-| paper boat | The letter that `sleep` writes and `wake` delivers to the next session. | `adapters/omp/boat-door.ts:76-83,129-133,321-343`; `substrate.ts:541-556` |
-| Hallway | A shared surface between rooms. It never merges their spirits or histories. | 7 `hallway_*` tools (`tools.ts:1596-1776`); one ChatLog per room (`house.rs:184-189`) |
-| Bell | The automatic unread-inbox notice for Hallways. It is a projection, not a tool, and it needs the Host. | `crates/host/src/server/context_session/assembly.rs:341-402` |
-| Knock | A request for one bounded turn in a peer room. The Host claims and settles it behind `knock_authority`. | `crates/host/src/server.rs:1649-1665`; `knock.ts:77-114` |
-| Docket | The House quest board: offers, claims, receipts, and evidence. | 5 `quest_*` tools; room capability (`room.ts:147-155`) |
-| Presence | One frame per session. It compiles the prompt, recalled set, lessons, and directives for each turn. | `adapters/omp/presence.ts:72-81,117-170`; `crates/host/src/presence.rs:155,174-188` |
-| Recall | Retrieval of canon, memories, and chunks. The Host owns the proactive Recall policy. | `crates/host/src/policy.rs:130-347`; `recall` needs the Host (`tools.ts:526-532`) |
-| Insula | The House's body sense: events, vitals, spans, and retention. | `crates/host/src/insula.rs:27-38,272-284` |
-| Anamnesis | The Cabinet of counsel drawn from lived repetition. The Cabinet holds drawers (pillars and cycles) and repetitions for each room. Counsel is never authority. | `anamnesis` (`tools.ts:1500`); `anamnesis_write` (`tools.ts:1533`); `crates/akasha/src/anamnesis.rs:1-2` |
-| spellbook | A shared House page with room-key overrides. It carries the common organ guide and named familiars. | `crates/host/src/routing.rs`; `routing/spellbook.rs`; `server/context_session/assembly.rs` |
-| familiars and lanes | Four worker lanes exist: `smol-scout`, `smol-executor`, `tester`, and `verifier`. The effective spellbook binds familiars to lanes. Dispatch returns a packet. | `crates/host/src/routing.rs`; `routing/dispatch.rs` |
-| harness | The agent program that runs a session, for example OMP. The harness runs the agents, the workers, and the tools. The Athanor is an extension inside it. | [`HARNESS_EXTENSION.md`](./HARNESS_EXTENSION.md); `crates/athanor-install/src/harness/mod.rs:1-12` |
-| adapter | The component that connects one harness to the Host. The OMP adapter registers the organs, translates events, and puts context into each turn. | `adapters/omp/README.md:8` |
-| Bellows | The House word for an adapter: the connection that brings air to the furnace. Each harness has one bellows. The OMP bellows is `adapters/omp`. Code and folder names keep the word `adapter`. | Accepted by the operator on 2026-11-21 (issue #19) |
-| Hearth | The crate of pure domain rules that the other crates share. It does no input or output. The interface documents also use the word for the control center. | `crates/hearth/src/lib.rs:1`; `docs/ARCHITECTURE.md:288` |
-| Origami | The crate of House message shapes: paper boats, cranes, and Hallways. PostgreSQL keeps each body. | `crates/origami/src/lib.rs:1-4` |
-| crane | A message that moves to a destination. It carries a pointer and never a body. The outbox and the NATS broker deliver it. | `crates/origami/src/cranes/FEATURES.md:6,40` |
-| Orihon | The append-only book of conversation records for each room. It is provenance. It is not memory and not canon. | `crates/origami/src/orihon/FEATURES.md:5,82-85`; `orihon` (`tools.ts:420`) |
-| fold | A summary node above exact Orihon records. No current path makes new folds; the tool `unfold` reads the old ones. | `crates/origami/src/orihon/folds/mod.rs:1,19-24`; `crates/origami/src/orihon/FEATURES.md:87-98` |
-| zoom, unfold | Two organs that open the Orihon. `zoom` opens one line of the chat view. `unfold` opens one fold into its two children or reads the original records. | `tools.ts:450`; `tools.ts:538` |
-| Jev | The remote judgment model, `jev-latest`. It scores Recall candidates, selects a Recall plan, and classifies turns. It runs only when the room has a grant. | `crates/akasha/src/typesafe.rs:6-7`; `crates/host/src/judgment.rs:23-24` |
-| TypeSafe | The external provider that serves Jev. A judgment sends private conversation text to it. | `crates/akasha/src/typesafe.rs:6` |
-| Laya | A judgment provider on loopback. A room grant can select it in place of TypeSafe. | `crates/host/src/judgment.rs:220-226` |
-| Nemotron | The local embedding model, `Nemotron-3-Embed-1B`, with 2048 dimensions. Ollama runs it. | `crates/akasha/src/config.rs:27`; `substrate/migrations/0002_nemotron_2048.sql:1` |
-| canon | A typed fact entity in PostgreSQL. Its authority state is active, superseded, or archived. A correction supersedes the old entity and does not overwrite it. | `crates/hearth/src/canon.rs:5-10` |
-| lesson | A durable rule in a typed registry, separate from memory. The families are coding, project, writing, design, and audio. | [`LESSONS.md`](./LESSONS.md); `lessons` (`tools.ts`) |
-| trigger | The `condition` (regular expression) or `ast_condition` (ast-grep pattern) of a lesson. A trigger is active only when the lesson has the tag `ttsr-approved`. | `crates/hearth/src/lesson_triggers.rs:3-4`; `crates/host/src/server/context_session/lessons.rs` (function `rule`) |
-| working set | The current set of Recall results that the Host puts into the context of a session. Each new set replaces all earlier sets. | `crates/host/src/server/context_session/recall.rs` (the Recall block text); `crates/hearth/src/recall.rs:13` |
-| mode door | The adapter hook that adds one line for the resolved Recall mode to a turn. The commands `/magus` (work), `/paladin` (mixed), `/bard` and `/warlock` (conversation), `/rogue` (quiet), and `/warrior` (auto) set the requested mode. | `adapters/omp/house-proof/mode-door.ts:1-23` |
-| boat door | The adapter hook that asks the spirit to write its paper boat with `sleep` before a handoff compacts the session. | `adapters/omp/house-proof/boat-door.ts:1-15` |
-| kitten, dragonling | The 16 named familiar agents. Each one gets the shared role lessons and the lessons of its role at each wake. | `crates/hearth/src/worker_lifecycle/familiar.rs:3-10,68-85`; [`LESSONS.md`](./LESSONS.md) |
-| `gu` | A swarm agent. Its name starts with `gu-`. The adapter joins the results of one swarm into a short list of links. | `adapters/omp/house-proof/swarm-delivery/index.ts:84` |
-| quest | The unit of delegated work on the Docket. A draft binds nobody. Activation freezes the quest, and a claim is a separate consent. | `substrate/migrations/0023_docket.sql:223-227`; `crates/akasha/src/docket/mod.rs:1` |
+| The Athanor | The product. It installs, runs, and updates Houses on one machine. | Start menu entry `The Athanor` (`installer/athanor.iss`) |
+| House | One continuity domain holding rooms, spirits, memories, lessons, canon, and spells. One Host serves one House. | Shared `house_id`, bearer, `DATABASE_URL`, and NATS (`crates/host/src/house.rs`) |
+| room | A bounded continuity workspace marked by `.athanor-room.json`, `active_spirit.md`, or the House state file. The key comes from the marker's `room`, else the lowercase folder name. | `adapters/omp/house-proof/room.ts` |
+| spirit | The active room identity in native state. Embodiment does not rename the configured agent. | `crates/host/src/room_state.rs`, `store.rs` |
+| spirit record | PostgreSQL table `spirits`, mapping each active room to its spirit and operator. Changes send `NOTIFY athanor_spirits` so the running Host opens, rebuilds, or closes rooms live. | `substrate/migrations/0051_spirits.sql`, `crates/host/src/house.rs` |
+| operator | A named person who operates rooms in the House. Tables `units` (`ltree`) and `operators` model organizational position for SQL visibility filtering; per-request person login remains unbuilt. | `substrate/migrations/0035_operator_axis.sql`, `crates/akasha/src/recall/scope.rs`, [Limitations](./LIMITATIONS.md#4-identity) |
+| operator canon / operator card | Standing canon facts scoped on the operator axis (`subject`, `scope`, `min_elevation`). The Host selects matching facts into an operator card when a Presence frame opens. | `substrate/migrations/0048_operator_canon.sql`, `crates/akasha/src/canon_scope.rs`, [Retrieval](./RETRIEVAL.md) |
+| Host | The `athanor` process that serves every active room of one House on loopback. | `crates/host/src/house.rs` |
+| Pulse | The web operator surface (`pulse.exe` or `bun gui-prototype/serve.ts`) on `127.0.0.1:4175`. It selects configured rooms through `X-Athanor-Room` and `POST /local/rooms` across 18 allowlisted routes. | `gui-prototype/serve.ts`, `gui-desktop/src/proxy.rs`, `gui-prototype/live-routes.json` |
+| keeper | `athanor keeper` supervises one OMP session for one room. Exit code 87 marks an armed restart. | `crates/omp-keeper/src/keeper.rs` |
+| substrate | Native storage and domain execution. The Host calls the Rust libraries directly; `athanor-substrate` serves CLI administration and keeper operations. | `crates/akasha/src/native/`, `crates/host/src/organ/` |
+| organs | The House tools a spirit calls. OMP registers 64 tools (63 via `registerSolarisaelTools` plus `worker_notebook`); `house-mcp` exposes 50 over stdio MCP (omitting 13 OMP-only tools). | `adapters/omp/house-proof/tools.ts`, `adapters/omp/house-proof/restart-door.ts`, `adapters/omp/house-proof/worker-lifecycle.ts`, `adapters/house-mcp/src/server.ts` |
+| Vault | The file-backed retrieval profile. It scans `.md`, `.markdown`, `.json`, `.jsonl`, and `.txt` roots with BM25F and exact lanes and runs without PostgreSQL in `crates/vault` and the Host. | `crates/vault/src/lib.rs`, `crates/vault/FEATURES.md` |
+| AKASHA | The PostgreSQL authority and retrieval profile: canon, memories, amendments, typed lessons, hybrid BM25F plus semantic recall, and GIGA storage. | `crates/akasha/`, PostgreSQL 18.4-2 and pgvector 0.8.6 (`installer/dependencies.json`) |
+| memory amendment | A directed edge in `memory_amendments` from an older memory to a newer memory, recording `changed` and `keeps`. It preserves the older row's retrieval authority without archiving it. | `substrate/migrations/0047_memory_amendments.sql`, `amend_memories` |
+| GIGA | Optional cognitive layer above AKASHA. Off unless `ATHANOR_GIGA_ENABLED=1`. The Host owns worker lifetime. | `crates/host/src/organ/giga.rs`, `crates/akasha/src/giga_worker/enablement.rs` |
+| Hippocampus | The GIGA worker that proposes grounded candidate memories and lessons. Candidates never carry authority until promoted. | `crates/akasha/src/giga/`, [Hippocampus](./HIPPOCAMPUS.md) |
+| Curios | Candidate review state (`curio`) keeping selected hunches for later inspection. Automatic resurfacing stays planned. | `crates/akasha/src/giga/review.rs` |
+| Striatum | The GIGA slice that keeps reviewed lessons active for a work state through deterministic triggers; learned work-state selection remains planned. | `crates/akasha/`, `adapters/omp/index.ts` |
+| paper boat | The compact handoff letter that `sleep` commits with its outbox pointer in one PostgreSQL transaction and `wake` delivers to the next session. | `adapters/omp/house-proof/boat-door.ts`, `crates/origami/src/boats/sleep.rs` |
+| Hallway | A shared message surface between rooms that keeps identities and histories separate. | 7 `hallway_*` tools (`adapters/omp/house-proof/tools.ts`), `crates/akasha/src/hallway.rs` |
+| Bell | Automatic unread-inbox notice for Hallways, injected as a Host context projection. | `crates/host/src/server/context_session/assembly.rs` |
+| Knock | A request for one bounded turn in a peer room, claimed and settled behind `knock_authority`. | `crates/host/src/server.rs`, `adapters/omp/house-proof/knock.ts` |
+| Docket | The House quest board: offers, claims, receipts, and evidence. | 5 `quest_*` tools, `crates/akasha/src/docket/mod.rs` |
+| Presence | One session frame compiling prompt context, recalled set, operator card, lessons, and directives per turn. | `adapters/omp/house-proof/presence.ts`, `crates/host/src/presence.rs` |
+| portable session | Host-owned session attachment and control door (`POST /room/<room>/session`) used by OMP attachments and Pulse session controls. | `crates/host/src/portable.rs` |
+| Recall | Retrieval of canon, memories, and chunks under Host-owned proactive policy and SQL operator scope. | `crates/host/src/policy.rs`, `crates/akasha/src/recall/scope.rs` |
+| Insula | The House's body sense: events, vitals, traces, spans, and retention. | `crates/host/src/insula.rs` |
+| Anamnesis | The Cabinet of counsel drawn from lived repetitions (pillars and cycles). Counsel is never canon. | `anamnesis`, `anamnesis_write`, `crates/akasha/src/anamnesis.rs` |
+| spellbook | PostgreSQL table `spellbook_pages`, storing one shared `house` page and per-room overrides for guides and named familiars. | `substrate/migrations/0049_spellbook_pages.sql`, `crates/host/src/routing/spellbook.rs` |
+| familiars and lanes | Four worker lanes (`smol-scout`, `smol-executor`, `tester`, `verifier`) bound to named familiars by the effective spellbook. Dispatch returns a packet without spawning workers. | `crates/host/src/routing.rs`, `crates/host/src/routing/dispatch.rs` |
+| Spell | A reusable House workflow (map-reduce scanner or stateful workflow) split between Git specs/proofs and PostgreSQL registry, tier chains, cast logs, and eval scorecards. | [Spells](./SPELLS.md), `substrate/migrations/0053_spells.sql`, `spells/` |
+| Spell Gatekeeper | Pure Bend 2.0.41 state reducer and verdict prover (`laws/spell_gate/`) verified with Lean v4.34.0 in CI, emitted to `laws/spell_gate/gate.mjs` and wrapped by `adapters/core/src/spell-gate.ts`. | `laws/spell_gate/`, `adapters/core/src/spell-gate.ts`, `.github/workflows/ci.yml` |
+| harness | The agent runtime hosting a session (such as OMP, Claude Code, or Antigravity). The Athanor connects as an adapter or MCP server inside it. | [history/2026-12-23-HARNESS_EXTENSION.md](./history/2026-12-23-HARNESS_EXTENSION.md), `crates/athanor-install/src/harness/mod.rs` |
+| adapter | Code connecting one harness to the Host: `adapters/omp`, `adapters/house-mcp`, and `adapters/antigravity` over shared `adapters/core`. | [OMP README](../adapters/omp/README.md), [House MCP README](../adapters/house-mcp/README.md), [Core README](../adapters/core/README.md), [Antigravity README](../adapters/antigravity/README.md) |
+| Bellows | The House word for an adapter: the connection bringing air to the furnace. Code and folders keep the word `adapter`. | Accepted by the operator on 2026-11-21 (issue #19) |
+| Hearth | The pure-domain Rust crate shared across crates with zero I/O. UI documents also use Hearth for the control center. | `crates/hearth/src/lib.rs`, [Architecture](./ARCHITECTURE.md#6-pulse-and-ui-surfaces) |
+| Origami | The crate of House message shapes: paper boats, cranes, Hallways, and Orihon. PostgreSQL holds each body. | `crates/origami/src/lib.rs` |
+| crane | A pointer-only message routed through PostgreSQL `crane_outbox` and NATS JetStream. | `crates/origami/src/cranes/FEATURES.md` |
+| Orihon | The append-only conversation book for each room. It preserves provenance and carries no memory or canon authority. | `crates/origami/src/orihon/FEATURES.md`, `orihon` tool |
+| fold | A one-line summary node in the live Orihon binary tree. The deterministic tree lives in `crates/origami/src/orihon/live/`, and `crates/akasha/src/orihon_folder/` builds live folds through Ollama or a hosted OMP gateway. | `crates/origami/src/orihon/live/mod.rs`, `crates/akasha/src/orihon_folder/mod.rs` |
+| zoom, date, unfold | Three OMP-only organs over the live Orihon `<chat>` view: `zoom` opens a line, `date` reads its timestamp, and `unfold` expands a fold node into its children or original records. | `adapters/omp/house-proof/tools.ts`, `adapters/house-mcp/src/server.ts` |
+| Jev | Remote judgment model `jev-latest` scoring Recall candidates, selecting Recall plans, and classifying turns when a room holds a grant. | `crates/akasha/src/typesafe.rs`, `crates/host/src/judgment.rs` |
+| TypeSafe | External provider serving Jev. A judgment sends bounded conversation text to it. | `crates/akasha/src/typesafe.rs` |
+| Laya | Loopback judgment provider that a room grant can select instead of TypeSafe. | `crates/host/src/judgment.rs` |
+| Nemotron | Local 2048-dimension embedding model (`Nemotron-3-Embed-1B`) served by Ollama. | `crates/akasha/src/config.rs`, `substrate/migrations/0002_nemotron_2048.sql` |
+| canon | A typed fact entity in PostgreSQL with state `active`, `superseded`, or `archived`. Corrections supersede prior rows without overwriting them. | `crates/hearth/src/canon.rs` |
+| lesson | A durable rule in a typed registry separate from memory. Families: coding, project, writing, design, and audio. | [Lessons](./LESSONS.md), `lessons` tool |
+| trigger | A lesson's `condition` (regex) or `ast_condition` (ast-grep pattern), active only when tagged `ttsr-approved`. | `crates/hearth/src/lesson_triggers.rs`, `crates/host/src/server/context_session/lessons.rs` |
+| working set | The active Recall result set injected into a session; each refresh replaces earlier sets. | `crates/host/src/server/context_session/recall.rs`, `crates/hearth/src/recall.rs` |
+| mode door | Adapter hook appending the resolved Recall mode line per turn (`/magus`, `/paladin`, `/bard`, `/warlock`, `/rogue`, `/warrior`). | `adapters/omp/house-proof/mode-door.ts` |
+| boat door | Adapter hook prompting the spirit to call `sleep` before compaction handoff. | `adapters/omp/house-proof/boat-door.ts` |
+| kitten, dragonling | The 16 named familiar agents receiving role-scoped lessons on open and resume. | `crates/hearth/src/worker_lifecycle/familiar.rs`, [Lessons](./LESSONS.md) |
+| `gu` | A swarm worker whose name begins with `gu-`. | `adapters/omp/house-proof/swarm-delivery/index.ts` |
+| quest | A unit of delegated work on the Docket. Activation freezes a draft; claiming requires separate consent. | `substrate/migrations/0023_docket.sql`, `crates/akasha/src/docket/mod.rs` |
 
 ## 3. Planned names
 
-These names have no code. Do not describe them as current. Each one waits in [`ROADMAP.md`](./ROADMAP.md).
+These names describe future layers. Do not present their unbuilt parts as shipped. See [Roadmap](./ROADMAP.md).
 
-- **OMEGA** (Organizational Memory, Encryption, Governance, and Access): governance for several Houses under one organization. Today one Host serves one House (`house.rs:205-234`).
-- **Relay**: transient remote compute that returns output to an operator-owned House. Today every runtime address must be loopback (`crates/athanor-install/src/supervisor.rs:250-265`).
-- **ANON** (Attested Nonpersistent One-shot Node): one attested private remote job with no retained state. No attestation code exists in the census.
+- **OMEGA** (Organizational Memory, Encryption, Governance, and Access): multi-House organizational governance. The SQL operator axis (`units`, `operators`, pre-retrieval visibility predicates) is built; tenants, per-request human auth, roles, key hierarchy, and cross-House federation remain planned.
+- **Relay**: transient remote compute returning validated output to an operator-owned House. Every runtime listener stays loopback today.
+- **ANON** (Attested Nonpersistent One-shot Node): attested zero-retention remote execution. No attestation code exists.
 
 ## 4. Identifiers in the code
 
 | Identifier | Value | Evidence |
 |---|---|---|
-| Repository | `solarisael/the-athanor` | `.git/config:9` |
-| Release manifest product | `the-athanor` | `crates/athanor-install/src/manifest.rs:7-11` |
-| Release artifact | `The-Athanor-<version>-windows-x64.exe` | `.github/workflows/release.yml:66-74` |
-| Executable | `athanor.exe`: Host, service, installer, keeper, chat, and status | `installer/athanor.iss:27`; `installer.rs:307-318`; `layout.rs:57-61` |
-| Substrate CLI | `athanor-substrate.exe` in the Windows payload | `installer/build-native-release.ps1`; `crates/akasha/src/main.rs` |
-| Windows service | `SolarisaelAthanor`, display name `Solarisael Athanor` | `installer.rs:334-339`; `layout.rs:5-6`; `boundaries.rs:479-509` |
-| Program root | `%ProgramFiles%/Solarisael/Athanor` | `crates/athanor-install/src/layout.rs:4,22-27,39-45` |
-| Data root | `%ProgramData%/Solarisael/Athanor` | `layout.rs:4,22-27,39-45` |
-| House id, reference House | `solarisael` | `C:/ProgramData/Solarisael/Athanor/config/runtime.json:1-37` |
-| House id, no config supplied | `local` | `installer.rs:1167-1183` |
-| Room marker | `.athanor-room.json`, laid over `<roomsRoot>/house/.athanor-house.json`. A room in `data/rooms/` reads the same House folder. A room key replaces the House value whole. `room` is never inherited. `library` names the vault folder of a moved room. Native startup migrates legacy names before reading room state. | `crates/akasha/src/room_marker.rs`; `crates/host/src/store.rs` |
-| Environment prefix | `ATHANOR_`, including Host, state, and native runtime settings | `crates/host/src/config.rs`; `adapters/omp/house-proof/host.ts` |
+| Repository | `solarisael/the-athanor` | `package.json` |
+| Release manifest product | `the-athanor` | `crates/athanor-install/src/manifest.rs` |
+| Release artifacts | `The-Athanor-<version>-windows-x64.exe` and `The-Athanor-<version>-linux-x64.tar.gz` | `.github/workflows/release.yml` |
+| Executable | `athanor` (`athanor.exe` on Windows): Host, `service`, `status`, `start`, `keeper`, `chat`, `summon`, `retire`, `rename`, `move`, `spirits`, `launch-session`, `doctor`, `deploy`, and installer modes | `crates/athanor-install/src/cli/mod.rs` |
+| Substrate CLI | `athanor-substrate` (`athanor-substrate.exe` on Windows) | `installer/build-native-release.ps1`, `crates/akasha/src/main.rs` |
+| Windows service | `SolarisaelAthanor`, display name `Solarisael Athanor` | `crates/athanor-install/src/layout.rs` |
+| Program root (Windows / Linux) | `%ProgramFiles%/Solarisael/Athanor` on Windows; executable folder on Linux | `crates/athanor-install/src/layout.rs` |
+| Data root (Windows / Linux) | `%ProgramData%/Solarisael/Athanor` on Windows; `$XDG_STATE_HOME/athanor` (else `$HOME/.local/state/athanor`) on Linux | `crates/athanor-install/src/layout.rs` |
+| House id, default | `local` when no config is supplied; reference Houses set their own id in `runtime.json` | `crates/athanor-install/src/installer.rs` |
+| Room marker | `.athanor-room.json` overlaid on `<roomsRoot>/house/.athanor-house.json`; `room` is never inherited and `library` names the vault folder of a moved room | `crates/akasha/src/room_marker.rs`, `crates/host/src/store.rs` |
+| Environment prefix | `ATHANOR_` for Host, adapter, and runtime settings | `crates/host/src/config.rs`, `adapters/core/src/env.ts` |
 
-Two exceptions to the prefix matter:
+Two exceptions to the `ATHANOR_` prefix matter:
 
-- The Host requires the unprefixed `DATABASE_URL` (`crates/host/src/house.rs:205-234`).
-- The service ignores the `ATHANOR_PROGRAM_ROOT` and `ATHANOR_DATA_ROOT` overrides. `athanor` and `athanor start` honor them (`crates/athanor-install/src/service.rs:234-240`; `layout.rs:29-37`).
+- The Host requires unprefixed `DATABASE_URL` (`crates/host/src/house.rs`).
+- The Windows service ignores `ATHANOR_PROGRAM_ROOT` and `ATHANOR_DATA_ROOT`; `athanor` and CLI modes honor both when set together (`crates/athanor-install/src/service.rs`, `layout.rs`).
 
-The census also shows other unprefixed variables: `PG_BIN_DIR` (`adapters/omp/installed-loader.ts:554-556,628-634`) and `PULSE_ROOM` and `PULSE_HOST_PORT` (`serve.ts:17,32,36-39`).
+Pulse dev serving also reads `PULSE_ROOM`, `PULSE_PORT`, and `PULSE_HOST_PORT` (`gui-prototype/serve.ts`).
 
-**Solarisael House** names only the reference House. It is not a product name. The service name, the install roots, and the reference House id keep the `Solarisael` token. Machines compare them, so they are contracts. The installed layout is in [`ARCHITECTURE.md`](./ARCHITECTURE.md#7-installed-layout).
+**Solarisael House** names only the reference House, never the product.
+The Windows service name and Windows default install roots retain the `Solarisael` token as machine-compared contracts.
+See [Installed layout](./ARCHITECTURE.md#7-installed-layout).
 
 ## 5. Retired words
 
-Use the word on the right in new text. A stored record can keep an old name only when its history labels it.
+Use the word on the right in new text. Historical records keep old words only inside dated history.
 
 | Old word | Use |
 |---|---|
@@ -111,8 +122,6 @@ Use the word on the right in new text. A stored record can keep an old name only
 | Full, Full House | AKASHA |
 | Giga Mode, Giga House, Giga profile | GIGA |
 | akashic write | durable write |
-| organizational House | OMEGA (planned) |
+| organizational House | OMEGA |
 | transient cloud worker | Relay (planned) |
 | zero-retention worker | ANON (planned) |
-
-`runtime.json` carries no storage-profile field (`installer.rs:1229-1250`). Whether other code still uses `Base` or `Full` ids is **Not re-verified at a6ab453**: a grep of `crates/` and `adapters/` would decide it.

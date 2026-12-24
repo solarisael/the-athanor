@@ -5,12 +5,13 @@ Status: `census` (2026-11-06).
 ## What it is
 
 GIGA turns captured conversation into review candidates.
-Five linked machines carry this work: the queue event, the attempt, the turn identity, the window replacement, and the candidate review.
+Six linked machines carry this work: the queue event, the attempt, the turn identity, the window replacement, the candidate review, and the Host supervisor `GigaRoomWorker`.
 A queue event is one row in `giga_events`. A worker claims it with a lease, classifies it, and finishes it.
 Each claim writes one attempt row. A replay by an operator starts a failed event again.
 A turn identity binds one captured turn to the one event that classifies it.
 A candidate is the output of a classification. A reviewer moves it through review, and a promotion writes durable memory or a lesson.
-Postgres stores every state. Rust in akasha writes every transition, and SQL migrations write some transitions once.
+The Host organ `GigaRoomWorker` (`crates/host/src/organ/giga.rs`) supervises per-room enablement, policy revision checks, and the background classifier worker handle.
+Postgres stores every durable state. Rust in akasha writes every SQL transition, SQL migrations write some transitions once, and the Host supervises `GigaRoomWorker` in memory.
 
 Path convention: a Rust path without a prefix is in `crates/akasha/src/giga/`.
 A path with the prefix `hearth/` is in `crates/hearth/src/giga/`.
@@ -29,6 +30,7 @@ SQL CHECKs on the shape:
 
 - `waiting_since` set requires `pending` (`0043_giga_turn_queue.sql:8-9`).
 - `failed` requires `last_error` (`0005_giga_resonance.sql:25-27`).
+- `candidate_count` is bounded `BETWEEN 0 AND 8` on both `giga_events` and `giga_event_attempts` (`0042_giga_turn_candidates.sql:3-9`).
 
 No CHECK ties `locked_by`, `locked_at`, or `lease_expires_at` to `running`.
 No CHECK ties `processed_at` to `succeeded` or `failed`.
@@ -68,6 +70,20 @@ No CHECK ties `processed_at` to `succeeded` or `failed`.
 - Ledger: `giga_reviews` (`0003_giga.sql:109-131`). The CHECKs limit `previous_state` and `new_state` to the ten values (`0003_giga.sql:115-122`). They do not limit the pair.
 - One `promote` row for each candidate (`0004_giga_runtime.sql:80-82`).
 
+### Host supervisor (`crates/host/src/organ/giga.rs`)
+
+`GigaRoomWorker` (`crates/host/src/organ/giga.rs:17-25`) holds the in-memory room supervisor state in seven fields:
+
+- `enablement: Option<GigaEnablement>` (`giga.rs:18`): `None` before startup initialization (`serve`, `giga.rs:169-192`), then the effective capture and classifier enablement.
+- `worker: Option<GigaWorkerHandle>` (`giga.rs:19`): live background classifier task handle when running.
+- `closing: bool` (`giga.rs:20`): one-way shutdown latch set by `close` (`giga.rs:160-166`).
+- `classifier: Option<GigaClassifierConfig>` (`giga.rs:21`): active validated policy revision and credential binding.
+- `classifier_requested: bool` (`giga.rs:22`): whether the last caller asked for classification.
+- `unavailable: Option<&'static str>` (`giga.rs:23`): refusal reason when classification is requested but cannot start (`room_grant_required`, `credential_required`, or `classifier_config_invalid`).
+- `rejected_policy_revision: Option<String>` (`giga.rs:24`): remembers a policy revision whose config failed validation so retries without a new credential report `classifier_config_invalid` instead of `credential_required` (`giga.rs:99-114`).
+
+The effective supervisor states are `Uninitialized`, `Idle`, `Running`, `Unavailable(reason)`, and `Closing`. No enum names these states.
+
 ## Transitions today
 
 | Machine | Move | Writer |
@@ -99,9 +115,15 @@ No CHECK ties `processed_at` to `succeeded` or `failed`.
 | Review | → `unreviewed` | `giga_candidate_store_tx`, `candidate_store.rs:45-56`; also inside finish, `event_finish.rs:206-223` |
 | Review | any allowed pair except `promoted`, `merged`, `corrected`, `superseded` | `giga_review`, `review.rs:243-281` |
 | Review | `in_review` → `promoted` | `giga_promote`, `promotion.rs:330-358` |
+| Supervisor | `Uninitialized` → `Idle` / `Unavailable` / `Running` | `serve` → `set_enablement`, `crates/host/src/organ/giga.rs:176-188` |
+| Supervisor | `Idle`/`Running`/`Unavailable` → `Running` (grant + valid credential) | `set_enablement`, `crates/host/src/organ/giga.rs:32-144` (spawns worker at `giga.rs:141`) |
+| Supervisor | any open → `Unavailable` (`room_grant_required`, `credential_required`, `classifier_config_invalid`) | `set_enablement`, `crates/host/src/organ/giga.rs:97-121` (sets `hippocampus_enabled = false` at `giga.rs:127-129`, stops old worker at `giga.rs:131-133`) |
+| Supervisor | any open → `Idle` (classifier disabled) | `set_enablement`, `crates/host/src/organ/giga.rs:122-135` |
+| Supervisor | any → `Closing` (Host cancellation) | `close`, `crates/host/src/organ/giga.rs:160-166`; called from `serve`, `giga.rs:191` |
 
 Callers: the worker loop calls release, claim, and deadline settlement (`crates/akasha/src/giga_worker/worker.rs:173`, `:198`, `:112`).
-The native command router calls ingest, capture, claim, replay, purge, promote, and review (`crates/akasha/src/native/mod.rs:895-957`).
+The native command router calls ingest, capture, claim, finish, replay, purge, promote, candidate list, review, and health (`crates/akasha/src/native/mod.rs:1012-1086`).
+The Host conversation capture path calls `classifier_status` → `set_enablement` beside turn ingest (`crates/host/src/organ/giga.rs:226`, `giga.rs:272-289`).
 
 The cross-machine links:
 
@@ -164,7 +186,7 @@ The cross-machine links:
   `giga_event_ingest` (`event_ingest.rs:44-49`) accepts a `conversation_window` event with turn sources (`hearth/event.rs:52`).
   It writes no `giga_turn_identities` row.
   If that event id equals a canonical turn id, a later capture of the turn refuses the whole batch (`conversation_ingest.rs:131-135`).
-  The native router exposes this door (`crates/akasha/src/native/mod.rs:895-896`).
+  The native router exposes this door (`crates/akasha/src/native/mod.rs:1012-1017`).
   Whether any current caller sends `conversation_window` through it: `unverified`.
 - **D7. The Rust types do not cover the stored values.**
   `lease_expired` (`0004_giga_runtime.sql:41`, written at `event_claim.rs:67` and `event_claim.rs:129`) has no `GigaEventFinishOutcome` value (`hearth/event.rs:184-188`).

@@ -29,8 +29,8 @@ Six rounds and one navigation record live in module variables. None of them is p
 
 | Round | Move | Writer |
 |---|---|---|
-| connection | `pending` → `live` | `app.js:2047` |
-| connection | `pending` → `failed` | `app.js:2051` |
+| connection | `pending` → `live` | `app.js:2043` |
+| connection | `pending` → `failed` | `app.js:2047` |
 | health | cold or `failed` → `pending` | `health.js:173` |
 | health | `pending` → `live`, heartbeat set | `health.js:181-182` |
 | health | `pending` → `failed`, retry set | `health.js:185-186`, `scheduleRetry` `health.js:92-96` |
@@ -44,12 +44,12 @@ Six rounds and one navigation record live in module variables. None of them is p
 | pulse | `pending` → `live` or `failed` | `pulse.js:260-261`, `pulse.js:263` |
 | repair | → `pending` (status, start) | `repair.js:13`, `repair.js:26` |
 | repair | `pending` → `answered` or `failed` | `repair.js:17`, `repair.js:19`, `repair.js:36`, `repair.js:38` |
-| view | `mode` | `app.js:576`, `app.js:1379` (in `render`), `app.js:1474` |
-| view | `activeView` | `app.js:552`, `app.js:577`, `app.js:1435`, `app.js:1446` |
-| view | `activeId` | `app.js:529`, `app.js:2045` |
-| view | `houseReturn` | `app.js:573`, `app.js:575`, `app.js:1434`, `app.js:1445`, `app.js:1473` |
-| view | `selectedMessageKey` | `app.js:530`, `app.js:554`, `app.js:1163` (in `renderInspector`), `app.js:1525`, `app.js:1587`, `app.js:1607` |
-| view | `drawerView` | `app.js:1250` |
+| view | `mode` | `app.js:576`, `app.js:1375` (in `render`), `app.js:1470` |
+| view | `activeView` | `app.js:552`, `app.js:577`, `app.js:1431`, `app.js:1442` |
+| view | `activeId` | `app.js:529`, `app.js:2041` |
+| view | `houseReturn` | `app.js:573`, `app.js:575`, `app.js:1430`, `app.js:1441`, `app.js:1469` |
+| view | `selectedMessageKey` | `app.js:530`, `app.js:554`, `app.js:1159` (in `renderInspector`), `app.js:1521`, `app.js:1583`, `app.js:1603` |
+| view | `drawerView` | `app.js:1246` |
 
 ### Rules
 
@@ -60,14 +60,14 @@ Six rounds and one navigation record live in module variables. None of them is p
 | L3 | A chat snapshot changes the round only for the current room. | holds | `chat.js:97` compares `result.room` with `roomState().room` before `chat.js:115`. |
 | L4 | One loop owns the Host retry clock. | holds | `health.js:32-39`, `health.js:92-96`. A failure that chat reports during a pending health round is dropped (`health.js:35`). The pending round decides. |
 | L5 | `reason` is set only in `failed`. | **broken** for chat | See defect D2. |
-| L6 | `houseReturn` is set only while `activeId` is `house`. | **broken** in the data, with no effect | `openConversation` (`app.js:516-533`) does not clear it. Its only reader, `leaveHouse` (`app.js:1431-1438`), runs only when `activeId` is `house` (`app.js:1441`, `app.js:1880`). |
+| L6 | `houseReturn` is set only while `activeId` is `house`. | **broken** in the data, with no effect | `openConversation` (`app.js:516-533`) does not clear it. Its only reader, `leaveHouse` (`app.js:1427-1434`), runs only when `activeId` is `house` (`app.js:1437`, `app.js:1876`). |
 
 ### Defects
 
 - **D1. A failed connection stays failed.**
-  `connectRooms` runs once, at `app.js:2063`. No other writer moves `connection` out of `failed` (`app.js:2051`).
-  The recovery listener (`app.js:2067-2071`) does not call `connectRooms`.
-  The repair banner then shows `connection.reason` (`app.js:1361-1363`) until a page reload.
+  `connectRooms` runs once, at `app.js:2059`. No other writer moves `connection` out of `failed` (`app.js:2047`).
+  The recovery listener (`app.js:2063-2067`) does not call `connectRooms`.
+  The repair banner then shows `connection.reason` (`app.js:1357-1359`) until a page reload.
   The local proxy answers `/local/rooms` itself (`proxy.rs:74-94`, `proxy.rs:290-291`), so Host recovery has no effect on this round.
 - **D2. A pending chat round keeps the old failure reason.**
   `chat.js:92` copies `reason` from the failed round into `pending`.
@@ -75,7 +75,7 @@ Six rounds and one navigation record live in module variables. None of them is p
 - **D3. A failed repair round keeps the old matrix.**
   `repair.js:19` and `repair.js:38` copy `matrix` into `failed`. `renderRepair` shows those rows (`repair.js:46`).
 - **D4. The view state has no single writer.**
-  More than eight functions and event handlers write the six fields. `render` writes `mode` (`app.js:1379`), and `renderInspector` clears `selectedMessageKey` (`app.js:1163`).
+  More than eight functions and event handlers write the six fields. `render` writes `mode` (`app.js:1375`), and `renderInspector` clears `selectedMessageKey` (`app.js:1159`).
 - **D5. The retry clock permits a null timer with `attempt > 0`.**
   `health.js:170` clears the timer and keeps `attempt` while the round is in flight. `health.js:182` or `health.js:186` sets it again.
 - **D6. A throw from `requestRender` at `health.js:132` leaves `roomInFlight` true.**
@@ -145,13 +145,14 @@ Each request has an implicit state: `running` from `spawn_blocking` (`proxy.rs:1
 - **R1. Second start.** Proposal: refuse with 409 and the text "a repair is already running". A queue would hide a stuck first run.
 - **R2. Time limit.** Proposal: 60 seconds for `status`. Sol sets the limit for `start`, because a service start can be slow.
 
-## Orihon views merging
+## Orihon views rolling and merging
 
 ### What it is
 
 Each room has two persisted views, `chat` and `compactor` (`origami/src/orihon/live/mod.rs:314-324`).
-Each view has a `merging` flag with hysteresis and a `revision` counter.
-The Host organ calls `maintain` at each message boundary and saves both views (`host/src/organ/orihon/live.rs:865-873`).
+Each view stores a `revision` counter, `units`, a `merging` flag, and ordered `lines`.
+At runtime, the Host organ calls `View::roll` (`host/src/organ/orihon/live.rs:846-861`) to append leaf lines and drop older lines in one batch when bytes exceed `high` down to `low` (`mod.rs:397-417`).
+Separately, `maintain` (`mod.rs:545-572`) delegates to `fit` (`mod.rs:517-542`) to update `merging` with hysteresis and merge sibling pairs in the tree-merging mode.
 
 ### States
 
@@ -162,37 +163,34 @@ The Host organ calls `maintain` at each message boundary and saves both views (`
 
 | Move | Writer |
 |---|---|
-| chat `false` → `true` (above 128 KB) | `mod.rs:501-503` |
-| chat `true` → `false` (at 64 KB) | `mod.rs:506` |
-| compactor `false` → `true` (above 32 KB) | `mod.rs:508-510` |
-| compactor `true` → `false` (at 16 KB) | `mod.rs:513` |
-| both `revision + 1` when either view changes | `mod.rs:515-518` |
-| persist | `save_views`, `live/store.rs:1107-1134`; upsert `store.rs:1115-1119` |
+| Host runtime: append leaf lines, drop oldest lines when bytes > `high` down to `low`, `revision + 1` | `View::roll`, `mod.rs:397-417`; called by `maintain_views`, `host/src/organ/orihon/live.rs:846-861` |
+| Tree-merge helper: set/clear `merging` via `fit` (chat 128 KB / 64 KB, compactor 32 KB / 16 KB) and bump both `revision + 1` on change | `fit`, `mod.rs:517-542`, called by `maintain`, `mod.rs:545-572` |
+| persist | `save_views`, `live/store.rs:1070-1111`; upsert `store.rs:1078-1083` |
 
 ### Rules
 
 | # | Rule | Status | Evidence |
 |---|---|---|---|
 | L1 | One writer owns a room's views. | holds | Owner lock `store.rs:484-523`: advisory lock `:489`, file lock `:511`; `open` refuses without it (`store.rs:531-533`). |
-| L2 | After `maintain`, `merging` is true only above the low mark. | holds | `mod.rs:506`, `mod.rs:513` |
-| L3 | The stored `revision` never decreases. | holds in Rust; **broken** in SQL | `maintain` only adds (`mod.rs:516-517`). The upsert accepts any value (`store.rs:1117`). |
-| L4 | A saved view tiles `0..units` with no gap. | holds | `validate`, `mod.rs:368-384`; called at `store.rs:1108-1109`. |
+| L2 | In `maintain`, `merging` stays true only while bytes remain above `low` (or waiting between boundaries). | holds | `fit`, `mod.rs:526`, `mod.rs:536`, `mod.rs:540`. Host live path uses `View::roll`, which leaves `merging` untouched. |
+| L3 | The stored `revision` never decreases. | holds in Rust; **broken** in SQL | `View::roll` (`mod.rs:413`) and `maintain` (`mod.rs:568-569`) only add. The upsert accepts any value (`store.rs:1080`). |
+| L4 | A saved view tiles a contiguous suffix ending at `units` with no gap or overlap. | holds | `View::validate`, `mod.rs:368-383`; called at `store.rs:1071-1072`. |
 
 ### Defects
 
 - **D1. The upsert accepts a lower revision.**
-  `store.rs:1117` sets `revision = EXCLUDED.revision` with no comparison. The CHECK at `0041:265` permits any value of 1 or more.
+  `store.rs:1080` sets `revision = EXCLUDED.revision` with no comparison. The CHECK at `0041:265` permits any value of 1 or more.
   A writer without the owner lock, or a restore, can move the revision back. No such writer is known today.
 
 ### Target shape
 
-1. **Owner.** Rust. `maintain` is already the single step function.
+1. **Owner.** Rust. `View::roll` owns the Host rolling window, and `maintain` → `fit` owns the tree-merging hysteresis helper.
 2. **SQL.** Add `WHERE orihon_views.revision <= EXCLUDED.revision` to the upsert. `save_views` fails when a row is not written. This fixes D1.
-3. **Bend2.** Optional. A small model of the two hysteresis bands can prove L2.
+3. **Bend2.** Optional. A small model of the rolling drop and hysteresis bands can prove L2 and L4.
 
 ### Open rulings
 
-- **R1. Revision guard in SQL.** Proposal: add the guard, and permit an equal revision. A failed save keeps `dirty` set (`host/src/organ/orihon/live.rs:869-871`). The next save then sends the same revision, and the first save can be in the table when only its answer was lost.
+- **R1. Revision guard in SQL.** Proposal: add the guard, and permit an equal revision. A failed save keeps `dirty` set (`host/src/organ/orihon/live.rs:856-859`). The next save then sends the same revision, and the first save can be in the table when only its answer was lost.
 
 ## Crane outbox
 
@@ -259,37 +257,37 @@ A publisher leases the row, publishes it to JetStream, and records the result.
 
 ### What it is
 
-The Insula emitter queues telemetry rows and drains them to PostgreSQL in one task.
+The Insula emitter queues telemetry rows (`insula.log` and `insula.transitions`, `0045_insula_transitions.sql`) and drains them to PostgreSQL in one task.
 The `accepting` flag stops new rows at shutdown.
-The emitter is a process singleton (`EMITTER`), created once (`akasha/src/insula_writer.rs:149-175`).
+The emitter is a process singleton (`EMITTER`), created once (`akasha/src/insula_writer.rs:174-200`).
 
 ### States
 
-- `accepting: AtomicBool`, `insula_writer.rs:37`: `accepting` / `draining`.
+- `accepting: AtomicBool`, `insula_writer.rs:62`: `accepting` / `draining`.
 
 ### Transitions today
 
 | Move | Writer |
 |---|---|
-| → `accepting` | init, `insula_writer.rs:164` |
-| `accepting` → `draining` | `flush_insula_emitter`, `insula_writer.rs:415` |
+| → `accepting` | init, `insula_writer.rs:189` |
+| `accepting` → `draining` | `flush_insula_emitter`, `insula_writer.rs:466` |
 
-Readers: `insula_writer.rs:55`, `:94`, `:190`, `:248`, `:339`, `:385`.
-The write at `insula_writer.rs:1009` is in the test module, which starts at `insula_writer.rs:639`.
+Readers (seven production entry points): `enqueue` (`insula_writer.rs:80`), `start_span` (`:119`), `begin_operation` (`:215`), `begin_span` (`:273`), `record_observation` (`:364`), `record_log_batch` (`:410`), and `record_transitions` (`:443`, writing `insula.transitions` from `0045_insula_transitions.sql`).
+The write at `insula_writer.rs:1080` is in the test module, which starts at `insula_writer.rs:707`.
 
 ### Rules
 
 | # | Rule | Status | Evidence |
 |---|---|---|---|
-| L1 | The latch moves one way. | holds | Only `:415` writes `false` in production code. `init` returns when the emitter exists (`:150`). |
+| L1 | The latch moves one way. | holds | Only `:466` writes `false` in production code. `init` returns when the emitter exists (`:175`). |
 | L2 | Each queued row is persisted, dropped with a receipt, or counted in `unaccounted` at shutdown. | **broken** at shutdown | See defect D1. |
 
 ### Defects
 
 - **D1. A row can pass the latch after shutdown starts.**
-  `enqueue` reads the latch (`:55`), then adds to `unaccounted` (`:59`), then sends (`:60`).
-  `flush_insula_emitter` can set the latch (`:415`) between these steps. The drain can exit (`:572-573`) before the send.
-  If `:59` runs after the read at `:442`, the shutdown report undercounts. `unverified`: not run.
+  `enqueue` reads the latch (`:80`), then adds to `unaccounted` (`:84`), then sends (`:85`).
+  `flush_insula_emitter` can set the latch (`:466`) between these steps. The drain can exit before the send.
+  If `:84` runs after the read at `:493`, the shutdown report undercounts. `unverified`: not run.
 
 ### Target shape
 
@@ -312,7 +310,7 @@ The cache gate makes sure that one call at a time writes each hosted cache prefi
 ### States
 
 - `closed: AtomicBool`, `akasha/src/orihon_folder/engine.rs:88`: `open` / `closed`.
-- Cache entry for each key: absent, `Writing`, or `Written(at)`, `engine.rs:874-878`. "Absent" has no variant.
+- Cache entry for each key: absent, `Writing`, or `Written(at)`, `engine.rs:863-866`. "Absent" has no variant.
 
 ### Transitions today
 
@@ -320,11 +318,11 @@ The cache gate makes sure that one call at a time writes each hosted cache prefi
 |---|---|---|
 | closed | → `open` | init, `engine.rs:166` |
 | closed | `open` → `closed` | `close`, `engine.rs:224` |
-| cache | absent → `Writing` | `admit`, `engine.rs:907` |
-| cache | `Writing` → `Written` | `Admission::drop`, `engine.rs:956` |
-| cache | `Writing` → absent | `Admission::drop`, `engine.rs:958` |
-| cache | `Written` → `Written` (lifetime renewed) | `engine.rs:964-966` |
-| cache | expired `Written` → absent | `engine.rs:891-893` |
+| cache | absent → `Writing` | `admit`, `engine.rs:895` |
+| cache | `Writing` → `Written` | `Admission::drop`, `engine.rs:944` |
+| cache | `Writing` → absent | `Admission::drop`, `engine.rs:946` |
+| cache | `Written` → `Written` (lifetime renewed) | `engine.rs:952-954` |
+| cache | expired `Written` → absent | `engine.rs:879-881` |
 
 ### Rules
 
@@ -332,8 +330,8 @@ The cache gate makes sure that one call at a time writes each hosted cache prefi
 |---|---|---|---|
 | L1 | `closed` moves one way. | holds | Only `engine.rs:224` writes `true`. |
 | L2 | No new call starts after close. | holds | Checks before and after the permit, `engine.rs:190`, `engine.rs:201`. `close` takes every permit, `engine.rs:225`. |
-| L3 | One call at a time writes a key. | holds | `admit` waits on any `Writing` key in the chain (`engine.rs:894-899`) under one mutex (`engine.rs:890`). |
-| L4 | Every `Writing` entry leaves. | holds | `Admission::drop` runs on success, failure, and cancellation (`engine.rs:946-960`). |
+| L3 | One call at a time writes a key. | holds | `admit` waits on any `Writing` key in the chain (`engine.rs:882-887`) under one mutex (`engine.rs:878`). |
+| L4 | Every `Writing` entry leaves. | holds | `Admission::drop` runs on success, failure, and cancellation (`engine.rs:934-948`). |
 
 ### Defects
 
@@ -411,23 +409,23 @@ All values live in process memory.
 ### States
 
 - `Attachment.status`: `pending`, `attached`, `failed` (`adapters/omp/house-proof/session.ts:45`).
-- `Attachment.connected` (`session.ts:67`) and `Attachment.exiting` (`session.ts:66`).
-- Process sets: `attachments` (`session.ts:135`), `homeOff` (`:139`), `keeperInstanceRoom` (`:166`), `roomInstances` (`:167`), `retiredByHost` (`:172`).
+- `Attachment.connected` (`session.ts:69`) and `Attachment.exiting` (`session.ts:68`).
+- Process sets: `attachments` (`session.ts:137`), `homeOff` (`:141`), `roomInstances` (`:169`), `retiredByHost` (`:174`).
 
 ### Transitions today
 
 | Move | Writer |
 |---|---|
-| → `attached`, `connected` | `attachConversation`, `session.ts:285-313`, stored `:321` |
-| → `failed` (attach refused) | `failedAttachment`, `session.ts:337-354` |
-| `attached` → `failed` (`instance_stale`) | `recoverLease`, `session.ts:425-429` |
-| `attached` → `failed` (`adapter_restart_required`) | `session.ts:443` |
-| `connected` → true | heartbeat `session.ts:462`, poll `session.ts:666` |
-| `connected` → false | `session.ts:426`, `:440`, `:453` |
-| `exiting` → true | `session.ts:595` |
-| removed (detach) | `detachAttachment`, `session.ts:326-335` |
-| `retiredByHost` add / delete | add `:274`, `:429`; delete `:276`, `:320` |
-| `homeOff` add / delete | `:771-772`, `:1085` |
+| → `attached`, `connected` | `attachConversation`, `session.ts:291-315`, stored `:324` |
+| → `failed` (attach refused) | `failedAttachment`, `session.ts:340-356` |
+| `attached` → `failed` (`instance_stale`) | `recoverLease`, `session.ts:424-432` |
+| `attached` → `failed` (`adapter_restart_required`) | `session.ts:446` |
+| `connected` → true | heartbeat `session.ts:465`, poll `session.ts:668` |
+| `connected` → false | `session.ts:429`, `:443`, `:456` |
+| `exiting` → true | `session.ts:596` |
+| removed (detach) | `detachAttachment`, `session.ts:329-338` |
+| `retiredByHost` add / delete | add `:277`, `:432`; delete `:279`, `:323` |
+| `homeOff` add / delete | `:774-775`, `:1088` |
 
 ### Rules
 
@@ -462,39 +460,39 @@ All values live in process memory.
 
 The fence maps each room to its one top-level OMP session in this process (`adapters/omp/house-proof/top-level-session-fence.ts:1`).
 Chat, presence, restart, and worker gates read it.
-`heldBinding` in `index.ts` is a second record of the same holder (`adapters/omp/index.ts:437`).
+`heldBinding` in `index.ts` is a second record of the same holder (`adapters/omp/index.ts:542`).
 
 ### States
 
 - Fence: room → session, or absent (`top-level-session-fence.ts:1`).
-- `heldBinding`: `null` or one binding (`index.ts:437`).
+- `heldBinding`: `null` or one binding (`index.ts:542`).
 
 ### Transitions today
 
 | Move | Writer |
 |---|---|
-| set (replace) | `registerTopLevelSession`, `fence.ts:3-8`; called at `index.ts:512` |
-| set if absent (first wins) | `adoptTopLevelSession`, `fence.ts:12-16`; called at `index.ts:475` |
-| clear (holder only) | `retireTopLevelSession`, `fence.ts:19-24`; called at `index.ts:444` |
-| `heldBinding` set | `index.ts:471` |
-| `heldBinding` clear | `releaseHeldBinding`, `index.ts:438-447` |
+| set (replace) | `registerTopLevelSession`, `fence.ts:3-8`; called at `index.ts:626` |
+| set if absent (first wins) | `adoptTopLevelSession`, `fence.ts:12-16`; called at `index.ts:585` |
+| clear (holder only) | `retireTopLevelSession`, `fence.ts:19-24`; called at `index.ts:554` |
+| `heldBinding` set | `index.ts:581` |
+| `heldBinding` clear | `releaseHeldBinding`, `index.ts:543-556` |
 
-Readers: `chat.ts:129`, `:148`, `:155`, `:224`, `:242`, `:285`; `presence.ts:38`; `restart-door.ts:200`; `tools.ts:150-152`; `index.ts:407`, `:479`, `:828`.
+Readers: `chat.ts:137`, `:161`, `:168`, `:265`, `:284`, `:325`; `presence.ts:38`; `restart-door.ts:200`; `tools.ts:151-152`; `index.ts:512`, `:589`, `:682`.
 
 ### Rules
 
 | # | Rule | Status | Evidence |
 |---|---|---|---|
-| L1 | A worker never holds the room. | holds | `index.ts:467`, `index.ts:505`; worker predicate `isWorkerSession`, `worker-lifecycle.ts:485-500` |
+| L1 | A worker never holds the room. | holds | `index.ts:577`, `index.ts:616`; worker predicate `isWorkerSession`, `worker-lifecycle.ts:569-584` |
 | L2 | Only the holder clears its entry. | holds | `fence.ts:21` |
-| L3 | With no holder, worker tools refuse. | holds | `tools.ts:150-151` |
+| L3 | With no holder, worker tools refuse. | holds | `tools.ts:151-152` |
 | L4 | `heldBinding` names the fence holder. | **broken** in the data | See defect D1. |
 
 ### Defects
 
 - **D1. The two records can disagree.**
-  `index.ts:471` sets `heldBinding` before the first-wins adoption at `index.ts:475`. If another session holds the fence, the adoption does nothing.
-  The chat doorman then idles (`chat.ts:129`). The knock doorman starts at `index.ts:477`, and `knock.ts` does not read the fence.
+  `index.ts:581` sets `heldBinding` before the first-wins adoption at `index.ts:585`. If another session holds the fence, the adoption does nothing.
+  The chat doorman then idles (`chat.ts:137`). The knock doorman starts at `index.ts:587`, and `knock.ts` does not read the fence.
   No path that reaches this state is known. `unverified`: not run.
 
 ### Target shape
@@ -528,7 +526,7 @@ The say lifecycle on top of this ring belongs to [chat-say.md](chat-say.md).
 | `next_sequence + 1`, write `chat.json` | `append`, `chat.rs:278-281`, `:293`, `persist` `:300` |
 | `next_sequence - 1` (write failed) | `chat.rs:305` |
 | `draft_generation + 1`, write `chat-drafts.json` | `persist_drafts`, `chat.rs:122-136` |
-| load and compare | `open`, `chat.rs:66-103`; called at `server.rs:207` |
+| load and compare | `open`, `chat.rs:66-103`; called at `server.rs:211` |
 
 ### Rules
 
@@ -544,7 +542,7 @@ The say lifecycle on top of this ring belongs to [chat-say.md](chat-say.md).
 
 - **D1. A missing draft file stops the Host start.**
   `read_checkpoint` returns generation 0 for a missing file (`chat.rs:57`).
-  When `chat.json` holds a higher `draft_generation`, `open` fails (`chat.rs:70-71`). The Host constructor returns that error (`server.rs:188-193`, `server.rs:207`).
+  When `chat.json` holds a higher `draft_generation`, `open` fails (`chat.rs:70-71`). The Host constructor returns that error (`server.rs:192-197`, `server.rs:211`).
   The drafts are transient. A missing `chat.json` gives an empty ring and no error.
 
 ### Target shape

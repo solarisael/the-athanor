@@ -1,25 +1,22 @@
 # akasha
 
-Not re-verified at a6ab453.
-The 2026-10-04 census did not walk `crates/akasha`; claims below keep their earlier date.
+The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` declares 36 modules and re-exports their doors. Each section below names one module and what it does today.
 
-The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` declares the 21 modules and re-exports their doors. Each section below names one module and what it does today.
+### main.rs and native/ — the stdio tool-dispatch table
 
-### main.rs — the stdio tool-dispatch table
-
-- The binary reads one JSON request per line from stdin. It writes one JSON response per line to stdout.
-- `ProtocolRequest` holds 46 method variants. `decode_line` selects the variant and parses its parameters.
-- The dispatch loop validates the request, calls the module door, and serializes the result.
+- The binary reads one JSON request per line from stdin and writes one JSON response per line to stdout.
+- `native/mod.rs` defines `ProtocolRequest` with 64 method variants. `decode_line` and `decode_envelope` select the variant and parse its parameters.
+- `execute` validates the request, calls the module door, and serializes the result. The native CLI and the Host share this dispatcher.
 - `operation_name` maps every variant to one observation name. A new method cannot reach the loop without a name.
-- `insula_binding` gives Hallway and Docket requests the caller's room, spirit, and session. Other methods use the House service voice.
+- `insula_binding` gives Hallway, Docket, and worker-lifecycle requests the caller's room, spirit, and session. Other methods use the House service voice.
 - `start_span` and `end_span` wrap each dispatch, so the loop closes one observation at one door.
-- The runtime starts lazily at the first database method. It builds the `Config`, the pool, the GIGA worker, and the Insula emitter.
+- The runtime starts lazily at the first database method (`needs_runtime`). `bootstrap_runtime` builds the `Config`, the pool, the GIGA worker, and the Insula emitter.
 - `substrate_health`, `vault_recall`, and `substrate_migrations` answer before the pool opens.
 - `protocol_error_class`, `app_error_class`, and `backup_error_class` name the failure for the observation. `app_error_outcome` marks refusals as refusals.
-- `cli_subcommand` runs `backup`, `restore`, `health`, `migrations`, and `semantic-vocabulary-refresh`.
-- `spawn_retention_service` checks expired raw observations once each day. The first check waits five minutes.
+- `cli_subcommand` runs `backup`, `restore`, `health`, `migrations`, `operator-register`, and `semantic-vocabulary-refresh`.
+- `native::retention::run` checks expired raw observations once each day. The first check waits five minutes.
 - Raw observations expire after seven UTC days. Each sweep checks expiry against the current UTC minute.
-- `WslKeepalive` holds a helper process open on Windows and terminates it on drop.
+- `WslKeepalive` holds a helper process open on Windows when `ATHANOR_PG_WSL=1` and terminates it on drop.
 
 ### orihon_folder/ — the live compactor engine
 
@@ -61,7 +58,7 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 - `derive_dates` reads dates out of the source path. A stitched path date moves to the next day.
 - `embed` posts the chunks to the embedding endpoint with the `passage: ` prefix. It checks the vector count and the dimension.
 - `normalize_strings` and `token_estimate` clean the inputs the writers store.
-- `remember` calls `backup::post_write_outcome` after its commit. The receipt reports `skipped`, `ok`, or `failed`. A successful backup includes the dump path, sha256, bytes, elapsed time, and `pg_dump` route. A failed backup adds one warning with a code and reason. The committed write stays successful.
+- `remember` calls `backup::post_write_outcome` after its commit. The receipt reports `skipped`, `fresh`, `ok`, or `failed`. A successful backup includes the dump path, sha256, bytes, elapsed time, and `pg_dump` route. A failed backup adds one warning with a code and reason. The committed write stays successful.
 
 ### recall/ — the retrieval door
 
@@ -248,7 +245,10 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 - `migration_state` and `state_from` report the applied, missing, and unknown versions.
 - `consolidated_version_labels` derives the backup allowlist from the registry, so the two cannot drift.
 - `migration_pool` opens a pool for schema work with its own timeout.
-- Schema 50 keeps every revision of each spirit's identity, presence, and spirit texts in `spirit_texts`. The Host does not read this table yet. `substrate/import-spirit-texts.sh` copies text files into the table and checks each copy by SHA-256.
+- Schema 50 (`0050_spirit_texts.sql`) keeps every revision of each spirit's identity, presence, and spirit texts in `spirit_texts`. `substrate/import-spirit-texts.sh` copies text files into the table and checks each copy by SHA-256.
+- Schema 51 (`0051_spirits.sql`) adds the `spirits` table for active and retired rooms and emits `NOTIFY athanor_spirits` on changes.
+- Schema 52 (`0052_worker_lifecycle_admission.sql`) extends worker lifecycle tables with stage admission records.
+- Schema 53 (`0053_spells.sql`) adds `spells`, `spell_tier_chains`, `spell_casts`, and `spell_eval_runs` for House spells and model-honesty receipts.
 
 ### backup.rs — dumps, rotation, and restore
 
@@ -277,7 +277,7 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 - `memory_timeline` returns memories newest first with a keyset cursor. It follows the recall row discipline: no archived, no superseded, and no paper boats.
 - `memory_read` returns one memory by id, including a historical row, with its authority fields visible.
 - `lesson_timeline` returns the lesson registry newest first, ordered by update time.
-- These are pure reads with no identity parameters. The panel proves its reach at the Host.
+- `memory_timeline` and `memory_read` require `MemoryReader` (`room` and `operator` from `HostConfig`) and enforce room (`room` plus `house`) and `ScopeFilter` SQL operator visibility (`crates/akasha/src/timeline.rs:23-27,107-120,218-235`). Only `lesson_timeline` carries no identity parameters; the panel proves its reach at the Host.
 - `validate_limit` bounds every page.
 
 ### anamnesis.rs — the counsel cabinet
@@ -291,9 +291,11 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 
 ### hallway.rs — the origami adapter
 
-- The module is an 87-line adapter. It holds no hallway logic.
-- Nine doors forward to `origami::hallways`: create, join, post, read, inbox, knock policy, knock, knock claim, and knock settle.
-- `hallway_post` passes the House timezone from the `Config`, because the daily thread depends on it.
+- The module is a 211-line adapter. It holds no hallway logic.
+- Ten public doors forward to `origami::hallways`: `hallway_create`, `hallway_join`, `hallway_post`, `hallway_read`, `hallway_inbox`, `hallway_messages`, `hallway_knock_policy`, `hallway_knock`, `hallway_knock_claim`, and `hallway_knock_settle`.
+- `hallway_post` and `hallway_post_with_auth` pass the House timezone from `Config` because the daily thread depends on it.
+- After `messages::post` commits, `publish_hallway_post` publishes `HallwayPostProjection` to NATS through `Broker::publish_hallway` within a 5-second timeout. A publish failure records `hallway.publish` in Insula and keeps the committed write intact.
+- `hallway_knock`, `hallway_knock_claim`, and `hallway_knock_settle` record committed Hearth state-machine moves in Insula through `record_transitions` with `acting_binding`.
 - `app_error` maps every `HallwayError` onto the crate `AppError`.
 
 ### paper_boat.rs — the boat door
@@ -336,3 +338,50 @@ The crate is the Athanor substrate: one stdio server over PostgreSQL. `lib.rs` d
 - `resolve_state_root` also returns the reason, so diagnostics can show why a path was chosen.
 - `substrate_state_dir` is the crate's own directory under the state root.
 - `StateRootError` variants are actionable and expose no build-machine path.
+
+### spells.rs — House spells persistence
+
+- Persists the four tables from `0053_spells.sql`: `spells`, `spell_tier_chains`, `spell_casts`, and `spell_eval_runs`.
+- Provides eight doors wired through `native/mod.rs`: `list_effective_spells`, `upsert_spell`, `resolve_tier_chains`, `upsert_tier_chain`, `record_cast`, `list_recent_casts`, `record_eval_run`, and `latest_eval_run`.
+- Applies room-over-house overrides for spell definitions and tier-to-model chains.
+- Caps `list_recent_casts` at `MAX_RECENT_CASTS_LIMIT` (500, default 20).
+
+### spirits.rs and spirit_texts.rs — the spirit record and text revisions
+
+- `spirits.rs` owns table `spirits` (migration `0051_spirits.sql`) and `SPIRITS_CHANNEL` (`athanor_spirits`).
+- `active_spirits` lists non-retired rooms in byte order. `PendingSpirit` holds an open transaction for summon or rename until the caller prepares the room folder and calls `commit`.
+- `ROOM_MOVES` migrates hallway, room-settings, and spellbook rows during a rename. `WOKEN_TABLES` checks whether a room already woke before allowing a rename.
+- `spirit_texts.rs` owns `current_spirit_text` and `append_spirit_text` for `Identity`, `Presence`, and `Spirit` texts with optimistic revision checks and SHA-256 digests.
+
+### worker_lifecycle/ — PostgreSQL worker continuity store
+
+- `worker_lifecycle` locks one swarm aggregate per transaction, replays committed request receipts, delegates every rule to `hearth::worker_lifecycle::apply`, and writes metadata, append-only entries, retained records, and disposal receipts atomically.
+- Reads a named familiar's tagged coding lessons inside the wake transaction, so a refused wake commits nothing.
+
+### presence.rs — durable presence sessions
+
+- Owns `presence_sessions` through `presence_session_load`, `presence_session_open`, `presence_session_write_ledger`, and `presence_session_close`.
+- Stores the session's `PresenceFrame` and `PresenceLedger`. Turn contracts stay in memory and expire with each turn.
+
+### orihon_navigator/ — provenance search
+
+- `search_pg` ranks matching Orihon user rows for the authenticated room with BM25F over bounded candidate (512) and byte limits (`ROW_BYTES = 64 KiB`, `RESULT_BYTES = 128 KiB`).
+- Reports `authority: "provenance"` and never clips source text.
+
+### room_marker.rs — layered room configuration
+
+- Layers `<house_folder>/.athanor-house.json` under `<room_dir>/.athanor-room.json` via `read_room_marker`, `read_room_marker_async`, and `layer_marker`.
+- A room key replaces the House value whole. The `room` key never inherits from the House page.
+
+### settings/ — per-room tuning parameters
+
+- `RoomSettings::load` reads `room_settings` rows for one room and folds them over compiled defaults for chunking, temporal decay, recall weights, cluster staleness, Insula retention, backup count, House language, and timezone.
+
+### typesafe.rs — Jev provider transport
+
+- Owns the shared HTTP client for `TYPESAFE_ENDPOINT` (`jev-latest`) with `TYPESAFE_MAX_PACKET_BYTES` (32 KiB) and `TYPESAFE_MAX_RESPONSE_BYTES` (64 KiB), redirect disabled, and caller deadline enforcement.
+- `jev_giga_policy` and `jev_giga_policy_from_marker` verify the room's active `jevGiga` private-packet grant before GIGA calls the provider.
+
+### canon_scope.rs — shared canon visibility predicate
+
+- Defines `visible`, `visible_successor`, and `visible_predecessors` SQL predicates so every canon read and lineage link enforces the same operator visibility rule.

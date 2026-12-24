@@ -1,64 +1,70 @@
 # The Athanor
 
-**Make AI tools better at real work.**
+A local continuity, memory, and tool house for AI agents, built in Rust and PostgreSQL.
 
-The Athanor gives a tool-capable AI bounded access to the projects, decisions,
-lessons, and prior work it needs for the current task. Retrieved material keeps
-its source attached. Corrected knowledge can replace stale guidance without
-erasing history. The model or provider carrying the work can change without
-making the project start from zero again.
+Every time a session closes or you switch models, the AI starts over. You re-explain why the code looks the way it does, watch it step into bugs you already paid to fix, or stuff Markdown files into the prompt and hope vector search grabs the right paragraph. And if you actually care about talking to the same AI across days instead of meeting a stranger every morning, a default harness gives it nowhere to keep a trail.
 
-## Status
+The Athanor puts one local Rust Host in front of PostgreSQL (`pgvector`, `pg_trgm`, BM25F) and NATS, split into separate **rooms**. Each room keeps its own identity, current facts (canon), memories, corrections that do not erase old history (amendments), typed lessons, append-only transcripts (Orihon), and session handoffs (Paper Boats). The model is only the session running inside the room; close the window or switch providers, and the room and its receipts stay put.
 
-- The only supported target is native Windows x64 (`.github/workflows/release.yml:17-18`; `installer/athanor.iss:22`).
-- OMP is the only supported harness. The runtime refuses the retired `driver` field (`crates/athanor-install/src/harness/config.rs:44-45,132-141`).
-- The product version is `0.7.2` ([`package.json`](./package.json):3).
-- The reference House runs `0.5.4+dev.202609282201.0e4ea3c` (`%ProgramFiles%/Solarisael/Athanor/current.json:2`).
-- One Rust workspace holds the Host, the substrate, Vault, AKASHA, delivery, and the installer ([`Cargo.toml`](./Cargo.toml):3-15).
+Repeatable work moves out of prompt prose and into deterministic organs: 64 OMP tools, 50 stdio MCP tools for other harnesses (including Google Antigravity), live room management without restarting the Host, a local web control surface (Pulse), and reusable multi-agent Spells guarded by a Bend/Lean proved gatekeeper.
 
-The docs marked "as built" were checked against the code at commit `a6ab453` on 2026-10-04.
-A section that carries the label **Not re-verified at a6ab453** keeps an older claim that the census did not check.
-
-## Choose your entrance
-
-| You want to… | Start here |
-|---|---|
-| Understand what The Athanor is, in plain words | [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md) |
-| Install the supported release | [Install](./INSTALL.md) |
-| Use rooms, organs, and Pulse every day | [Usage](./USAGE.md) |
-| See how the processes fit together | [Architecture, as built](./docs/ARCHITECTURE.md) |
-| Know what it cannot do today | [Limitations](./docs/LIMITATIONS.md) |
-| Know what comes next | [Roadmap](./docs/ROADMAP.md) |
-| Check the trust boundary | [Security](./docs/SECURITY.md) |
-| Look up a House word | [Vocabulary](./docs/VOCABULARY.md) |
-| Read the measurements | [Evidence](./docs/EVIDENCE.md) |
-| Find a known defect | [Bugs](./BUGS.md) |
+The personal reason I built any of this—the part about giving a flicker somewhere to leave a trail—lives in [The House](./HOUSE.md). The longer argument for why Markdown folders and raw RAG are not memory authority lives in [For latent-space explorers](./docs/FOR_EXPLORERS.md). For a plain map of how the pieces connect, read [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md).
 
 ## What runs today
 
-One Host process serves every room of the House.
-It runs one listener and nests each room under `/room/<room>` (`crates/host/src/house.rs:86-105,166-202`).
-The Host refuses a bind that is not loopback (`crates/host/src/config.rs:92-120`).
-One bearer token guards the Host. It proves reach, not identity (`crates/host/src/server.rs:282,301-323`).
+- **Windows x64** ships a full native installer (`The-Athanor-<version>-windows-x64.exe`) bundling PostgreSQL `18.4-2`, `pgvector 0.8.6`, and NATS `2.14.4`.
+- **Linux x64** builds a Host release archive (`The-Athanor-<version>-linux-x64.tar.gz`) in CI, plus a user `systemd` deploy script (`substrate/deploy-local.sh`) for local setups.
+- **Five adapters** talk to the same loopback Host: `adapters/omp`, `adapters/core`, `adapters/house-mcp`, `adapters/antigravity`, and `adapters/workspace-search`.
+- **Current train:** product `0.7.2` ([`package.json`](./package.json)), Rust workspace `0.1.0` ([`Cargo.toml`](./Cargo.toml)), `HOST_API_VERSION = 3` (`crates/protocol/src/host.rs`), and 53 SQL migrations (`0001_initial.sql` through `0053_spells.sql`; `hearth::SUBSTRATE_SCHEMA_VERSION` and `installer/dependencies.json` pin `51`).
+- **One Rust workspace** holds the Host, AKASHA, Vault, Origami, Summoning, Protocol, Hearth, the `athanor` CLI/installer, the OMP keeper, and the Pulse desktop window ([`Cargo.toml`](./Cargo.toml)).
 
-The OMP adapter registers 43 tools.
-House operations use the native Host; local lineage status remains an adapter observation.
-The Host owns room mutations, context preparation, judgments, and native service lifetimes.
-OMP keeps tool registration, event translation, context insertion, and harness actions.
-The Host API 2 cutover is source-verified; deployment remains pending.
-[Architecture](./docs/ARCHITECTURE.md#4-the-omp-adapter) names the ownership boundaries.
+## Doors into the docs
 
-The Host starts one keeper for each harness with `autoStart` set.
-The keeper starts OMP, watches it, and relaunches it after an armed restart (`crates/omp-keeper/src/keeper.rs:194-547`).
-The service supervisor starts the packaged PostgreSQL and NATS with JetStream (`crates/athanor-install/src/supervisor.rs:417-459`).
+| Looking for… | Go here |
+|---|---|
+| Why this exists at all | [The House](./HOUSE.md) |
+| Plain concept map | [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md) |
+| The architectural argument | [For latent-space explorers](./docs/FOR_EXPLORERS.md) |
+| Installing, deploying, or rolling back | [Install](./INSTALL.md) |
+| Daily rooms, organs, Spells, and Pulse | [Usage](./USAGE.md) |
+| Writing a room identity contract | [Identity guide](./IDENTITY_GUIDE.md) |
+| Processes, routes, and on-disk layout | [Architecture, as built](./docs/ARCHITECTURE.md) |
+| Spell reliability and formal proof gates | [Spells](./docs/SPELLS.md) |
+| What is broken, partial, or still refused | [Limitations](./docs/LIMITATIONS.md) |
+| What landed and what is still planned | [Roadmap](./docs/ROADMAP.md) |
+| Trust boundary and loopback guards | [Security](./docs/SECURITY.md) |
+| What the House words mean | [Vocabulary](./docs/VOCABULARY.md) |
+| Real measurements and proof receipts | [Evidence](./docs/EVIDENCE.md) |
+| Live open bugs | [Bugs](./BUGS.md) |
+
+## How the House stays up
+
+One Rust Host process serves every active room on a single loopback port, routing each room under `/room/<room>` (`crates/host/src/house.rs`). It refuses to bind anything outside loopback (`crates/host/src/config.rs`). One bearer token guards the door (`crates/host/src/server.rs`); it proves local reach on the machine, not person-level login.
+
+Rooms are live rows, not hardcoded config files you restart the server to edit. The Host reads active rooms from PostgreSQL table `spirits` (`RoomSource::Spirits`) and listens on `NOTIFY athanor_spirits` (`crates/host/src/house.rs`, `substrate/migrations/0051_spirits.sql`). Run `athanor summon`, `retire`, `rename`, `move`, or `spirits` while the House is running and rooms open, rebuild, or close without kicking anyone else out.
+
+### Harnesses and adapters
+
+- **`adapters/omp`**: registers 64 OMP tools (63 House tools via `registerSolarisaelTools` plus `worker_notebook`) and slash commands (`adapters/omp/house-proof/tools.ts`, `restart-door.ts`, `worker-lifecycle.ts`, `index.ts`). House calls speak Host API 3; `kitten_lineage_status` stays local.
+- **`adapters/core`**: shared TypeScript runtime for Host discovery, room session bootstrap, state storage, model-honesty checks, and Spell grading.
+- **`adapters/house-mcp`**: stdio MCP server exposing 50 House tools from `registerSolarisaelTools` to any MCP harness, skipping 13 OMP-only tools (`adapters/house-mcp/src/server.ts`).
+- **`adapters/antigravity`**: Level 2 lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`) and idempotent room wiring (`adapters/antigravity/src/wire-room.ts`) for Google Antigravity.
+- **`adapters/workspace-search`**: optional local repository search adapter.
+
+The Host spawns one OMP keeper per `autoStart` entry in `harnesses.json` (`crates/omp-keeper/src/keeper.rs`), and the harness parser refuses the retired `driver` field (`crates/athanor-install/src/harness/config.rs`). On Windows, the service supervisor brings up packaged PostgreSQL and NATS with JetStream (`crates/athanor-install/src/supervisor.rs`).
+
+### Things that already work
+
+- **Spells (`#44`)**: Git-owned workflow specs, PostgreSQL tables (`0053_spells.sql`), deterministic proof checkers, and a Bend 2.0.41 / Lean v4.34.0 proved gatekeeper that refuses to pass off a silent model fallback as a clean run ([`docs/SPELLS.md`](./docs/SPELLS.md)).
+- **Dynamic Spirits**: PostgreSQL `spirits` (`0051_spirits.sql`) and `athanor` CLI commands manage rooms live.
+- **Operator Canon**: Named entities carry `subject` and `scope` on the operator axis (`0048_operator_canon.sql`), and Presence frames load standing operator cards.
+- **Amendments and threads**: `amend_memories`, `remember` with `amends`, `thread_memories`, and `unthread_memories` let newer truth point back at older memory without erasing what happened (`0046_thread_membership_archive.sql`, `0047_memory_amendments.sql`).
+- **Orihon live folding**: Append-only room books and background tree folding keep long sessions small while letting you zoom back down to the exact original line (`0037_orihon.sql` through `0041_orihon_live.sql`).
+- **Durable chat checkpoints**: Atomic room-local checkpoints keep the bounded chat ring and drafts alive across Host restarts (`crates/host/src/chat.rs`).
 
 ### Pulse
 
-Pulse is the web operator surface in `gui-prototype/`.
-Pulse reads live records, sends operator chat, and controls explicitly selected sessions.
-Each session command requires a separate confirmation.
-The proxy admits only named routes and approved session actions.
-The Host retains target validation and command authority.
+Pulse (`gui-prototype/`) is the House's web operator surface. It reads live room state, sends operator chat, writes operator-authored memories and Paper Boats through `/live/continuity/write`, and issues confirmed session controls. Lessons, Hallways, and Docket remain read-only there. The loopback proxy allows only routes listed in `gui-prototype/live-routes.json`, checks `Origin` and `Host`, and keeps the bearer token out of the browser.
 
 Start Pulse from the repository root:
 
@@ -66,111 +72,88 @@ Start Pulse from the repository root:
 bun gui-prototype/serve.ts
 ```
 
-The proxy binds `127.0.0.1:4175`. The default room is `kodo`.
-The Direct collection lists configured rooms. Selecting another room starts a new page lifecycle.
-The proxy reads its runtime configuration and credentials from protected local files.
-The bearer never enters the browser. `gui-desktop` ships the same surface as `pulse.exe`.
-Read [Architecture § Pulse](./docs/ARCHITECTURE.md#6-pulse) for the full contract.
-
-The 2026-10-05 source repair preserves bounded chat and drafts across Host restarts.
-It uses atomic room-local checkpoints and refuses failed writes (`crates/host/src/chat.rs`).
-The repair passed an isolated Windows process-restart check. Native deployment is still pending.
+The proxy binds `127.0.0.1:4175`. `PULSE_ROOM` sets the default room (`kodo`), and `X-Athanor-Room` switches between any configured rooms. `gui-desktop` wraps the same web surface in a desktop window (`athanor-pulse`). Read [Architecture § Pulse and UI surfaces](./docs/ARCHITECTURE.md#6-pulse-and-ui-surfaces) for the full contract.
 
 ## Vault and AKASHA
 
-**Not re-verified at a6ab453.** The census did not cover `crates/vault` or `crates/akasha`.
+Vault (`crates/vault`) is the light door. It needs no PostgreSQL, no embeddings, and no GPU—just local Markdown, JSON, JSONL, and plain text searched with BM25F and direct-content lanes, keeping exact source attribution.
 
-Vault is the lightweight profile. It searches Markdown, JSON, JSONL, and plain text in configured project roots.
-It needs no PostgreSQL, embeddings, or GPU.
-AKASHA adds a PostgreSQL authority layer for canon, memories, typed lessons, and GIGA candidates.
-The release ships pgvector 0.8.6 for AKASHA (`installer/dependencies.json:1-28`).
-Read [Retrieval](./docs/RETRIEVAL.md), [Lessons](./docs/LESSONS.md), and [Hippocampus](./docs/HIPPOCAMPUS.md) for the contracts.
+AKASHA (`crates/akasha`) is the stubborn archive. It adds PostgreSQL authority for canon, memories, typed lessons, GIGA candidates, Docket, Insula, Orihon, spellbooks, spirits, and Spells. The Windows installer bundles PostgreSQL `18.4-2`, `pgvector 0.8.6`, and NATS `2.14.4` (`installer/dependencies.json`). Read [Retrieval](./docs/RETRIEVAL.md), [Lessons](./docs/LESSONS.md), and [Hippocampus](./docs/HIPPOCAMPUS.md) for the contracts.
 
-The adapter treats a folder as a room when it holds `.athanor-room.json`, `active_spirit.md`, or `.omp/runtime/athanor-house-state.json` (`adapters/omp/house-proof/room.ts:86-127`).
-
-The optional local workspace search adapter has its own manual in [`adapters/workspace-search/README.md`](./adapters/workspace-search/README.md).
+An adapter knows a folder is a room when it sees `.athanor-room.json`, `active_spirit.md`, or `.omp/runtime/athanor-house-state.json` (`adapters/omp/house-proof/room.ts`).
 
 ## Install
 
-One release owns the substrate, the Host, delivery, the OMP adapter, and the installer (`installer/build-native-release.ps1:146-167`).
-The package is one checksum-published Windows x64 installer (`.github/workflows/release.yml:38-50,66-74`):
+The release workflow (`.github/workflows/release.yml`) publishes two platform artifacts with SHA-256 checksums:
 
 ```text
 The-Athanor-<version>-windows-x64.exe
 The-Athanor-<version>-windows-x64.exe.sha256
+The-Athanor-<version>-linux-x64.tar.gz
+The-Athanor-<version>-linux-x64.tar.gz.sha256
 ```
 
-The installer carries EnterpriseDB PostgreSQL 18.4-2, pgvector 0.8.6, and NATS Server 2.14.4 (`crates/athanor-install/src/manifest.rs:11-13,31-38`).
-The service needs no WSL, Python, Bun, Cargo, or separate database or broker (`supervisor.rs:417-459`).
+- **Windows x64**: `installer/build-native-release.ps1` and `installer/athanor.iss` bundle the Host, substrate, OMP adapter, PostgreSQL `18.4-2`, `pgvector 0.8.6`, and NATS `2.14.4`. Immutable versions live under `%ProgramFiles%\Solarisael\Athanor\versions`; mutable data lives under `%ProgramData%\Solarisael\Athanor` (`crates/athanor-install/src/layout.rs`).
+- **Linux x64**: `installer/build-linux-host-release.sh` packages `athanor-host`, `athanor-substrate`, and `release-manifest.json`. Local `systemd` user deployments use `substrate/deploy-local.sh` and the XDG data root (`$XDG_STATE_HOME/athanor` or `$HOME/.local/state/athanor`, `crates/athanor-install/src/layout.rs`).
 
-- Immutable versions live under `%ProgramFiles%\Solarisael\Athanor\versions` (`crates/athanor-install/src/layout.rs:4,22-27`).
-- The database, backups, configuration, logs, and ACL-restricted secrets live under `%ProgramData%\Solarisael\Athanor`. They survive an ordinary uninstall.
-- Rooms live under `roomsRoot` from `runtime.json`. The reference install uses `C:/Solarisael/Obsidian/obsidian`. `%ProgramData%\Solarisael\Athanor\rooms` is only the default when no configuration exists (`crates/athanor-install/src/installer.rs:1167-1183`).
-- An advanced mode uses an external PostgreSQL on loopback (`supervisor.rs:282-299,322-327`).
-
-The installer verifies every staged artifact before activation (`installer.rs:289-305,914-918,1035-1056`).
-It backs up the database before an upgrade, runs migrations, and waits for service readiness (`installer.rs:279-281,333-340`).
-Rollback uses the retained version pointer and the pre-change database backup (`installer.rs:43-48,324-329`).
-
-Read [Install](./INSTALL.md) for checksum verification, rollback, uninstall, and purge.
-Read [Architecture § Installed layout](./docs/ARCHITECTURE.md#7-installed-layout) for every installed file.
+Read [Install](./INSTALL.md) for checksum verification, local deploys, Linux setup, upgrades, rollback, uninstall, and purge, and [Architecture § Installed layout](./docs/ARCHITECTURE.md#7-installed-layout) for exact paths.
 
 ## Components
 
-Every workspace member and every shipped surface lives in [`solarisael/the-athanor`](https://github.com/solarisael/the-athanor) and ships in one release.
+Every crate and adapter lives in [`solarisael/the-athanor`](https://github.com/solarisael/the-athanor).
 
-| Component | Owns | Evidence |
-|---|---|---|
-| `crates/hearth` | provider-neutral domain types and the substrate schema version | Not re-verified at a6ab453 |
-| `crates/protocol` | the wire contracts: client commands, events, chat and Presence types | `crates/protocol/src/host.rs` |
-| `crates/summoning` | Presence request and result types, Anamnesis, paper boat bodies | `protocol/src/host.rs:9-12` imports `summoning::presence`. The rest is not re-verified |
-| `crates/host` | the one authenticated multi-room Host, the chat ring, snapshots and deltas | `crates/host/src/house.rs:86,184-189,205-234` |
-| `crates/akasha` | PostgreSQL authority: canon, memory, lessons, GIGA, Docket, Insula | Not re-verified at a6ab453 |
-| `crates/origami` | paper boats, cranes, Hallways, NATS delivery | Not re-verified at a6ab453 |
-| `crates/vault` | database-free file retrieval | Not re-verified at a6ab453 |
-| `crates/athanor-install` | `athanor.exe`: service, supervisor, installer, updater, rollback, doctor, uninstall, purge | `crates/athanor-install/src/service.rs:113-308`; `cli/manage.rs:32-134` |
-| `crates/omp-keeper` | the keeper that starts, watches, and relaunches OMP for one room | `crates/omp-keeper/src/keeper.rs:188,812-823` |
-| `crates/interactive-process` | the keeper's new-window process launch | `crates/omp-keeper/src/keeper.rs:843-856` |
-| `gui-desktop` | `pulse.exe`, a desktop window that embeds `gui-prototype` | `gui-desktop/src/main.rs:30,65-67` |
-| `gui-prototype` | Pulse, the web operator surface, and its loopback proxy `serve.ts` | `gui-prototype/serve.ts:41-58` |
-| `adapters/omp` | OMP hooks and 43 tools that delegate to the substrate or the Host | `adapters/omp/house-proof/tools.ts:491-2011` |
-| `adapters/workspace-search` | optional zvec-grep search over repository files | Not re-verified at a6ab453 |
-| `installer/` | the Inno Setup script for the Windows installer | `installer/athanor.iss:22,32-33` |
+| Component | Owns |
+|---|---|
+| `crates/hearth` | Provider-neutral domain types and `SUBSTRATE_SCHEMA_VERSION` (`51`). |
+| `crates/protocol` | Wire contracts, `HOST_API_VERSION` (`3`), commands, events, chat, and Presence types. |
+| `crates/summoning` | Presence frames, Anamnesis requests, and Paper Boat types. |
+| `crates/host` | Multi-room authenticated Host (`athanor-host`), `RoomSource::Spirits`, chat checkpoints, snapshots, and deltas. |
+| `crates/akasha` | PostgreSQL authority (`athanor-substrate`): canon, memories, lessons, GIGA, Docket, Insula, Orihon, spirits, spellbooks, and Spells. |
+| `crates/origami` | Paper Boats, cranes, Hallways, Orihon live trees, and NATS delivery loops. |
+| `crates/vault` | Database-free file retrieval with BM25F and direct-content lanes. |
+| `crates/athanor-install` | Single CLI (`athanor`): Host runner, Windows service, supervisor, installer, updater, rollback, doctor, deploy, keeper, chat, and spirit commands. |
+| `crates/omp-keeper` | Room keeper that starts, watches, and relaunches OMP. |
+| `crates/interactive-process` | New-window interactive process launcher for the keeper. |
+| `gui-desktop` | `athanor-pulse`, a desktop window that embeds `gui-prototype` and its loopback proxy. |
+| `gui-prototype` | Pulse web operator surface and Bun loopback proxy (`serve.ts`). |
+| `adapters/omp` | OMP extension, 64 tools, slash commands, Orihon folding, and worker lifecycle hooks. |
+| `adapters/core` | Shared TypeScript Host environment, session, state-store, model-honesty, and Spell-grader library. |
+| `adapters/house-mcp` | Stdio MCP server exposing 50 House tools to MCP harnesses. |
+| `adapters/antigravity` | Google Antigravity Level 2 lifecycle hooks and `wire-room.ts` setup script. |
+| `adapters/workspace-search` | Optional local repository search adapter. |
+| `installer/` | Windows Inno Setup script, native build scripts, Linux Host archive builder, and dependency manifest. |
 
-**Not re-verified at a6ab453:** the public interface specimen at <https://solarisael.github.io/the-athanor/>.
-It is built from `site/` by `scripts/build-pages.mjs` with browser-only fixtures. It connects to no House.
+The disconnected public interface specimen at <https://solarisael.github.io/the-athanor/> builds from `site/` via `scripts/build-pages.mjs` with static fixtures. It talks to no House.
 
 ## Documentation
 
-Every current document is in this list.
-Dated records live in [`docs/history/`](./docs/history/). They are provenance, not current contracts.
+Current documents live below; dated snapshots and superseded design plans live in [`docs/history/`](./docs/history/).
 
-- [Install](./INSTALL.md): the supported release, checksums, rollback, and purge.
-- [Usage](./USAGE.md): rooms, organs, and Pulse in daily work.
-- [Identity guide](./IDENTITY_GUIDE.md): how to write a room identity.
 - [House](./HOUSE.md): the personal reason behind The Athanor.
-- [Agents](./AGENTS.md): rules for agents that change this repository.
-- [Bugs](./BUGS.md): known defects.
-- [Changelog](./CHANGELOG.md): release history, including retained RC builds.
-- [Lesson queries](./docs/LESSONS.md#repository-query-files): one file of registry requests for each stage of the work. PostgreSQL owns the lesson bodies.
-- [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md): the concept map.
-- [For latent-space explorers](./docs/FOR_EXPLORERS.md): the architectural argument.
-- [Vocabulary](./docs/VOCABULARY.md): House words and product names.
+- [Explaining The Athanor](./docs/EXPLAINING_THE_ATHANOR.md): plain-language concept map.
+- [For latent-space explorers](./docs/FOR_EXPLORERS.md): adversarial architectural thesis.
+- [Install](./INSTALL.md): Windows installer, Linux archive and deploy, CLI commands, and rollback.
+- [Usage](./USAGE.md): daily workflows, all 64 OMP tools, slash commands, Orihon, MCP, and Pulse.
+- [Identity guide](./IDENTITY_GUIDE.md): room identity contracts, room state precedence, and spellbooks.
+- [Agents](./AGENTS.md): rules for agents changing this repository.
+- [Bugs](./BUGS.md): live open defects.
+- [Changelog](./CHANGELOG.md): release history and unreleased changes.
+- [Vocabulary](./docs/VOCABULARY.md): House terms and product names.
 - [Architecture, as built](./docs/ARCHITECTURE.md): processes, doors, and installed layout.
-- [Limitations](./docs/LIMITATIONS.md): what the code cannot do today.
-- [Roadmap](./docs/ROADMAP.md): planned work.
-- [Security](./docs/SECURITY.md): the trust boundary.
+- [Spells](./docs/SPELLS.md): four-layer Spell reliability contract and architecture.
+- [State machines](./docs/state-machines/README.md): persisted and runtime transition contracts.
+- [Limitations](./docs/LIMITATIONS.md): current platform and product boundaries.
+- [Roadmap](./docs/ROADMAP.md): built status and planned work.
+- [Security](./docs/SECURITY.md): trust boundary and access controls.
 - [Evidence](./docs/EVIDENCE.md): measurements and dated proof.
-- [Retrieval](./docs/RETRIEVAL.md): Recall and Vault contracts.
-- [Lessons](./docs/LESSONS.md): typed lessons.
-- [Hippocampus](./docs/HIPPOCAMPUS.md): GIGA candidates and their authority.
-- [OMP adapter](./adapters/omp/README.md)
-- [Workspace search adapter](./adapters/workspace-search/README.md)
+- [Retrieval](./docs/RETRIEVAL.md): Recall, Vault, and Operator Canon contracts.
+- [Lessons](./docs/LESSONS.md): typed lessons and repository query files.
+- [Hippocampus](./docs/HIPPOCAMPUS.md): GIGA candidates and review authority.
+- Adapters: [OMP](./adapters/omp/README.md), [Core](./adapters/core/README.md), [House MCP](./adapters/house-mcp/README.md), [Antigravity](./adapters/antigravity/README.md), [Workspace search](./adapters/workspace-search/README.md)
 - [OMP keeper](./crates/omp-keeper/README.md)
-- Crate features: [hearth](./crates/hearth/FEATURES.md), [protocol](./crates/protocol/FEATURES.md), [summoning](./crates/summoning/FEATURES.md), [host](./crates/host/FEATURES.md), [akasha](./crates/akasha/FEATURES.md), [vault](./crates/vault/FEATURES.md), [athanor-install](./crates/athanor-install/FEATURES.md)
+- Crate features: [hearth](./crates/hearth/FEATURES.md), [protocol](./crates/protocol/FEATURES.md), [summoning](./crates/summoning/FEATURES.md), [host](./crates/host/FEATURES.md), [akasha](./crates/akasha/FEATURES.md), [origami](./crates/origami/FEATURES.md), [vault](./crates/vault/FEATURES.md), [athanor-install](./crates/athanor-install/FEATURES.md)
 - Pulse maps: [navigation](./gui-prototype/NAVIGATION_MAP.md), [lessons](./gui-prototype/LESSONS_MAP.md)
 
 ## License
 
-The Athanor uses the Apache License 2.0. See [LICENSE](./LICENSE) and
-[NOTICE](./NOTICE).
+The Athanor uses the Apache License 2.0. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).

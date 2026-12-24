@@ -2,7 +2,8 @@
 
 The Athanor states implemented behavior directly and measures contracts whose quality depends on scale, ranking, latency, or environment.
 
-This document is the canonical public evidence index. It separates product behavior, measured results, evaluation scope, and future proof work without interrupting the product README with methodology.
+This document is the canonical public evidence index.
+It separates verified behavior, measured results, evaluation boundaries, and future proof work.
 
 ## Evidence rules
 
@@ -10,7 +11,7 @@ Every published evaluation names:
 
 - the exact contract under test;
 - the fixture or corpus;
-- how queries were constructed;
+- how queries or trials were constructed;
 - sample size;
 - storage profile and relevant configuration;
 - hardware when performance is measured;
@@ -22,314 +23,211 @@ Every published evaluation names:
 
 Private prompts, memory titles, source paths, excerpts, entities, threads, and raw telemetry never enter public artifacts.
 
-## Dated records
+## Current-generation proofs (`cf940f2`)
 
-The measured records from 2026-07-22 to 2026-09-07 are in [`history/2026-10-04-evidence-records.md`](./history/2026-10-04-evidence-records.md). Each record keeps its own date. None of them is a current release claim.
+These proofs run against the current Host API `3` and 53-migration (`0001`–`0053_spells.sql`) generation.
 
-### Familiar role lesson delivery — 2026-10-14
+### Spells `locust-swarm` live 3-trial baseline — 2026-12-21
 
-Status: source verified. The Host and adapter changes remain undeployed.
-The checks use Windows x64 and an isolated PostgreSQL 18.4 cluster.
-The fixture uses migration 0034 and a temporary lesson table.
-No live worker records change.
+- **Contract:** Spell evaluation ratchet and cast reliability for `locust-swarm` ([Spells](./SPELLS.md)).
+- **Artifact:** `evals/spells/locust-swarm/baseline.json` (clean commit `9a5ece8`, eval ID `locust-swarm-1797897424004-iztw55`).
+- **Setup:** Live 3-trial OMP run under per-trial opaque fixture staging covering 6 planted positives, 3 clean decoys, and a binary fault case.
+- **Result (`Allow`):**
+
+| Metric | Observed result | Ratchet bound |
+|---|---|---|
+| Mean and minimum recall | `10000` bp (6/6 positives) | `>= 8333` bp |
+| False findings | `0` across 3 clean decoys | `<= 0` |
+| Bounces | `0` | `<= max_bounces` |
+| Hard laws (fidelity, coverage, fallback) | `10000` bp (`100%`) | `10000` bp |
+| Binary fault handling | Placed cleanly in `notCovered` | Required |
+
+- **Boundary:** The public fixture pack is a regression smoke suite rather than a blind recall benchmark. It proves end-to-end live execution, proof checking, and zero false positives on the seeded pack, not recall on unseen repositories.
+
+### Formal `spell_gate` verification in CI (Bend 2.0.41 + Lean v4.34.0)
+
+- **Contract:** Pure spell state transitions and eval verdict laws in `laws/spell_gate/` hold mathematically and match the emitted JavaScript module executed at runtime.
+- **Artifact:** `.github/workflows/ci.yml` (`bend-laws` job), `laws/spell_gate/{LAWS,spell_gate,PROOF}.bend`, `laws/spell_gate/gate.mjs`.
+- **Checks run on every push and pull request:**
+  1. Download pinned Bend `2.0.41` (SHA-256 verified) and Lean `v4.34.0` (cached by version).
+  2. Run `bend laws/spell_gate/PROOF.bend --check-only` and `bend laws/spell_gate/PROOF.bend --verdict` (independent kernel verification).
+  3. Emit `laws/spell_gate/spell_gate.bend` to a temporary file and run `diff -u` against committed `laws/spell_gate/gate.mjs` to prove zero drift between proved source and runtime code.
+- **Boundary:** Formal proofs cover the pure reducer and verdict laws. I/O boundaries and host-edge validation remain covered by TypeScript and Rust test suites.
+
+### Multi-harness and Linux CI suites
+
+Every push and pull request executes eight CI jobs in `.github/workflows/ci.yml`:
+
+| CI job | Runner | Scope verified |
+|---|---|---|
+| `rust` | `windows-latest` | Release substrate build (`cargo build --release --locked -p akasha`) and full workspace tests (`cargo test --workspace --locked`) |
+| `rust-linux` | `ubuntu-24.04` | Headless Rust workspace tests (`cargo test --locked --workspace --exclude athanor-pulse`) |
+| `installer-contract` | `windows-latest` | `installer/native-release-contract.test.ps1` and `installer/omp-adapter-component.test.ps1` |
+| `omp` | `windows-latest` | OMP adapter contract suite (`bun run test:omp`) with live Postgres credentials cleared |
+| `house-mcp` | `ubuntu-latest` | House MCP unit tests (`adapters/house-mcp`) |
+| `adapter-core` | `ubuntu-latest` | `adapters/core` unit tests, `adapters/antigravity` unit tests, `evals/tests/spell-eval.test.ts`, and `locust-swarm` dry-run |
+| `bend-laws` | `ubuntu-latest` | Pinned Bend `2.0.41` + Lean `v4.34.0` proof checks and `gate.mjs` emission diff |
+| `pages` | `ubuntu-latest` | `node --test scripts/build-pages.test.mjs` and `npm run build:pages` |
+
+**Boundary:** Environment-gated PostgreSQL and NATS integration tests stay `#[ignore]` in standard CI and run separately against isolated fixtures.
+
+## Historical baseline proofs (October 2026)
+
+The records below are pre-Host-API-3, pre-schema-51 historical baselines from October 2026.
+Earlier records from 2026-07-22 to 2026-09-07 live in [history/2026-10-04-evidence-records.md](./history/2026-10-04-evidence-records.md).
+Each record keeps its own date and scope; treat them as historical baselines, not current release claims.
+
+### Familiar role lesson delivery — 2026-10-14 (historical baseline)
+
+Scope: Windows x64, isolated PostgreSQL 18.4 cluster, migration `0034`, temporary lesson table.
 
 | Check | Observed result |
 |---|---|
 | Hearth and Host lifecycle tests | 22 pass. |
 | PostgreSQL lifecycle tests | 6 pass, including real lesson queries and transactional refusal. |
 | Full OMP adapter suite | 195 pass. |
-| Native startup smoke | All 16 named familiars receive exact lesson bodies on open and resume. |
-| Older opener | All 16 names refuse an open without the lesson capability declaration. |
-| Incomplete lesson | A blank required body refuses resume. |
-| Context smoke | Earlier handoffs and resume messages survive removal of stale lesson messages. |
-| Long bodies and limits | Contract tests preserve complete bodies and refuse deliveries above 65,536 UTF-8 bytes. |
-| Touched Rust formatting | The final formatter check passes. |
+| Native startup smoke | All 16 named familiars received exact lesson bodies on open and resume. |
+| Older opener | All 16 names refused an open without the lesson capability declaration. |
+| Incomplete lesson | A blank required body refused resume. |
+| Context smoke | Earlier handoffs and resume messages survived removal of stale lesson messages. |
+| Long bodies and limits | Contract tests preserved complete bodies and refused deliveries above 65,536 UTF-8 bytes. |
 
-The native smoke copies authoritative lesson records into the isolated fixture.
-It compares every delivered body with that fixture.
-The temporary smoke program and PostgreSQL cluster are removed after the checks.
-The adapter tests cover lesson restoration after compaction without duplicate bodies.
-They also cover successor identity and malformed delivery.
+Boundary: isolated source verification only; did not prove an installed OMP child.
 
-These checks do not prove an installed OMP child receives the new protocol.
-Deployment must update the Host and adapter together.
-The workspace formatter check reports unrelated changes outside this slice.
-Those files remain unchanged by this work.
+### Shared spellbook and multi-pass Recall — 2026-10-12 (historical baseline)
 
-
-### Shared spellbook and multi-pass Recall — 2026-10-12
-
-Status: source verified. The installed releases remain unchanged.
-The checks use Windows x64, schema 35, and a disposable PostgreSQL database.
-Real source binaries consume synthetic records and shared/room spellbook files.
-The checks do not change live House records.
+Scope: Windows x64, schema `35`, disposable PostgreSQL database, synthetic records and spellbook files.
 
 | Contract | Observed result |
 |---|---|
-| Lexical noise | The subject replaces the filler decoy as the first result. Its content-term coverage is 1.0. |
-| Real embedding path | Ollama indexes the synthetic records. Recall returns the subject first and reports zero coverage for the decoy. |
-| Below-floor retry | The binary makes two embedding requests. Retry evidence identifies the subject pass. |
-| Original semantic hit | The binary makes one embedding request and does not retry. |
-| Failed retry | The binary preserves the lexical subject and reports the retry failure. |
-| Empty vector corpus | The binary does not make a second embedding request. |
-| Exact references | The binary returns the requested record without embedding. |
-| Canon names | Real PostgreSQL checks preserve exact names that also occur in the filler vocabulary. |
-| Whole-entry overlay | The authenticated Host inherits shared keys and replaces the matching room familiar completely. |
-| Empty overrides | The authenticated Host clears inherited guides and familiar lists. |
-| Explicit null | The Host refuses a null room guide instead of silently inheriting the shared guide. |
-| Refusals | The Host identifies malformed shared files and refuses a caller-selected foreign room directory. |
-| Guide delivery | Prepared room context contains the complete repository starter guide. A room guide replaces it. |
+| Lexical noise | Subject replaced filler decoy as first result (content-term coverage 1.0). |
+| Real embedding path | Ollama indexed synthetic records; Recall returned subject first and zero coverage for decoy. |
+| Below-floor retry | Binary made two embedding requests and attributed the subject pass. |
+| Original semantic hit | Binary made one embedding request without retry. |
+| Failed retry | Preserved lexical subject and reported retry failure. |
+| Empty vector corpus | Made no second embedding request. |
+| Exact references | Returned requested record without embedding. |
+| Canon names | Preserved exact names that also appeared in filler vocabulary. |
+| Whole-entry overlay | Inherited shared keys and replaced matching room familiar whole. |
+| Empty overrides and explicit null | Cleared inherited lists on empty override; refused null room guide. |
+| Refusals | Rejected malformed shared files and foreign room directories. |
+| Guide delivery | Prepared context carried repository starter guide or room override. |
 
-The semantic transition fixture uses deterministic 2048-dimensional vectors.
-It proves request limits, pass attribution, and fallback.
-It does not measure embedding quality.
-The separate Ollama check exercises the real embedding path on the same synthetic records.
+Boundary: synthetic deterministic vectors proved request limits and fallback, not general embedding quality. Five PostgreSQL Recall cases and 190 adapter tests passed.
 
-Five PostgreSQL Recall contract cases pass.
-The final AKASHA library gate passes, with four environment-gated cases skipped.
-The adapter gate passes 190 tests after its child environment removes live configuration.
-The focused Rust gate also passes before the final Recall ownership extraction.
-The final source Host and substrate builds pass after that extraction.
+### Host-owned adapter boundary — 2026-10-06 (historical baseline)
 
-The decision-point audit compares the initial source snapshot with the final owner boundaries.
-It excludes test blocks, comments, and string bodies.
-It is a text counter, not a semantic analyzer.
-
-| Boundary | Before decision points | After decision points |
-|---|---:|---:|
-| Legacy Recall module | 75 | 58 |
-| Legacy `recall()` function | 60 | 56 |
-| New query/evidence owner | — | 18 |
-| New semantic owner | — | 11 |
-
-The legacy function remains above its ceiling.
-This pass reduces it under the legacy ratchet rule; it does not claim a strict whole-crate budget pass.
-The two features add net production code.
-The ownership cuts remove displaced paths and avoid a second semantic pipeline.
-
-### Host-owned adapter boundary — 2026-10-06
-
-Status: verified source; deployment remains pending.
-The fixtures use Windows x64, PostgreSQL 18.4, schema 32, NATS 2.14.4, and OMP 18.6.1.
-Vault runs without a database.
-AKASHA uses a separate PostgreSQL process and synthetic records.
-The fixtures leave live House records and installed releases unchanged.
+Scope: Windows x64, PostgreSQL 18.4, schema `32`, Host API `2`, NATS 2.14.4, OMP 18.6.1. Vault ran without a database; AKASHA ran against an isolated PostgreSQL instance.
 
 | Contract | Observed result |
 |---|---|
-| Room mutations | Concurrent room and policy writes preserve both changes, unknown fields, and the manual spirit body. |
-| Directive authority | Generated input cannot apply operator directives. Invalid names and arbitrary state fields receive refusals. |
-| Context replay | A real Host returns identical prepared bytes and the pending settlement descriptor on replay. |
-| Pre-adoption compaction | Compaction preserves later legacy adoption. The native regression keeps the wake letter and removes stale Recall. |
-| Settlement recovery | Acknowledged contracts remain acknowledged. The adapter does not rearm them after replay. |
-| Identity changes | Real Vault and AKASHA calls rotate the frame, preserve `agentName`, and refuse settlement of the retired contract. |
-| Vault | The Host performs real file retrieval without PostgreSQL. |
-| AKASHA | Native writes produce durable records, stable retry identities, and explicit House targets. Direct SQL inspection confirms the rows. |
-| Backup | A native write produces a dump. File size and SHA-256 match the receipt, and `pg_restore --list` reads the archive. |
-| GIGA | Native enablement starts and stops the worker. Replay cannot change the producer. |
-| Shared lifecycle | Real Host calls select chat work, bound answer ownership, apply Knock deadlines, and calculate the boat margin. |
-| Provider execution | Real Typesafe calls return a mode, turn verdict, and active Recall rerank. A secret-shaped packet receives a refusal. |
-| OMP integration | A real OMP process loads the source adapter and receives native Presence during context preparation. |
-| Broker permissions | The real broker accepts Host-owned Hallway publication and preserves the existing authentication and subject refusals. |
-| Packaging | Native release and adapter component contract scripts pass. The loader refuses an older running Host despite matching selected files. |
+| Room mutations | Concurrent room and policy writes preserved both updates, unknown fields, and manual spirit body. |
+| Directive authority | Generated input could not apply operator directives; invalid names received refusals. |
+| Context replay and settlement | Replay returned identical bytes and pending settlement; acknowledged contracts stayed acknowledged. |
+| Identity changes | Rotated frame, preserved `agentName`, and refused settlement of retired contracts. |
+| Vault | Host performed file retrieval without PostgreSQL. |
+| AKASHA and backup | Native writes produced durable rows and valid `pg_restore --list` dumps with matching SHA-256. |
+| GIGA and lifecycle | Native enablement controlled worker lifetime; lifecycle bounded chat work, Knock deadlines, and boat margin. |
+| Provider execution | Real TypeSafe calls returned mode, verdict, and rerank; secret-shaped packets received refusals. |
+| OMP and broker | Real OMP received native Presence; real NATS accepted Host Hallway publication and kept auth refusals. |
+| Packaging | Native release and adapter component contract tests passed; loader refused incompatible Host API. |
 
-The OMP probe stops before the primary model request.
-It does not prove a complete generated answer, every tool journey, or a new installed release.
-The backup check does not include a restore.
+Boundary: OMP probe stopped before the primary model reply, and backup check did not include restore. Full workspace tests, 92 Host tests, 21 JSONL binary tests, and 153 adapter tests passed.
 
-The complete Rust workspace gate passes.
-The Host gate contains 92 cases after the replay and adoption regressions.
-The JSONL binary gate passes 21 cases.
-The adapter gate passes 153 cases across 18 files.
-Environment-gated tests remain distinct from these ordinary gates.
-The real broker case runs separately with `ATHANOR_NATS_TEST_SERVER`.
+### Windows defect repairs — 2026-10-05 (historical baseline)
 
-```text
-cargo test --workspace
-cargo test -p host -p protocol -p akasha -p athanor-install --lib
-cargo test -p akasha --bin athanor-substrate
-cargo test -p athanor-install --lib generated_credentials_enforce_delivery_and_reply_boundaries -- --ignored
-bun run test:omp
-pwsh -NoProfile -File installer/native-release-contract.test.ps1
-pwsh -NoProfile -File installer/omp-adapter-component.test.ps1
-```
-
-Live probes expose defects that the adapter fixtures do not cover.
-A replay initially omitted pending settlement data.
-A real broker initially refused the Host's new publication responsibility.
-Independent review also finds a pre-adoption compaction defect.
-Its failing regression passes after the cache ownership correction.
-All three paths pass after source corrections.
-
-The provider samples use synthetic content and an existing private credential.
-The credential remains transient and is absent from published artifacts.
-One mode call returns `work`, and one verdict returns `continued`.
-The two-card rerank retains both cards.
-These samples prove execution and response handling, not relevance precision or general judgment quality.
-
-Long-session quality, trigger accuracy, cross-machine behavior, and the broad UI walk remain separate proof work.
-
-
-### Windows defect repairs — 2026-10-05
-
-Scope: the development source, a Windows x64 Host process, NATS 2.14.4, and an isolated PostgreSQL database.
-The database used the real migration sequence through version 32.
-All records and credentials used by the proof fixtures were synthetic.
-The native House release was not replaced.
+Scope: Windows x64 Host, NATS 2.14.4, isolated PostgreSQL at schema `32`, synthetic records.
 
 | Contract | Observed result |
 |---|---|
-| Broker authentication | Anonymous and wrong-password connections were refused. |
-| Broker permissions | Authorized stream creation, consumer creation, publication, delivery, and acknowledgement succeeded in a fresh JetStream directory. |
-| Identity separation | The AKASHA publisher could not publish Boat events, manage streams, or subscribe to Host reply inboxes. |
-| Broker restart | The repaired Host reconnected, recreated its receipt consumer, and retained connected health after retired clients closed. |
-| Chat restart | Separate Windows processes retained messages, drafts, sequence, and retry identity. A settled draft did not return. |
-| Chat write failure | A refused draft write preserved accepted state in memory and after process restart. |
-| Filesystem scope | A real WebSocket conversation command refused a foreign directory before writing. |
-| Memory scope | Real HTTP/PostgreSQL reads admitted own-room and shared records. Foreign filters and IDs were refused. |
-| Optional broker failure | Native Recall and a committed Hallway post remained available without broker credentials. No broker connection was attempted. |
-| Knock inheritance | Real PostgreSQL transitions accepted an omitted root parent, inherited six turns for an omitted child budget, and refused a conflicting budget. |
-| Legacy rescue backup | The Windows writer produced a WSL dump that restored its synthetic record. A failed dump left no completed or partial proof file. |
+| Broker authentication and ACLs | Refused anonymous and wrong-password clients; separated Host and AKASHA subject permissions. |
+| Broker restart | Host reconnected, recreated receipt consumer, and stayed healthy after retired clients closed. |
+| Chat restart and write failure | Retained messages, drafts, sequence, and retry identity across process restarts; rolled back failed writes. |
+| Filesystem and memory scope | Refused foreign directories and foreign memory filters or IDs. |
+| Optional broker failure | Preserved native Recall and committed Hallway posts without broker credentials. |
+| Knock inheritance | Accepted omitted root parent, inherited 6-turn child budget, and refused conflicting budgets. |
 
-The first authenticated broker smoke exposed incorrect consumer-create permissions.
-The first broker restart exposed a stale-client health callback.
-Both paths passed after their source repairs.
-
-Verification commands:
-
-```text
-cargo test --workspace
-pwsh -NoProfile -File adapters/omp/deploy-local.ps1 -TestsOnly
-cargo test -p athanor-install --lib generated_credentials_enforce_delivery_and_reply_boundaries -- --ignored
-cargo test -p akasha --test timeline_integration -- --ignored
-cargo test -p akasha --test recall_reference_integration -- --ignored
-cargo test -p akasha --test presence_session_integration -- --ignored
-```
-
-The workspace command passed; its environment-gated tests remained explicitly ignored.
-The separate commands passed one real-broker test, three timeline tests, three Recall-reference tests, and one Presence-persistence test.
-The adapter command passed 280 tests.
-The Recall proof requires a test-named database and `ATHANOR_SUBSTRATE_TEST_SCHEMA`; its first invocation refused incomplete fixture configuration.
-The broker test requires `ATHANOR_NATS_TEST_SERVER`.
-
-Limits: this does not prove an installed API 1-to-2 upgrade, unprivileged operator access, or a complete registered-OMP lifecycle.
-Long-session quality, trigger accuracy, and the historical cross-machine failure set remain open.
-The legacy rescue patch is outside this repository's release payload.
-
+Boundary: isolated fixture proofs passed (280 adapter tests, 1 broker test, 3 timeline tests, 3 Recall tests, 1 Presence test).
+They did not prove an installed upgrade or complete OMP lifecycle.
 
 ## Next public evidence
 
-The public proof program for the current release, `0.7.2` (`package.json:3`), expands the evidence surface in this order.
+The public proof program for release `0.7.2` (`package.json`) expands in this order.
 
 ### Restart continuity
 
-**Contract:** A fresh harness session started from the same room recovers the room identity and a distinctive continuity anchor from the documented room source.
+**Contract:** A fresh harness session in the same room recovers room identity and a distinctive continuity anchor from documented room state.
 
-Publish:
-
-- supported host and harness version;
-- clean-session procedure;
-- number of scenarios;
-- recovered room and source;
-- failures grouped without private content.
+Publish host and harness version, clean-session steps, scenario count, recovered room and source, and sanitized failure groups.
 
 ### Paraphrase and entity recall
 
-**Contract:** Queries that do not copy the title still retrieve the intended memory through semantic, lexical, entity, date, or thread evidence.
+**Contract:** Queries that do not copy a title still retrieve the target memory through semantic, lexical, entity, date, or thread evidence.
 
-Publish separate results by query class. Do not merge exact-title and paraphrase performance into one flattering aggregate.
+Report each query class separately instead of merging exact-title and paraphrase scores.
 
 ### Correction authority
 
-**Contract:** After a newer state claim supersedes an older claim, ordinary recall selects the current account and retains the older row as deliberate history.
+**Contract:** After a newer claim supersedes or amends an older claim, ordinary recall selects current state while keeping older rows recoverable as history.
 
 Measure current selection, stale suppression, and historical recovery independently.
 
-### Room isolation
+### Room and operator isolation
 
-**Contract:** A room-scoped query cannot surface private evidence from another room unless the request uses an explicit cross-room path authorized by the runtime.
+**Contract:** A room-scoped or operator-scoped query never surfaces private evidence outside its authorized scope.
 
-Authorization filtering and room resolution are tested before ranking quality.
+Verify authorization filtering before measuring ranking quality.
 
 ### Recall latency
 
-**Contract:** Explicit and automatic retrieval remain responsive at declared corpus sizes.
+**Contract:** Explicit and automatic retrieval stay responsive at declared corpus sizes.
 
-Publish p50 and p95 latency with:
-
-- memory and chunk counts;
-- database and index state;
-- embedding model and endpoint;
-- CPU, GPU, memory, and storage;
-- cold versus warm runs;
-- query lane composition.
-
+Publish p50 and p95 latency with memory/chunk counts, database and index state, embedding model and endpoint, hardware, cold versus warm state, and query lane mix.
 
 ### End-to-end task efficiency
 
-**Contract:** For the same model, harness, task corpus, and success rubric, an
-Athanor-enabled run should reduce rediscovery, authority mistakes, user
-corrections, or time to the first correct action enough to justify the context
-and retrieval it adds.
+**Contract:** Across identical models, harnesses, tasks, and rubrics, an Athanor run reduces rediscovery, authority mistakes, or user corrections enough to justify its context cost.
 
-Publish paired baseline and Athanor runs with:
-
-- total uncached input, cache-write, cache-read, and output tokens when the
-  provider exposes them;
-- maximum and average active context size;
-- retrieval latency and total task elapsed time;
-- time and tool calls before the first correct action;
-- repeated searches or explanations;
-- stale-authority mistakes and user corrections;
-- final test, review, or task-success result;
-- storage profile and which context organs activated.
-
-Do not collapse short isolated tasks and long-horizon continuity work into one
-average. Report them as separate workload classes. Until this evaluation exists,
-The Athanor may claim bounded attributed retrieval and continuity behavior, but
-not proven net token savings or improved final answers.
+Publish paired baseline and Athanor runs with token counts, context size, latency, tool calls before first correct action, authority mistakes, and task outcomes.
+Separate short isolated tasks from long-horizon continuity work.
+Until this experiment runs, The Athanor claims bounded attributed retrieval and continuity, not proven net token savings.
 
 ### Clean-machine installation
 
-**Contract:** A tool-capable agent can install the supported topology on a clean Windows x64 machine, create the first room, connect OMP, pass the static verifier, recover continuity after restart, and—when selected—complete the AKASHA lifecycle.
+**Contract:** An agent installs the supported topology on a clean Windows x64 machine and creates the first room.
+It then connects OMP, passes `athanor doctor`, recovers continuity after restart, and completes the AKASHA lifecycle.
 
-Installation evidence reports user intervention, elevation, restarts, elapsed time, and every failed prerequisite.
+Report elevation prompts, restarts, elapsed time, and every failed prerequisite.
 
 ### Migration, backup, and recovery
 
-**Contract:** An upgrade from an installed release to a later release preserves rooms, memories, lessons, authority state, and lifecycle behavior. The upgrade verifies the new install before activation. An AKASHA migration requires a fresh PGDMP backup receipt. A documented backup restores to a fresh environment and passes the same health and retrieval checks.
+**Contract:** An upgrade preserves rooms, memories, lessons, authority state, and lifecycle behavior.
+An AKASHA migration requires a fresh PGDMP backup receipt, and a documented backup restores cleanly on a fresh environment.
 
-No `--migrate-legacy` mode exists. The installer CLI offers `install`, `update`, `install-omp-adapter`, `rollback-omp-adapter`, `doctor`, `rollback`, `uninstall`, and `purge` (`crates/athanor-install/src/cli/manage.rs:32-134`). A legacy 0.10.x tree enters through the one-time `import_legacy_once` step (`crates/athanor-install/src/installer.rs:282,1351-1377`).
+No `--migrate-legacy` CLI flag exists.
+Runtime and room CLI modes are Host (no arguments), `status`, `start`, `keeper`, `chat`, `summon`, `retire`, `rename`, `move`, `spirits`, `launch-session`, `service`, and `help` (`crates/athanor-install/src/cli/mod.rs`).
+Install modes are `doctor`, `deploy`, `install`, `update`, `install-omp-adapter`, `rollback-omp-adapter`, `rollback`, `uninstall`, and `purge` (`crates/athanor-install/src/cli/manage.rs`).
+Legacy trees enter once through `import_legacy_once` (`crates/athanor-install/src/installer.rs:400,1507`).
 
 ### Final-answer grounding
 
-**Contract:** When retrieved evidence is relevant, the final answer uses the correct current source, respects authority and supersession, and does not invent unsupported detail.
-
-This requires a validated judge or human-reviewed rubric. Retrieval presence alone is not answer quality.
+**Contract:** When retrieved evidence is relevant, final answers cite current authority and avoid unsupported claims.
+This requires a validated judge or human-reviewed rubric.
 
 ## Evidence boundaries
 
-The following do not become public product-quality claims:
+These never qualify as public product-quality claims:
 
-- an aggregate from an unstable or unvalidated judge;
-- a mocked tool result;
-- configured files without an observed lifecycle;
-- the existence of embeddings without retrieval measurement;
-- model testimony about what influenced it;
-- private anecdotes published without a reproducible contract.
+- aggregates from unvalidated judges;
+- mocked tool results;
+- configured files without observed execution;
+- embeddings without retrieval measurements;
+- model testimony about hidden influences;
+- private anecdotes without reproducible contracts.
 
-House distinguishes ground-truthable telemetry from model testimony. Injected context, selected sources, rankings, and lifecycle results are telemetry. A model's description of its own hidden associations is testimony.
+House separates ground-truthable telemetry (injected context, selected sources, rankings, receipts) from model testimony.
 
 ## Contributing evidence
 
-A useful external evaluation should provide:
-
-1. a precise contract;
-2. a sanitized reproducible fixture;
-3. the release version and the storage profile;
-4. environment details;
-5. raw machine-readable results without private content;
-6. a short interpretation that stays within the measured scope.
-
-Open evidence issues in [`solarisael/the-athanor`](https://github.com/solarisael/the-athanor). Name the failing process from
-[the process table](./ARCHITECTURE.md#2-processes-on-one-machine).
+Submit a precise contract, sanitized reproducible fixture, release version and storage profile, environment details, raw sanitized results, and a bounded interpretation.
+Open evidence issues in [solarisael/the-athanor](https://github.com/solarisael/the-athanor) and name the process from [the process table](./ARCHITECTURE.md#2-processes-on-one-machine).

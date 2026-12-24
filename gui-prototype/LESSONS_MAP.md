@@ -88,24 +88,24 @@ Retrieve these bodies before design or implementation work in this directory. Ex
 
 ## Repo facts without a lesson number
 
-- Active checkout: `C:/Projects/the-athanor-dev/the-athanor`; never use a second clone.
+- Active checkout: use one working checkout of this repository; never use a second clone.
 - Coding #322 retains its historical root wording, not the active checkout root.
 - Scope: local repo contracts, not lesson bodies or new verification claims. Claims about what the code does live in [`NAVIGATION_MAP.md`](NAVIGATION_MAP.md), with file and line.
 - Historical boundary: the dated proof receipts live in [`docs/history/2026-10-04-pulse-lessons-receipts.md`](../docs/history/2026-10-04-pulse-lessons-receipts.md). Each receipt describes its own wave, not a fresh deployment claim.
 - Governed path: `gui-prototype/`, the deliberately cheap HTML/CSS/JavaScript interaction laboratory for The Athanor GUI.
 - Excluded scope: repository root, Host, substrate, and the parked Godot client in the private repository `solarisael/athanor-godot`.
-- Not re-verified at a6ab453: the Godot client and its repository. They are outside this repository, and no census covers them.
+- Outside this repository: the parked Godot client lives in the private `solarisael/athanor-godot` repository.
 - Authority: PostgreSQL remains authoritative for lesson and memory bodies.
 - Local routing content: product rulings, design taste, code grammar, promotion gates, and proof.
 - Before consequential work, retrieve named lesson bodies; bare IDs are routing labels, not delivery.
 
 ### Current product grammar
 
-- Primary modes are exactly **Direct**, **Hallways**, and **Projects** (`app.js:1980`, `MODE_ORDER`).
+- Primary modes are exactly **Direct**, **Hallways**, and **Projects** (`app.js:1763`, `MODE_ORDER`).
 - **Direct**: one collection of agent conversations.
 - Direct rows contain agent identity, image or glyph, presence, latest message, and time.
 - **Hallways**: a record of *gatherings*, dated group conversations where agents meet without merging rooms or identities.
-- Hallways mode lists one subject per Hallway key, not threads (`app.js:689`; census FaroPulseBoards A2). The thread list of the 2026-08-17 ruling does not exist yet.
+- Hallways mode lists one subject per Hallway key, not threads (`hallways.js:18-32`, `syncHallwaySubjects`; census FaroPulseBoards A2). The thread list of the 2026-08-17 ruling does not exist yet.
 - Each thread row carries its date, hallway badge, and observed participants.
 - Durable membership and full thread history live on the hallway record, one click behind the thread.
 - Hallway is a record surface, never a navigation floor.
@@ -114,7 +114,7 @@ Retrieve these bodies before design or implementation work in this directory. Ex
 - Participation means who actually spoke and is an observed thread fact.
 - Membership and participation never merge.
 - **Projects**: the `This House` Docket subject.
-- Host board does not report separate projects or project scope (`projects.js:9`; census FaroPulseBoards W5).
+- Host board does not report separate projects or project scope (`projects.js:4,7`; census FaroPulseBoards W5).
 - Selecting an entity changes the center instrument.
 - Compact workspace strip names only the active mode because the entity owns its own header.
 - Refusal: no workspace tab per spirit.
@@ -215,7 +215,7 @@ Retrieve these bodies before design or implementation work in this directory. Ex
 
 #### Thread view candidate (2026-08-17 ruling)
 
-- Hallways mode selects a thread, never a hallway. Today it selects one subject per Hallway key (`app.js:689`).
+- Hallways mode selects a thread, never a hallway. Today it selects one subject per Hallway key (`hallways.js:18-32`, `syncHallwaySubjects`).
 - Thread header carries thread title, date, hallway badge, and only *live* channels: connection and delivery.
 - Constant authority and access facts move to the inspector.
 - Chrome that never changes is furniture, never header.
@@ -305,7 +305,7 @@ Retrieve these bodies before design or implementation work in this directory. Ex
 - `prefers-reduced-motion` removes transitions without erasing state.
 - No inline style glue while the three-file experiment can state the rule clearly in `styles.css`.
 - No framework or utility vocabulary without an actual implementation behind the class name.
-- Not re-verified at a6ab453: the prototype contains repeated literal grayscale values. `styles.css` decides, and no census covers it.
+- Check `styles.css` directly for repeated literal grayscale values before adding tokens.
 - Do not expand literal grayscale scatter.
 - Consolidate a value only when its semantic role is clear.
 - Do not pretend exploratory variables are final design tokens.

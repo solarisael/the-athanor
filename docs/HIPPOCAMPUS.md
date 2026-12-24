@@ -1,14 +1,12 @@
 # GIGA and Hippocampus Specification
 
-Status: contract with as-built notes. §7 (last part), §8, and the header were re-verified against the adapter at commit `a6ab453` on 2026-10-04. The 2026-10-04 census did not walk `crates/akasha/src/giga`, `crates/akasha/src/giga_worker`, or the migrations. The other sections keep their earlier date.
-Release: `0.7.2` (`package.json:3`).
-Not re-verified at a6ab453: "Stage 1 operational in the reference House" and contract version 0.1. The installed environment and `crates/akasha/src/giga` would decide them.
-Known conflicts, open (line numbers at `a6ab453`): §16.3 (lines 644-650) gives Recall a candidate lane, but §28.8 (line 1090) says unpromoted candidates are invisible to recall. §14.3 and §19 (lines 597 and 789) keep a retention policy and expiry, but §28.3 (line 1085) says nothing sets `expires_at`.
+Status: Stage 1 implemented, with planned post-Stage-1 extensions clearly marked. Verified against the code at commit `cf940f2`.
 Moved: §3 Problem, §4 Goals, and §24-27 (evaluation, security review, delivery stages, release acceptance) are in [`history/2026-10-04-hippocampus-discussion.md`](./history/2026-10-04-hippocampus-discussion.md).
 
 ## 1. Purpose
 
-GIGA adds optional cognitive workers above the AKASHA storage profile. Local execution is the default.
+GIGA adds optional cognitive workers above the AKASHA storage profile.
+Stage 1 runs classification remotely through Jev at the fixed TypeSafe endpoint (`https://api.typesafe.ai/v1/systemone`, model `jev-latest`, 32 KiB serialized request cap) with no local inference fallback.
 
 GIGA expands to **Grounded Indexing and Generative Annotation**. Hippocampus is the first GIGA worker.
 
@@ -40,7 +38,6 @@ Hippocampus does not:
 - resolve conflicting authority by itself;
 - make embeddings authoritative;
 - read another room without an explicit shared scope;
-- require a remote model provider;
 - block the active turn while classification runs;
 - define a specific Rust, TypeScript, Python, or SQL implementation;
 - require every harness to expose the same lifecycle events;
@@ -65,7 +62,7 @@ A generated pointer that says a source span may deserve later review.
 The typed Jev questions that classify exact turns for later review.
 
 **Consumer**  
-A House operation that reads candidates. Consumers include recall, remember, task completion, and sleep.
+A House operation that reads candidates during review or promotion. In Stage 1, consumers use the explicit GIGA review and promotion tools; unpromoted candidates do not enter Recall.
 
 **Promotion**  
 A reviewed action that creates or updates a durable House record.
@@ -109,7 +106,7 @@ The request states its GIGA enablement, replay status, subagent status, and proj
 The Host stores eligible turn jobs before it acknowledges capture.
 The adapter reports failed or partial capture. It does not retain a GIGA turn buffer.
 
-The `tool_call` and `tool_result` handlers feed Insula, kitten lineage, tool evidence, and the lesson gate. They do not feed GIGA (`index.ts:1117-1170,1347-1381`). The `task:subagent:progress` and `task:subagent:lifecycle` events feed kitten lineage (`index.ts:1293-1345`). §28.7 defers typed task and subagent events. The first implementation must treat those events as optional structured inputs.
+The `tool_call` and `tool_result` handlers feed Insula, kitten lineage, tool evidence, and the lesson gate. They do not feed GIGA (`adapters/omp/index.ts:1003-1055,1209-1236`). The `task:subagent:progress` and `task:subagent:lifecycle` events feed kitten lineage (`adapters/omp/index.ts:1191-1207`). §28.7 defers typed task and subagent events. The first implementation treats those events as optional structured inputs.
 
 ## 8. Existing source contracts
 
@@ -442,13 +439,16 @@ prediction made before execution and must never be copied into
 
 ## 13. Candidate kinds
 
-### 13.1 Memory
+Stage 1 Jev classification (`crates/akasha/src/giga_worker/typesafe.rs`) emits six values: `none`, `memory`, `coding_lesson`, `project_lesson`, `correction`, and `supersession`.
+`entity_update` and `thread_update` remain planned post-Stage-1 extensions.
+
+### 13.1 Memory (Stage 1)
 
 Use `memory` for a durable event, decision, commitment, relationship change, or observed state.
 
 A memory candidate must point to the event evidence. It must not reduce a long event to an unsupported conclusion.
 
-### 13.2 Coding lesson
+### 13.2 Coding lesson (Stage 1)
 
 Use `coding_lesson` for a transferable engineering rule.
 
@@ -462,31 +462,31 @@ A coding lesson candidate should include:
 
 A single opinion without observed evidence should remain unresolved.
 
-### 13.3 Project lesson
+### 13.3 Project lesson (Stage 1)
 
 Use `project_lesson` for a stable rule that belongs to one explicit project key.
 
 The classifier must not infer a project from the current directory alone. It must use an adapter-provided or source-proven project key.
 
-### 13.4 Correction
+### 13.4 Correction (Stage 1 classifier; promotion deferred)
 
 Use `correction` when a source directly corrects an earlier interpretation or record.
 
 The candidate must reference both the correction and the possible target when available.
 
-### 13.5 Supersession
+### 13.5 Supersession (Stage 1 classifier; promotion deferred)
 
 Use `supersession` when a new state claim may replace an older state claim.
 
 The candidate must not archive or supersede the older record automatically.
 
-### 13.6 Entity update
+### 13.6 Entity update (planned post-Stage-1)
 
 Use `entity_update` for a durable alias, role, relationship, or summary change.
 
 The candidate must preserve the entity scope and source date.
 
-### 13.7 Thread update
+### 13.7 Thread update (planned post-Stage-1)
 
 Use `thread_update` for a durable topic link or thread-key change.
 
@@ -557,19 +557,20 @@ The review record must name the principal and authorization basis. It must also 
 
 ### 14.2 Promotion handlers
 
-Each kind has one promotion handler:
+Stage 1 implements three promotion tools (`adapters/omp/giga.ts`, `crates/akasha/src/giga/promotion.rs`): `giga_promote_memory`, `giga_promote_coding_lesson`, and `giga_promote_project_lesson`.
+Dedicated promotion handlers for `correction`, `supersession`, `entity_update`, and `thread_update` remain planned post-Stage-1 work.
 
-| Candidate kind | Durable target | Required validation | Authority effect | Rejection condition |
-|---|---|---|---|---|
-| `memory` | `memory` write | exact event evidence and room scope | creates a reviewed memory | unsupported summary or wrong room |
-| `coding_lesson` | `coding-lesson` write | rule, trigger, proof pattern, and nonempty proof references | creates a reviewed reusable lesson | no observed proof or invalid scope |
-| `project_lesson` | `project-lesson` write | one explicit project key, rule, trigger, and proof pattern | creates a reviewed project rule | missing or conflicting project key |
-| `correction` | guarded correction operation | correction source and target source | updates authority through the target contract | missing target or unauthorized reviewer |
-| `supersession` | guarded supersession operation | new state source and old state target | changes state authority atomically | narrative-only target or missing state claim |
-| `entity_update` | guarded entity update | entity identity, source date, and room scope | updates reviewed entity state | ambiguous entity or wider scope |
-| `thread_update` | guarded thread association | stable thread key and exact source | updates reviewed navigation links | invented thread or cross-room merge |
+| Candidate kind | Status | Durable target | Required validation | Authority effect | Rejection condition |
+|---|---|---|---|---|---|
+| `memory` | Shipped (Stage 1) | `memory` write | exact event evidence and room scope | creates a reviewed memory | unsupported summary or wrong room |
+| `coding_lesson` | Shipped (Stage 1) | `coding-lesson` write | rule, trigger, proof pattern, and nonempty proof references | creates a reviewed reusable lesson | no observed proof or invalid scope |
+| `project_lesson` | Shipped (Stage 1) | `project-lesson` write | one explicit project key, rule, trigger, and proof pattern | creates a reviewed project rule | missing or conflicting project key |
+| `correction` | Planned | guarded correction operation | correction source and target source | updates authority through the target contract | missing target or unauthorized reviewer |
+| `supersession` | Planned | guarded supersession operation | new state source and old state target | changes state authority atomically | narrative-only target or missing state claim |
+| `entity_update` | Planned | guarded entity update | entity identity, source date, and room scope | updates reviewed entity state | ambiguous entity or wider scope |
+| `thread_update` | Planned | guarded thread association | stable thread key and exact source | updates reviewed navigation links | invented thread or cross-room merge |
 
-A handler must reject invalid input without changing durable state. Correction and supersession handlers must update authority atomically.
+A handler must reject invalid input without changing durable state. Planned correction and supersession handlers must update authority atomically.
 
 A merge must record all source candidates and the durable target. A correction must finish in the `corrected` review state.
 
@@ -579,7 +580,7 @@ A governing spirit can move a reviewed candidate to `curio`. This action must in
 
 A Curio remains pointer-only. It does not enter canon, ordinary memory, or default prompt context.
 
-Curios survive the default expiry for unreviewed candidates. The room retention policy still controls their maximum life.
+In Stage 1, nothing sets `expires_at` automatically; candidates and Curios stay retained until an authorized review changes their state (for example to `expired` or `dismissed`). Automated TTL expiry remains deferred past Stage 1.
 
 After classification commits, a bounded Jev pass compares later event evidence with older Curios in the same room.
 It inspects up to sixteen recent Curios to select four with available evidence.
@@ -632,13 +633,11 @@ The active model must fetch exact spans for every promoted item. It can leave lo
 
 ### 16.3 Recall
 
-Recall can use candidate terms and source pointers as a low-authority retrieval lane.
+In Stage 1, Recall does not read `giga_candidates`. Unpromoted candidates and Curios remain invisible to Recall by design.
+Candidates enter retrieval only after reviewed promotion creates a durable memory or lesson (`origin = giga-promotion`).
 
-
-Recall must not inject Curios into default context. A configured resonance lane can return them as labeled, pointer-only evidence.
-Recall must not return a generated gist as established fact. It should fetch the exact source before final-answer grounding.
-
-Candidate relevance must follow existing room isolation and authority rules. Archived and superseded durable records retain their existing behavior.
+A future release may add an opt-in resonance lane for unpromoted candidates.
+That lane must label them as pointer-only evidence, exclude Curios from default context, fetch exact sources, and obey room isolation and authority rules.
 
 ### 16.4 Task completion
 
@@ -690,15 +689,16 @@ Use explicit promotion tools for durable writes. Classification and resonance ne
 
 ## 18. Provider boundary
 
-GIGA uses Jev at the fixed TypeSafe endpoint. It has no local inference fallback.
+Stage 1 uses Jev at the fixed TypeSafe endpoint (`https://api.typesafe.ai/v1/systemone`, model `jev-latest`) (`crates/akasha/src/typesafe.rs`, `crates/akasha/src/giga_worker/typesafe.rs`).
+It has no local inference fallback.
 The room's `jevGiga` grant must permit private conversation packets for `giga-classify`.
 The worker rechecks the grant before each remote request.
 The worker stops before claiming more events when the grant changes.
-OMP resolves the Typesafe credential through its existing authentication storage.
+OMP resolves the TypeSafe credential through its existing authentication storage.
 The Host keeps that credential in memory. It does not place credentials in candidate provenance.
 
 Requests contain bounded exact turn text and metadata. Raw strings pass the shared secret detector before transmission.
-The serialized request limit is 32 KiB. Larger windows use separate bounded requests for their turns.
+The serialized request limit is 32 KiB (`32,768` bytes), and the response limit is 64 KiB (`65,536` bytes). Larger windows use separate bounded requests for their turns.
 Responses identify the actual provider model. A missing model digest is reported as absent.
 Historical classifier identities remain unchanged.
 
@@ -708,12 +708,10 @@ Each request receives an explicit source snapshot. No hidden conversation state 
 Classification scores describe the model's decision. They do not establish factual authority.
 Source identity, content hashes, room scope, and review history remain separate from those scores.
 
+### 18.2 Planned invocation routing
 
-### 18.2 Dynamic invocation routing
-
-The current supported profile remains local by default. Future invocation-time
-routing may choose `local`, `provider`, or operator-approved `auto` through the
-shared `ModelSelector`.
+Stage 1 always runs remote Jev classification and has no local inference fallback.
+Future invocation-time routing may choose `local`, `provider`, or operator-approved `auto` through the shared `ModelSelector`.
 
 Model selection remains independent from execution target and identity. A GIGA
 job can run as a cold worker, familiar, room reflection, or intentional room
@@ -754,32 +752,42 @@ turns or become a second candidate store.
 
 ## 20. Configuration contract
 
-The canonical configuration should expose these logical settings:
+### 20.1 Live Stage 1 environment variables
+
+Stage 1 reads these live environment variables (`crates/akasha/src/giga_worker/enablement.rs`, `crates/akasha/src/giga_worker/worker.rs`, `adapters/omp/giga.ts`):
+
+| Variable | Scope | Effect |
+|---|---|---|
+| `ATHANOR_GIGA_ENABLED` | OMP and Host | Set to `1` to enable GIGA turn capture and GIGA tools. |
+| `ATHANOR_HIPPOCAMPUS_ENABLED` | OMP and Host | Set to `1` to enable background classification when `ATHANOR_GIGA_ENABLED=1`. |
+| `ATHANOR_REPLAY_MODE` | OMP and Host | Set to `1` to disable capture and classification. |
+| `ATHANOR_GIGA_PROJECT_KEY` | OMP adapter | Attaches one explicit project key to captured turns. |
+| `ATHANOR_GIGA_BATCH_TURNS` | Host startup | Waiting-turn release threshold, 1 to 64 (default `8`). |
+| `ATHANOR_GIGA_BATCH_WAIT_SECONDS` | Host startup | Oldest waiting-turn release age in seconds, 1 to 3600 (default `120`). |
+| `ATHANOR_GIGA_CONCURRENCY` | Host startup | Concurrent classification jobs per room, 1 to 16 (default `4`). |
+
+Standalone CLI worker execution also checks `ATHANOR_HIPPOCAMPUS_REMOTE_CONSENT=1`, `TYPESAFE_API_KEY`, `ATHANOR_GIGA_POLICY_REVISION`, `ATHANOR_GIGA_CLAIM_OWNER=1`, `ATHANOR_GIGA_SOURCE_LEDGER_DIR`, and `ATHANOR_GIGA_SOURCE_ROOM` (`crates/akasha/src/giga_worker/typesafe.rs`, `crates/akasha/src/config.rs`).
+
+### 20.2 Planned logical settings
+
+Future releases may expose broader logical settings beyond Stage 1, such as provider and model selection, token window budgets, backlog caps, retention timers, score floors, and consumer switches:
 
 ```text
-giga.enabled
-hippocampus.enabled
 hippocampus.provider
 hippocampus.model
 hippocampus.endpoint
-hippocampus.window_turns
 hippocampus.window_tokens
-hippocampus.batch_delay
-hippocampus.max_concurrency
 hippocampus.max_backlog
 hippocampus.candidate_retention
 hippocampus.minimum_priority
 hippocampus.minimum_durability
-hippocampus.remote_consent
 hippocampus.consumer.remember
 hippocampus.consumer.recall
 hippocampus.consumer.task_completion
 hippocampus.consumer.sleep
 ```
 
-These names define logical settings, not environment variable names. Adapters can map them into their supported configuration surfaces.
-
-Invalid paths, endpoints, and provider settings must fail with a clear diagnostic. Runtime classifier failures must fail open.
+Invalid startup values fail with a clear diagnostic. Runtime classifier failures fail open.
 
 ## 21. Privacy and isolation
 
@@ -825,21 +833,21 @@ Keep candidate states unchanged. Record enough context for a safe retry.
 
 ## 23. Observability
 
-Giga health must show:
+### 23.1 Live `giga_health` fields
 
-- enabled state;
-- classifier provider and model identity;
-- queue depth;
-- oldest queued event age;
-- events processed;
-- events failed;
-- candidates created by kind;
-- candidates rejected by schema;
-- processing latency distribution;
-- local compute time;
-- candidate store health;
-- consumer review counts;
-- promotion, merge, Curio, reactivation, dismissal, and expiry counts.
+`giga_health` (`crates/akasha/src/giga/health.rs`, `crates/akasha/src/giga_worker/health.rs`) returns room-scoped diagnostics with these exact fields:
+
+- `capture_enabled` and `classifier_enabled`;
+- `store_healthy`;
+- `queue_depth` (active `pending`, `running`, and `failed` events, excluding archived window replacements);
+- `oldest_queue_age_seconds`;
+- `processed_count`, `failed_count`, and `identity_conflict_count`;
+- `candidates_by_kind_state`: array of `{ kind, review_state, count }`;
+- `classifier`: `{ provider_type, model, model_digest, prompt_version, endpoint_scope, last_error_class, last_error_at, consecutive_failures }`.
+
+### 23.2 Planned post-Stage-1 metrics
+
+Future telemetry may add schema-rejection counters, processing latency distributions, and per-consumer review counters.
 
 Room diagnostics must not expose another room's counts when those counts reveal private activity.
 

@@ -15,7 +15,7 @@ Each source House owns its records and export grants.
 The home Host owns its connector and local execution consent.
 The existing OMP home connection remains unchanged.
 
-The first hosting profile is AKASHA. This follows the planned OMEGA hosting requirement in [Roadmap](roadmap.md#omega-organization-layer).
+The first hosting profile is AKASHA. This follows the planned OMEGA hosting requirement in [Roadmap](../ROADMAP.md#omega-organization-layer).
 Vault and AKASHA Houses can participate. Section 10 defines both local storage contracts.
 No PostgreSQL or NATS connection crosses the House boundary.
 The proposed guild credential path gives callers no destination Host bearer, SSH key, or database credential.

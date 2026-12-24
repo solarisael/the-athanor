@@ -14,7 +14,7 @@ The keeper (`crates/omp-keeper`) claims and relaunches through the same SQL door
 
 ## States
 
-### SQL (`substrate/migrations/0026_restart.sql`, `0027_restart_successor_proof.sql`)
+### SQL (`substrate/migrations/0026_restart.sql`, `0027_restart_successor_proof.sql`, `0036_restart_requester_instance.sql`)
 
 `restart.intents.state` (`0026_restart.sql:131`) has seven values: `requested`, `claimed`, `exiting`, `relaunching`, `verified`, `failed`, `expired` (`0026_restart.sql:159-163`).
 The prose order is `requested` → `exiting` → `claimed` → `relaunching` → `verified` (`0026_restart.sql:6-10`).
@@ -23,6 +23,7 @@ The prose order is `requested` → `exiting` → `claimed` → `relaunching` →
 - The claim tuple is all empty with `claim_epoch = 0`, or all set with `claim_epoch >= 1` (`0026_restart.sql:176-192`).
 - `verified_at` and the successor triple are set only on `verified` (`0026_restart.sql:195-206`).
 - `restart.successor_proofs` holds one row for the current relaunch attempt (`0027_restart_successor_proof.sql:51-64`).
+- `restart.intent_instances` (`0036_restart_requester_instance.sql:50-56`) binds one `intent_id` (`ON DELETE CASCADE`) to the exact live `requester_instance` process incarnation (1 to 256 chars), separate from `restart.intents` because migration 0026 freezes that table's columns (`0036:11-12`). An absent row marks a legacy request with no instance binding (`0036:7-9`).
 - `restart.intent_events` is an append-only ledger with the same seven kinds (`0026_restart.sql:241-245`, trigger `0026_restart.sql:273-276`).
 
 The Rust mirror is `RestartState` in `crates/protocol/src/restart/mod.rs:52-60`.
@@ -36,10 +37,10 @@ No single function holds the legal moves. `keeper_move` (`restart/mod.rs:816-863
 
 ### Host (`crates/host/src/portable.rs`, `portable/control.rs`, `portable/restart.rs`, `portable/ledger.rs`, `portable/attach.rs`)
 
-`RestartRecord.stage` (`portable.rs:237-244`, field `portable.rs:268`) has six values: `Requested`, `AwaitingExit`, `Relaunching`, `HandedToKeeper`, `Verified`, `Failed`.
+`RestartRecord.stage` (`portable.rs:238-245`, field `portable.rs:269`) has six values: `Requested`, `AwaitingExit`, `Relaunching`, `HandedToKeeper`, `Verified`, `Failed`.
 The journal stores the stage as free text (`ledger.rs:57`).
-The restart command also carries `Command.state` (`portable.rs:184-196`, field `portable.rs:229`).
-Its terminal set is every state except `Pending`, `Queued`, `Delivered` (`portable.rs:211-213`).
+The restart command also carries `Command.state` (`portable.rs:185-197`, field `portable.rs:230`).
+Its terminal set is every state except `Pending`, `Queued`, `Delivered` (`portable.rs:212-214`), with one exception in `acknowledge`: an overdue `compact` command in `OutcomeUnknown` still accepts a late ack (`control.rs:379-380`).
 
 The Host has no stage for SQL `claimed`.
 On the Tern path, the Host claims while the record stays `AwaitingExit` and stores the token (`restart.rs:423-426`).
@@ -47,7 +48,7 @@ On the Tern path, the Host claims while the record stays `AwaitingExit` and stor
 ### Adapter (`adapters/omp/house-proof/restart-door.ts`, `session.ts`)
 
 - `verifyingIntent`, `verifiedIntent`: process-local strings for successor verification (`restart-door.ts:203-204`).
-- `continuedRestarts`: process-local set that stops a second continuation turn (`session.ts:358`).
+- `continuedRestarts`: process-local set that stops a second continuation turn (`session.ts:361`).
 
 The effective states are `Unverified`, `Verifying`, and `Verified` for each intent id.
 
@@ -55,8 +56,8 @@ The effective states are `Unverified`, `Verifying`, and `Verified` for each inte
 
 | Layer | Move | Writer |
 |---|---|---|
-| SQL | → `requested` | `restart/mod.rs:519`, ledger row `restart/mod.rs:547-563` |
-| SQL | `requested` → `expired` (TTL) | `expire_lapsed_request`, `restart/mod.rs:278`; called at `restart/mod.rs:498`, `restart/mod.rs:610`, `restart/mod.rs:702`, sweep `restart/mod.rs:320` |
+| SQL | → `requested` (and optional `intent_instances` row) | `restart/mod.rs:519`, instance row `restart/mod.rs:537-544`, ledger row `restart/mod.rs:547-563` |
+| SQL | `requested` → `expired` (TTL) | `expire_lapsed_request`, `restart/mod.rs:278`; called at `restart/mod.rs:498`, `restart/mod.rs:610`, `restart/mod.rs:702`, sweep `restart/mod.rs:328` |
 | SQL | `requested` → `exiting` | `restart/mod.rs:736`; guard `restart/mod.rs:728`; storm guard `restart/mod.rs:734` |
 | SQL | `requested`/`exiting` → `claimed` | `restart/mod.rs:626`; guard `restart/mod.rs:609-619` |
 | SQL | `exiting` → `failed:exiting` (no claim, deadline past) | sweep `restart/mod.rs:360`, `restart/mod.rs:368` |
@@ -82,26 +83,29 @@ The effective states are `Unverified`, `Verifying`, and `Verified` for each inte
 | Host | load: any text except `verified`/`handedToKeeper` → `Failed` | `ledger.rs:86-92`, `ledger.rs:181-187` |
 | Host command | → `Pending` | `control.rs:226` |
 | Host command | `Pending` → `Queued` | `control.rs:305` |
-| Host command | `Pending` → `Refused`/`OutcomeUnknown` | `settle_pending` `control.rs:332`; called at `control.rs:279`, `control.rs:314-319` |
+| Host command | `Pending` → `Refused`/`OutcomeUnknown` | `settle_pending` `control.rs:330`; called at `control.rs:279`, `control.rs:314-319` |
 | Host command | `Queued` → `Delivered` | `poll`, `control.rs:47` |
+| Host command | `Delivered` (`compact`) → `OutcomeUnknown` (overdue deadline) | `Registry::expire`, `portable.rs:403-406` |
+| Host command | `OutcomeUnknown` (`compact`) → `Applied`/`Refused`/`Failed` (late ack) | `acknowledge`, `control.rs:379-380`, `control.rs:474-482` |
 | Host command | → `Applied` | `control.rs:443` |
 | Host command | `Applied` → `Delivered` (journal rollback) | `control.rs:452` |
 | Host command | → `Failed` (arm refused) | `control.rs:427` |
 | Host command | → `Refused`/`Failed` (adapter) | `control.rs:474` |
-| Host command | → `Expired` | deadline `portable.rs:350`; retire `portable.rs:328`; conversation switch `attach.rs:252` |
+| Host command | → `Expired` | deadline `portable.rs:408`; retire `portable.rs:381`; conversation switch `attach.rs:252` |
 | Host command | load: non-terminal → `OutcomeUnknown` | `ledger.rs:159-161` |
-| Adapter | `Unverified` → `Verifying` | `restart-door.ts:248` |
-| Adapter | `Verifying` → `Verified` | `restart-door.ts:260` |
-| Adapter | `Verifying` → `Unverified` (refusal or error) | `restart-door.ts:268-270` |
+| Adapter | `Unverified` → `Verifying` | `restart-door.ts:252` |
+| Adapter | `Verifying` → `Verified` | `restart-door.ts:265` |
+| Adapter | `Verifying` → `Unverified` (refusal or error) | `restart-door.ts:274` |
 
 The cross-layer links:
 
 - Host `Requested` requires SQL `requested` (`control.rs:257-286`).
 - Host `AwaitingExit` requires SQL `exiting` (`restart.rs:218-267`, `restart.rs:193-214`).
-- The adapter exits only after the Host answers the `applied` acknowledge (`session.ts:585-598`).
+- The adapter exits only after the Host answers the `applied` acknowledge (`session.ts:586-599`).
 - Host `Relaunching` requires SQL `relaunching` and a proof (`restart.rs:429-459`).
 - Host `Verified` requires SQL `verified` (`restart.rs:648-666`).
 - Host `HandedToKeeper` maps to every SQL state after `exiting`. The keeper owns the rest.
+- `restart_status` left-joins `restart.intent_instances` and exposes `requester_instance_sha256` (`restart/mod.rs:1001-1003`, `restart/mod.rs:1064`) so callers match their own process incarnation without guessing from `requester_session`.
 
 ## Rules
 
@@ -126,7 +130,7 @@ The cross-layer links:
   No Host code reads the SQL outcome for this record, and the journal keeps the stage (`ledger.rs:89`).
 - **D2. An expired restart command leaves its record at `Requested`.**
   The restart command deadline is the intent TTL (`control.rs:208-213`).
-  `expire` (`portable.rs:342-353`) and `retire` (`portable.rs:321-331`) change commands only.
+  `expire` (`portable.rs:399-412`) and `retire` (`portable.rs:369-385`) change commands only.
   No writer moves the record out of `Requested`.
   `attach.rs:130-145` counts `Requested` as live, so the instance cannot switch conversation until the Host restarts.
 - **D3. `finish_failed` can overwrite `Verified`.**
@@ -139,14 +143,14 @@ The cross-layer links:
 - **D4. A `Verified` record can stay unsaved.**
   The early-attach path runs in the driver task (`restart.rs:520-538`).
   `verify_successor` changes the record with no journal write (`restart.rs:661-666`).
-  The next save comes only after a later mutating request (`portable.rs:540-546`).
+  The next save comes only after a later mutating request (`portable.rs:601`).
   A Host restart before that save loads `relaunching` as `Failed` (`ledger.rs:86-92`), and SQL says `verified`.
 - **D5. A Host `Failed` with no claim token leaves the intent live.**
   The Host writes `Failed` before it calls `fail` (`control.rs:430-435`, `control.rs:469-478`, `restart.rs:575-587`).
-  When the claim is refused, `fail` returns with a warning only (`restart.rs:275-287`).
+  When the claim is refused, `fail` returns with a warning only (`restart.rs:277-289`).
   The intent then holds the workspace until a later `restart_request` sweeps it (`restart/mod.rs:511-513`).
 - **D6. `failed_stage` names a stage the restart never reached.**
-  `fail` claims the intent only to fail it (`restart.rs:269-276`).
+  `fail` claims the intent only to fail it (`restart.rs:271-278`).
   A restart that the adapter refused at `requested` therefore lands on `failed:claimed` (`restart/mod.rs:833-834`, `restart/mod.rs:856`).
   A Tern exit past its deadline also lands on `failed:claimed`, while the SQL sweep records the same fact as `failed:exiting` with `exit_unclaimed` (`restart/mod.rs:368-384`).
   The CHECK allows `failed_stage = 'requested'` (`0026_restart.sql:171`), and no writer sets it.

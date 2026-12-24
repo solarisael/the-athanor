@@ -16,7 +16,7 @@ safe.
 Doc "current source version" claims track the release train, not each hotfix.
 
 **Agents do not change version strings. Ever.** Not in `package.json`, not in
-build scripts, not in docs. Sol bumps versions himself when *he* decides a
+`Cargo.toml`, not in build scripts, not in docs. Sol bumps versions himself when *he* decides a
 release happens. An agent's job ends at `[Unreleased]`.
 
 ## Lesson queries — execute at each stage

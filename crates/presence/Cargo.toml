@@ -1,0 +1,9 @@
+[package]
+name = "presence"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }

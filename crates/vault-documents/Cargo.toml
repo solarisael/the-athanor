@@ -1,0 +1,9 @@
+[package]
+name = "vault-documents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+unicode-normalization = "0.1"

@@ -1,0 +1,16 @@
+[package]
+name = "vault-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ignore = "0.4"
+protocol = { path = "../protocol" }
+vault-documents = { path = "../vault-documents" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

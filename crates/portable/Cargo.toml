@@ -1,0 +1,13 @@
+[package]
+name = "portable"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio.workspace = true

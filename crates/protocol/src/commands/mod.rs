@@ -6,7 +6,11 @@ pub mod memory;
 pub mod planes;
 pub mod runtime;
 
+use crate::SubscriptionTopic;
+use hearth::machines::{docket::AcceptanceVerdict, spells::VerifierStatus};
+use hearth_ids::{NonEmptyText, PositiveId};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -26,4 +30,62 @@ pub enum ClientCommand {
     SpellCastRecord(runtime::SpellCastRecord),
     WorkerStep(runtime::WorkerStep),
     SpiritStep(runtime::SpiritStep),
+    Subscribe {
+        topic: SubscriptionTopic,
+    },
+    Unsubscribe {
+        topic: SubscriptionTopic,
+    },
+    PrepareContext {
+        query: NonEmptyText<512>,
+        max_bytes: NonZeroU16,
+    },
+    SpellCastEvidence {
+        cast: runtime::SpellCastRecord,
+        evidence: CastEvidence,
+    },
+    DocketSettleItem {
+        quest_id: PositiveId,
+        item_id: PositiveId,
+        verdict: AcceptanceVerdict,
+        attempt_id: PositiveId,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CastEvidence {
+    pub manifest_targets: u32,
+    pub covered: u32,
+    pub not_covered: u32,
+    pub findings: u32,
+    pub bad_quotes: u32,
+    pub verifier: VerifierStatus,
+}
+
+impl ClientCommand {
+    /// Receipt subscribers see the mutation family, not the supporting evidence.
+    /// Chat and recall publish their own projections.
+    pub const fn receipt_operation(&self) -> Option<&'static str> {
+        match self {
+            Self::RecallQuery(_)
+            | Self::PrepareContext { .. }
+            | Self::Subscribe { .. }
+            | Self::Unsubscribe { .. }
+            | Self::ChatSay(_) => None,
+            Self::RememberWrite(_) => Some("remember_write"),
+            Self::AmendMemory(_) => Some("amend_memory"),
+            Self::CanonWrite(_) => Some("canon_write"),
+            Self::HallwayPost(_) => Some("hallway_post"),
+            Self::HallwayKnockCreate(_) => Some("hallway_knock_create"),
+            Self::HallwayKnockStep(_) => Some("hallway_knock_step"),
+            Self::Docket(_) | Self::DocketSettleItem { .. } => Some("docket"),
+            Self::Restart(_) => Some("restart"),
+            Self::GigaReview(_) => Some("giga_review"),
+            Self::OrihonModeSet(_) => Some("orihon_mode_set"),
+            Self::SpellCastRecord(_) | Self::SpellCastEvidence { .. } => Some("spell_cast_record"),
+            Self::WorkerStep(_) => Some("worker_step"),
+            Self::SpiritStep(_) => Some("spirit_step"),
+        }
+    }
 }

@@ -19,6 +19,8 @@ pub enum FailureClass {
     Unavailable,
     OutcomeUnknown,
     Internal,
+    Configuration,
+    NotPermitted,
 }
 
 impl FailureClass {

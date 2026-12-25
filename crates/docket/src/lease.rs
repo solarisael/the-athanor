@@ -24,13 +24,14 @@ impl Attempt {
     }
 
     pub async fn step(self, tx: &mut Tx<'_>, event: AttemptEvent) -> Result<(), Error> {
-        let (state, _) = step_attempt(self.attempt_id.to_string(), atom(&self.state)?, event)
+        let (state, change) = step_attempt(self.attempt_id.to_string(), atom(&self.state)?, event)
             .map_err(|_| Error::InvalidTransition)?;
         sqlx::query("UPDATE docket_attempts SET state=$2,lease_until=NULL WHERE attempt_id=$1")
             .bind(self.attempt_id)
             .bind(state.as_str())
             .execute(&mut **tx)
             .await?;
+        tx.changes.push(change);
 
         Ok(())
     }

@@ -265,3 +265,250 @@ fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
     let parsed: Failure = serde_json::from_str(raw_secret).unwrap();
     assert!(!parsed.message().contains("tok999"));
 }
+
+mod server {
+    use super::sample_meta;
+    use hearth_ids::UuidLower;
+    use protocol::{
+        ClientCommand, EventMeta, Failure, FailureClass, PROTOCOL_VERSION, PortableControl,
+        PortableReply, PortableRequest, RecallHit, ServerBody, ServerEnvelope, ServerEvent,
+        ServerResponse,
+    };
+    use serde::{Serialize, de::DeserializeOwned};
+    use std::fmt::Debug;
+
+    const ID: &str = "550e8400-e29b-41d4-a716-446655440001";
+
+    /// Check the public spelling independently of the serializer. Add one foreign
+    /// field to the same valid object so another defect cannot explain rejection.
+    fn strict<T>(wire: &str) -> serde_json::Result<T>
+    where
+        T: DeserializeOwned + Serialize + Debug + PartialEq,
+    {
+        let decoded = serde_json::from_str::<T>(wire)?;
+        let encoded = serde_json::to_string(&decoded)?;
+        assert_eq!(serde_json::from_str::<T>(&encoded)?, decoded);
+
+        let contaminated = wire.replacen('{', r#"{"foreign":true,"#, 1);
+        let err = serde_json::from_str::<T>(&contaminated).unwrap_err();
+        assert!(err.to_string().contains("foreign"), "{wire}: {err}");
+
+        Ok(decoded)
+    }
+
+    #[test]
+    fn responses_preserve_correlation_and_reject_foreign_fields() -> serde_json::Result<()> {
+        let mut meta = sample_meta();
+        meta.correlation_id = Some(UuidLower::parse(ID).unwrap());
+
+        for wire in [
+            r#"{"type":"health","host_api":3,"schema_version":1,"mode":"vault","rooms":1}"#,
+            r#"{"type":"spirits","rooms":["study"]}"#,
+            r#"{"type":"insula","transitions":9}"#,
+            r#"{"type":"subscribed","topic":"recall","sequence":3,"snapshot":[{"type":"recall_delta","hits":[]}]}"#,
+            r#"{"type":"unsubscribed","topic":"receipts"}"#,
+            r#"{"type":"context_prepared","text":"study"}"#,
+            r#"{"type":"portable","reply":{"action":"status","instances":[],"chat_recipient":null}}"#,
+            r#"{"type":"recall","hits":[{"id":"1","title":"T","excerpt":"E","score":2.5}]}"#,
+            r#"{"type":"remember_write","id":"notes/sample.md"}"#,
+            r#"{"type":"amend_memory","id":2}"#,
+            r#"{"type":"canon_write","id":3}"#,
+            r#"{"type":"hallway_post","sequence":10}"#,
+            r#"{"type":"hallway_knock_create","knock_id":"$id"}"#,
+            r#"{"type":"hallway_knock_step","knock_id":"$id","status":"claimed"}"#,
+            r#"{"type":"docket","quest_id":1,"attempt_id":2}"#,
+            r#"{"type":"restart","intent_id":"$id","state":"requested"}"#,
+            r#"{"type":"giga_review","candidate_id":5,"state":"dismissed"}"#,
+            r#"{"type":"chat_say","turn_id":"$id","phase":"settled"}"#,
+            r#"{"type":"orihon_mode_set","mode":"fold"}"#,
+            r#"{"type":"spell_cast_record","cast_id":"$id","phase":"delivered"}"#,
+            r#"{"type":"worker_step","phase":"working"}"#,
+            r#"{"type":"spirit_step","room":"study","state":"active"}"#,
+        ] {
+            let response = strict::<ServerResponse>(&wire.replace("$id", ID))?;
+            let env = ServerEnvelope::response(&meta, response);
+            assert_eq!(env.request_id, Some(meta.request_id));
+            assert_eq!(env.correlation_id, meta.correlation_id);
+            let body = strict::<ServerBody>(&serde_json::to_string(&env.body)?)?;
+            assert!(matches!(body, ServerBody::Response(_)));
+            assert_eq!(
+                strict::<ServerEnvelope>(&serde_json::to_string(&env)?)?,
+                env
+            );
+        }
+
+        strict::<RecallHit>(r#"{"id":"1","title":"T","excerpt":"E","score":2.5}"#)?;
+        Ok(())
+    }
+
+    #[test]
+    fn events_require_projection_metadata_and_strict_payloads() -> serde_json::Result<()> {
+        for wire in [
+            r#"{"type":"recall_delta","hits":[]}"#,
+            r#"{"type":"receipt_delta","request_id":"$id","operation":"canon_write"}"#,
+            r#"{"type":"chat_delta","turn_id":"$id","phase":"streaming","text":"hello"}"#,
+            r#"{"type":"spirit_changed","room":"garden","state":"retired"}"#,
+            r#"{"type":"knock_delivered","knock_id":"$id","from_room":"study"}"#,
+        ] {
+            let event = strict::<ServerEvent>(&wire.replace("$id", ID))?;
+            let meta = EventMeta {
+                projection_id: super::Slug::parse("updates").unwrap(),
+                sequence: 5,
+                state_hash: super::Sha256Hex::parse("b".repeat(64)).unwrap(),
+            };
+            let body = ServerBody::Event { meta, event };
+            let encoded = serde_json::to_string(&body)?;
+            assert_eq!(strict::<ServerBody>(&encoded)?, body);
+            assert!(
+                serde_json::from_str::<ServerBody>(&encoded.replace("meta", "header")).is_err()
+            );
+
+            let env = ServerEnvelope {
+                version: PROTOCOL_VERSION,
+                request_id: None,
+                correlation_id: None,
+                body,
+            };
+            assert_eq!(
+                strict::<ServerEnvelope>(&serde_json::to_string(&env)?)?,
+                env
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn server_errors_do_not_leak_credentials_or_invent_request_ids() -> serde_json::Result<()> {
+        let mut meta = sample_meta();
+        meta.correlation_id = Some(UuidLower::parse(ID).unwrap());
+
+        for header in [Some(&meta), None] {
+            let failure = Failure::new(
+                FailureClass::Configuration,
+                "missing_config",
+                "host",
+                "Bearer rejected123 postgres://app:password123@db",
+            );
+            let env = ServerEnvelope::error(header, failure);
+            assert_eq!(env.request_id, header.map(|m| m.request_id));
+            assert_eq!(env.correlation_id, header.and_then(|m| m.correlation_id));
+
+            let encoded = serde_json::to_string(&env)?;
+            assert!(encoded.contains(r#""kind":"error""#));
+            assert!(encoded.contains("[REDACTED]"));
+            assert!(!encoded.contains("rejected123"));
+            assert!(!encoded.contains("password123"));
+            assert_eq!(strict::<ServerEnvelope>(&encoded)?, env);
+            strict::<ServerBody>(&serde_json::to_string(&env.body)?)?;
+
+            let raw = encoded.replace(
+                "Bearer [REDACTED] [REDACTED]",
+                "Bearer sensitive123 postgres://app:sensitive456@db",
+            );
+            assert_ne!(raw, encoded);
+            let decoded: ServerEnvelope = serde_json::from_str(&raw)?;
+            assert_eq!(decoded, env);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn portable_actions_reject_scope_injection_and_mixed_controls() -> serde_json::Result<()> {
+        for request in [
+            r#"{"action":"attach","instance_id":"$id","chat_recipient":true}"#,
+            r#"{"action":"heartbeat","instance_id":"$id"}"#,
+            r#"{"action":"detach","instance_id":"$id"}"#,
+            r#"{"action":"status"}"#,
+            r#"{"action":"chat_delivery","instance_id":"$id"}"#,
+            r#"{"action":"control","instance_id":"$id","control":{"kind":"deliver","text":"hi"}}"#,
+        ] {
+            strict::<PortableRequest>(&request.replace("$id", ID))?;
+        }
+
+        for reply in [
+            r#"{"action":"attached","instance_id":"$id","lease_secs":30}"#,
+            r#"{"action":"heartbeat","instance_id":"$id","lease_secs":30}"#,
+            r#"{"action":"detached","instance_id":"$id"}"#,
+            r#"{"action":"status","instances":["$id"],"chat_recipient":"$id"}"#,
+            r#"{"action":"chat_delivery","messages":[{"turn_id":"$id","text":"hi"}],"controls":[{"kind":"compact"}]}"#,
+            r#"{"action":"control_queued","instance_id":"$id"}"#,
+        ] {
+            strict::<PortableReply>(&reply.replace("$id", ID))?;
+        }
+
+        for control in [
+            r#"{"kind":"deliver","text":"hello"}"#,
+            r#"{"kind":"interrupt"}"#,
+            r#"{"kind":"compact"}"#,
+            r#"{"kind":"close"}"#,
+            r#"{"kind":"restart"}"#,
+        ] {
+            strict::<PortableControl>(control)?;
+        }
+
+        let mixed =
+            r#"{"action":"control","instance_id":"$id","control":{"kind":"close","text":"hi"}}"#;
+        assert!(serde_json::from_str::<PortableRequest>(&mixed.replace("$id", ID)).is_err());
+        assert!(
+            serde_json::from_str::<PortableRequest>(r#"{"action":"status","room":"garden"}"#)
+                .is_err()
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn context_and_subscription_commands_cannot_issue_receipts() -> serde_json::Result<()> {
+        for request in [
+            r#"{"type":"subscribe","topic":"recall"}"#,
+            r#"{"type":"unsubscribe","topic":"chat"}"#,
+            r#"{"type":"prepare_context","query":"find","max_bytes":64}"#,
+        ] {
+            assert_eq!(strict::<ClientCommand>(request)?.receipt_operation(), None);
+        }
+
+        for request in [
+            r#"{"type":"subscribe","topic":"admin"}"#,
+            r#"{"type":"prepare_context","query":"find","max_bytes":0}"#,
+            r#"{"type":"prepare_context","query":"","max_bytes":64}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ClientCommand>(request).is_err(),
+                "{request}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_commands_require_an_attempt_or_a_validated_cast() -> serde_json::Result<()> {
+        let settle = r#"{"type":"docket_settle_item","quest_id":2,"item_id":3,"verdict":"met","attempt_id":4}"#;
+        assert_eq!(
+            strict::<ClientCommand>(settle)?.receipt_operation(),
+            Some("docket")
+        );
+        let missing = settle.replace(r#","attempt_id":4"#, "");
+        assert!(serde_json::from_str::<ClientCommand>(&missing).is_err());
+
+        let cast = r#"{"type":"spell_cast_evidence",
+            "cast":{"cast_id":"$id","spell_id":"sample","honesty":"primary",
+                    "phase":"delivered","bounces":0,"target_digest":"$sha"},
+            "evidence":{"manifest_targets":1,"covered":1,"not_covered":0,"findings":0,
+                        "bad_quotes":0,"verifier":{"status":"not_run"}}}"#
+            .replace("$id", ID)
+            .replace("$sha", &"b".repeat(64));
+        assert_eq!(
+            strict::<ClientCommand>(&cast)?.receipt_operation(),
+            Some("spell_cast_record")
+        );
+        let dishonest = cast.replace("primary", "silent_fallback");
+        let forged = cast.replace("\"covered\":1", "\"covered\":1,\"enabled\":true");
+        assert!(serde_json::from_str::<ClientCommand>(&dishonest).is_err());
+        assert!(serde_json::from_str::<ClientCommand>(&forged).is_err());
+
+        Ok(())
+    }
+}

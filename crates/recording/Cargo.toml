@@ -1,0 +1,14 @@
+[package]
+name = "recording"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+orihon = { path = "../orihon" }
+sqlx.workspace = true
+thiserror = "2"
+tokio.workspace = true

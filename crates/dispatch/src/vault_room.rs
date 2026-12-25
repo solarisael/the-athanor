@@ -1,0 +1,113 @@
+//! File-backed rooms expose only operations with a lossless local representation.
+use crate::{
+    F, RoomIdentity,
+    failure_map::{refuse, storage, vault},
+};
+use hearth_ids::VisibilityScope;
+use protocol::{
+    ClientCommand as C, FailureClass, RecallHit, ServerResponse as R,
+    commands::memory::{RecallQuery, RememberWrite},
+};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use tokio::task::spawn_blocking;
+
+#[derive(Clone)]
+pub struct VaultHouse {
+    pub(crate) identity: RoomIdentity,
+    notes: vault::VaultHouse,
+    modes: Arc<recording::ModeLog>,
+    transitions: Arc<AtomicU64>,
+}
+
+impl VaultHouse {
+    pub fn open(root: &Path, identity: RoomIdentity) -> F<Self> {
+        let notes = vault::VaultHouse::open(root, &identity.room).map_err(vault)?;
+        let modes = Arc::new(recording::ModeLog::open(root, &identity.room).map_err(storage)?);
+        Ok(Self {
+            identity,
+            notes,
+            modes,
+            transitions: Arc::default(),
+        })
+    }
+
+    pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
+        let notes = self.notes.clone();
+        let limit = crate::limit(request);
+        let query = request.query.clone();
+        let search = spawn_blocking(move || notes.recall(query.as_str(), limit))
+            .await
+            .map_err(storage)?
+            .map_err(vault)?;
+
+        if !search.warnings.is_empty() {
+            eprintln!(
+                "Vault search in {} reported {} warnings",
+                self.identity.room,
+                search.warnings.len()
+            );
+        }
+
+        Ok(search.hits)
+    }
+
+    pub(crate) async fn execute(&self, command: &C) -> F<R> {
+        let notes = self.notes.clone();
+        match command {
+            C::RememberWrite(RememberWrite::Memory {
+                title,
+                body,
+                scope: VisibilityScope::Private {},
+                event_date: None,
+                supersedes: None,
+            }) => {
+                let (title, body) = (title.clone(), body.clone());
+                let id = spawn_blocking(move || notes.remember(title.as_str(), body.as_str()))
+                    .await
+                    .map_err(storage)?
+                    .map_err(vault)?;
+
+                Ok(R::RememberWrite { id })
+            }
+            C::WorkerStep(step) => {
+                let step = step.clone();
+                let (phase, changes) = spawn_blocking(move || notes.worker_step(&step))
+                    .await
+                    .map_err(storage)?
+                    .map_err(vault)?;
+                self.count(changes.len());
+
+                Ok(R::WorkerStep { phase })
+            }
+            C::OrihonModeSet(request) => {
+                self.modes
+                    .set(request.mode)
+                    .await
+                    .map_err(crate::failure_map::recording)?;
+                self.count(1);
+
+                Ok(R::OrihonModeSet { mode: request.mode })
+            }
+            _ => Err(refuse(
+                FailureClass::Configuration,
+                "postgres_required",
+                "This command requires a Postgres House",
+            )),
+        }
+    }
+
+    pub(crate) fn count(&self, changes: usize) {
+        self.transitions
+            .fetch_add(changes as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn transitions(&self) -> u64 {
+        self.transitions.load(Ordering::Relaxed)
+    }
+}

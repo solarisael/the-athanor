@@ -1,0 +1,34 @@
+[package]
+name = "house-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+akasha = { path = "../akasha" }
+anyhow = "1"
+async-nats = { version = "=0.50.0", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
+chrono = { workspace = true, features = ["clock"] }
+dispatch = { path = "../dispatch" }
+giga = { path = "../giga" }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+insula = { path = "../insula" }
+origami = { path = "../origami" }
+protocol = { path = "../protocol" }
+sessions = { path = "../sessions" }
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+
+percent-encoding = "2"
+url = "2"
+
+[dev-dependencies]
+docket = { path = "../docket" }
+futures-util = "0.3"
+restart = { path = "../restart" }
+sha2 = "0.10"
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+tempfile = "3"
+uuid.workspace = true

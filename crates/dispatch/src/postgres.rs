@@ -1,0 +1,217 @@
+use std::path::Path;
+
+use akasha::{Actor, canon, recall, remember, spirits};
+use chrono::Utc;
+use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
+use hearth_ids::{CommonsOrRoomKey, Slug};
+use protocol::{
+    ClientCommand as C, ClientEnvelope, FailureClass, RecallHit, ServerResponse as R,
+    commands::memory::{RecallQuery, RememberWrite},
+};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+
+use crate::{
+    F, RoomIdentity,
+    failure_map::{self, refuse, sql, storage},
+    planes,
+};
+
+/// The host passes its canonical state root; paths never enter telemetry or NATS.
+pub fn postgres_house_id(root: &Path) -> F<Slug> {
+    let (root, _) = substrate_ops::state::configured_root(root.to_owned()).map_err(|_| {
+        refuse(
+            FailureClass::Configuration,
+            "invalid_root",
+            "House state directory must be absolute",
+        )
+    })?;
+    let hash = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+
+    Slug::parse(format!("h{}", &hash[..32])).map_err(storage)
+}
+
+#[derive(Clone)]
+pub struct PgHouse {
+    pub(crate) pool: PgPool,
+    pub(crate) identity: RoomIdentity,
+    pub(crate) house_id: Slug,
+    pub(crate) secret: [u8; 32],
+    pub(crate) claims: planes::Claims,
+    insula: insula::Insula,
+}
+
+impl PgHouse {
+    pub fn new(pool: PgPool, identity: RoomIdentity, house_id: Slug, secret: [u8; 32]) -> Self {
+        let insula = insula::Insula::new(pool.clone(), house_id.clone());
+
+        Self {
+            pool,
+            identity,
+            house_id,
+            secret,
+            claims: planes::Claims::default(),
+            insula,
+        }
+    }
+
+    fn actor(&self) -> F<Actor> {
+        let operator = self.identity.operator.clone().ok_or_else(|| {
+            refuse(
+                FailureClass::Configuration,
+                "operator_required",
+                "Postgres room needs a trusted operator",
+            )
+        })?;
+
+        Ok(Actor {
+            room: self.identity.room.clone(),
+            operator,
+        })
+    }
+
+    pub(crate) async fn execute(&self, frame: &ClientEnvelope) -> F<R> {
+        let actor = self.actor()?;
+
+        match &frame.command {
+            C::RememberWrite(write) => self.remember(&actor, write).await,
+            C::AmendMemory(request) => {
+                let id = remember::amend(&self.pool, &actor, request)
+                    .await
+                    .map_err(failure_map::akasha)?;
+                Ok(R::AmendMemory { id })
+            }
+            C::CanonWrite(request) => {
+                let (id, change) =
+                    canon::write(&self.pool, canon::Authority::Room(&actor), request)
+                        .await
+                        .map_err(failure_map::akasha)?;
+                self.record(change.as_slice()).await?;
+
+                Ok(R::CanonWrite { id })
+            }
+            C::SpiritStep(step) => {
+                let pending = spirits::begin_step(&self.pool, &actor, step)
+                    .await
+                    .map_err(failure_map::akasha)?;
+                let (spirit, change) = pending.commit().await.map_err(failure_map::akasha)?;
+                self.record(change.as_slice()).await?;
+                let state = SpiritLifecycle::parse(&spirit.status)
+                    .ok_or_else(|| storage("spirit status"))?;
+
+                Ok(R::SpiritStep {
+                    room: actor.room,
+                    state,
+                })
+            }
+            C::WorkerStep(step) => {
+                let (phase, changes) =
+                    worker_store::step(self.begin(&actor).await?, &actor.room, step)
+                        .await
+                        .map_err(failure_map::worker)?;
+                self.record(&changes).await?;
+
+                Ok(R::WorkerStep { phase })
+            }
+            C::OrihonModeSet(request) => {
+                let edge =
+                    recording::postgres(&self.pool, &actor.room, &actor.operator, request.mode)
+                        .await
+                        .map_err(failure_map::recording)?;
+                self.record(&[edge]).await?;
+                Ok(R::OrihonModeSet { mode: request.mode })
+            }
+            _ => planes::execute(self, frame).await,
+        }
+    }
+
+    /// Lock the active operator binding for writes whose stores only take a room key.
+    pub(crate) async fn begin(&self, actor: &Actor) -> F<Transaction<'static, Postgres>> {
+        let mut tx = self.pool.begin().await.map_err(sql)?;
+        sqlx::query(
+            "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE",
+        )
+        .bind(actor.room.as_str())
+        .bind(actor.operator.as_str())
+        .bind(SpiritLifecycle::Active.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(sql)?;
+
+        Ok(tx)
+    }
+
+    async fn remember(&self, actor: &Actor, write: &RememberWrite) -> F<R> {
+        let mut tx = self.begin(actor).await?;
+        let (id, change) = match write {
+            RememberWrite::Lesson(lesson) => {
+                let scope = CommonsOrRoomKey::Room(actor.room.clone());
+                let row = lessons::store::write(&mut *tx, &scope, lesson)
+                    .await
+                    .map_err(sql)?;
+                (row.id, None)
+            }
+            RememberWrite::Memory { .. } => remember::write(&mut tx, actor, write, None)
+                .await
+                .map_err(failure_map::akasha)?,
+        };
+        tx.commit().await.map_err(sql)?;
+        self.record(change.as_slice()).await?;
+
+        Ok(R::RememberWrite { id: id.to_string() })
+    }
+
+    pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
+        let found = recall::search(
+            &self.pool,
+            &self.actor()?,
+            request,
+            recall::RankingProfile::Flat,
+        )
+        .await
+        .map_err(failure_map::akasha)?;
+        let memories = found.memories.into_iter().map(|hit| RecallHit {
+            id: hit.id.to_string(),
+            title: hit.title,
+            excerpt: hit.excerpt,
+            score: hit.score,
+        });
+        // Canon records have a separate identity space and no relevance score.
+        let canon = found.canon.into_iter().map(|entity| RecallHit {
+            id: format!("canon:{}", entity.id),
+            title: entity.term_key,
+            excerpt: entity.summary,
+            score: 0.0,
+        });
+
+        Ok(memories.chain(canon).take(crate::limit(request)).collect())
+    }
+
+    pub(crate) async fn record(&self, changes: &[Transition]) -> F<()> {
+        for change in changes {
+            self.insula
+                .record_transition(change, Utc::now())
+                .await
+                .map_err(|_| {
+                    refuse(
+                        FailureClass::OutcomeUnknown,
+                        "telemetry_failed",
+                        "Action taken but Insula could not confirm recording",
+                    )
+                })?;
+        }
+
+        Ok(())
+    }
+
+    pub(crate) async fn transitions(&self) -> F<u64> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM insula_transition_houses WHERE house_id=$1")
+                .bind(self.house_id.as_str())
+                .fetch_one(&self.pool)
+                .await
+                .map_err(sql)?;
+
+        u64::try_from(count).map_err(storage)
+    }
+}

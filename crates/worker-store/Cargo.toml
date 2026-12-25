@@ -1,0 +1,13 @@
+[package]
+name = "worker-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+sqlx.workspace = true
+thiserror = "2"
+uuid.workspace = true

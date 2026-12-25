@@ -111,7 +111,33 @@ pub async fn provision_capability(
 
 pub struct Docket<'a>(&'a PgPool);
 
-type Tx<'a> = Transaction<'a, Postgres>;
+// Keep fresh edges with the transaction, not the receipt: a retry can recover
+// a receipt without moving any state, and a single claim can reclaim a lease.
+struct Tx<'a> {
+    inner: Transaction<'a, Postgres>,
+    changes: Vec<Transition>,
+}
+
+impl std::ops::Deref for Tx<'_> {
+    type Target = sqlx::PgConnection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for Tx<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl Tx<'_> {
+    async fn commit(self) -> Result<Vec<Transition>, Error> {
+        self.inner.commit().await?;
+        Ok(self.changes)
+    }
+}
 
 impl<'a> Docket<'a> {
     pub fn new(pool: &'a PgPool) -> Self {
@@ -123,6 +149,15 @@ impl<'a> Docket<'a> {
         req: &Request<'_>,
         action: &DocketAction,
     ) -> Result<Receipt, Error> {
+        Ok(self.execute_with_transitions(req, action).await?.0)
+    }
+
+    /// Return only newly committed edges, in execution order, for the Host's Insula sink.
+    pub async fn execute_with_transitions(
+        &self,
+        req: &Request<'_>,
+        action: &DocketAction,
+    ) -> Result<(Receipt, Vec<Transition>), Error> {
         let mut tx = self.authorize(&req.actor).await?;
         let result = match action {
             DocketAction::PostQuest {
@@ -149,8 +184,8 @@ impl<'a> Docket<'a> {
                 Receipt::Abandoned(plan::abandon(&mut tx, &req.actor, *quest_id, reason).await?)
             }
         };
-        tx.commit().await?;
-        Ok(result)
+        let changes = tx.commit().await?;
+        Ok((result, changes))
     }
 
     async fn authorize(&self, actor: &Actor<'_>) -> Result<Tx<'_>, Error> {
@@ -164,7 +199,10 @@ impl<'a> Docket<'a> {
             return Err(Error::Unauthorized);
         }
 
-        Ok(tx)
+        Ok(Tx {
+            inner: tx,
+            changes: Vec::new(),
+        })
     }
 }
 
@@ -204,6 +242,7 @@ impl Quest {
         .fetch_one(&mut **tx)
         .await?;
         self.state = state.as_str().to_owned();
+        tx.changes.push(transition.clone());
         Ok(transition)
     }
 }

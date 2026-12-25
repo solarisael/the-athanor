@@ -53,6 +53,34 @@ test("snapshots and deltas reject the same malformed recall hit", () => {
     }
 });
 
+test("organ replies are strict within their own action and keep recall neighbors typed", () => {
+    const reply: ServerResponse = {
+        type: "research", action: "orihon_read", end: 3, next: null,
+        entries: [{ kind: "unit", seq: 2, text: "two" }, { kind: "fold", level: 1, first: 0, last: 1, text: "both" }],
+    };
+    const body: Body = { kind: "response", ...reply };
+
+    expect(serverResponse.parse(reply)).toEqual(reply);
+    expect(serverEnvelope.parse({ ...correlated, body }).body).toEqual(body);
+
+    for (const invalid of [
+        { type: "continuity" }, { action: "giga_health" }, { room: "garden" }, { end: 2 ** 53 },
+        { entries: [{ kind: "unit", seq: 2, text: "two", level: 0 }] },
+    ]) expect(serverResponse.safeParse({ ...reply, ...invalid }).success).toBe(false);
+
+    const neighbor = {
+        thread: "harbour", direction: "next", neighbor_id: 4, title: "Ebb", excerpt: "Low", authority_state: "active", superseded_by: null,
+    } as const;
+    const recall: ServerResponse = {
+        type: "recall", hits: [{ id: "3", title: "Flood", excerpt: "High", score: 1, neighbors: [neighbor] }],
+    };
+
+    expect(serverResponse.parse(recall)).toEqual(recall);
+    expect(serverResponse.safeParse({
+        ...recall, hits: [{ ...recall.hits[0], neighbors: [{ ...neighbor, direction: "sideways" }] }],
+    }).success).toBe(false);
+});
+
 test("portable chat delivery rejects mixed controls and forged message scope", () => {
     const message = { turn_id: id, text: "hello" };
     const reply: PortableReply = { action: "chat_delivery", messages: [message], controls: [{ kind: "close" }] };

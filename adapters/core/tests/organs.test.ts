@@ -1,0 +1,261 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { parseTool } from "../src/catalog.ts";
+import { HostClient } from "../src/client.ts";
+import type { ServerResponse } from "../src/wire.ts";
+import { organArgs, organCommands, type OrganTool } from "./organ-commands.ts";
+
+const { SANDBOX_URL: url = "", SANDBOX_TOKEN: token = "", SANDBOX_MODE: mode } = process.env;
+
+if (!url || !token || (mode !== "postgres" && mode !== "vault")) throw new Error("Run under verify_doors.sh");
+
+type OrganReply = Extract<ServerResponse, { action: string }>;
+
+const names = Object.keys(organCommands) as OrganTool[];
+const vaultTools: OrganTool[] = ["room_state", "orihon"];
+const study = new HostClient({ url, token, room: "study", operator: "reader" });
+const garden = new HostClient({ url, token, room: "garden", operator: "reader" });
+const called = new Set<string>();
+
+afterAll(() => {
+    study.close();
+    garden.close();
+});
+
+/** Call a tool and narrow its reply to the action named in the sample command. */
+async function ask<N extends OrganTool>(
+    host: HostClient, name: N, args: Record<string, unknown> = organArgs(name),
+): Promise<OrganReply & { action: (typeof organCommands)[N]["action"] }> {
+    const { type, action } = organCommands[name];
+    const reply = await host.request(parseTool(name, args));
+
+    if (!("action" in reply) || reply.type !== type || reply.action !== action) throw new Error(`Wrong reply to ${name}`);
+
+    called.add(name);
+
+    return reply as OrganReply & { action: (typeof organCommands)[N]["action"] };
+}
+
+async function remember(args: Record<string, unknown>): Promise<number> {
+    const reply = await study.request(parseTool("remember", args));
+
+    if (reply.type !== "remember_write") throw new Error("Memory was not written");
+
+    return Number(reply.id);
+}
+
+describe.if(mode === "vault")("a Vault House", () => {
+    for (const name of names.filter(name => !vaultTools.includes(name))) {
+        test(`${name} says it needs Postgres`, async () => {
+            await expect(study.request(parseTool(name, organArgs(name)))).rejects.toMatchObject({
+                failure: { class: "configuration", code: "postgres_required" },
+            });
+        });
+    }
+
+    test("room state and the Orihon archive still answer", async () => {
+        expect((await ask(study, "room_state")).state).toEqual({
+            room: "study", operator: null, operator_name: null, embodied_spirit: null, lifecycle: "active",
+        });
+        const page = await ask(study, "orihon");
+        expect(page.entries.length).toBeLessThanOrEqual(page.end);
+    });
+});
+
+describe.if(mode === "postgres")("a Postgres House", () => {
+    test("a boat, a thread and a Cabinet cycle come back as they were written", async () => {
+        const note = { kind: "memory", scope: { scope: "private" }, body: "A brasswhistle marks the tide." };
+        const first = await remember({ ...note, title: "Flood", event_date: "2026-01-01" });
+        const second = await remember({ ...note, title: "Ebb", event_date: "2026-01-02" });
+        const thread = "door harbour";
+
+        const joined = await ask(study, "thread_memories", { thread, memory_ids: [first, second] });
+        expect(joined.memories.map(m => [m.id, m.already_member, m.linked_after])).toEqual([
+            [first, false, null], [second, false, first],
+        ]);
+
+        const recall = await study.request(parseTool("recall", { query: "brasswhistle", include_neighbors: true }));
+
+        if (recall.type !== "recall") throw new Error("Expected recall");
+
+        expect(recall.hits.find(hit => hit.id === String(first))?.neighbors).toMatchObject([
+            { thread, direction: "next", neighbor_id: second },
+        ]);
+
+        const left = await ask(study, "unthread_memories", { thread, reason: "Joined by mistake", memory_ids: [second] });
+        expect(left.memories).toMatchObject([{ id: second, was_member: true }]);
+
+        const slept = await ask(study, "sleep");
+        const woke = await ask(study, "wake");
+        expect(woke.boat).toMatchObject({ id: slept.memory_id, room: "study", operator: "reader", body: "The lamp is trimmed." });
+
+        const drawer = await ask(study, "anamnesis_write");
+        const rep = {
+            number: 2, occurred_on: "2026-02-04", how_it_went: "High water", portal_pull: "Early light", lighter: "A longer walk",
+        };
+        const append = { operation: "append_rep", title: "Low tide", rep, source_paths: ["log/tide.md"] };
+        expect(await ask(study, "anamnesis_write", append)).toMatchObject({ drawer_id: drawer.drawer_id, rep_number: 2 });
+
+        const counsel = await ask(study, "anamnesis");
+        expect(counsel.entries).toMatchObject([{
+            id: drawer.drawer_id, owner: "study", reps: [{ number: 1 }, { number: 2, source_path: "log/tide.md" }],
+        }]);
+    });
+
+    test("canon, designs, the spellbook and room identity keep their authored values", async () => {
+        const canon = await study.request(parseTool("canon_write", {
+            owner: "study", name: "Glass tower", entity_type: "place", summary: "The old beacon", scope: { scope: "company" },
+        }));
+
+        if (canon.type !== "canon_write") throw new Error("Canon was not written");
+
+        const found = await ask(study, "canon_read", { selector: { by: "id", id: canon.id } });
+        expect(found.entities).toMatchObject([{ id: canon.id, owner: "study", summary: "The old beacon", authority: "active" }]);
+
+        const { id } = await ask(study, "design_doc_write");
+        const designs = await ask(study, "design_doc");
+        expect(designs.documents).toMatchObject([{ id, values: organCommands.design_doc_write.values }]);
+        expect(designs.taxonomy).toEqual([{ doc_type: "token", count: 1 }]);
+
+        expect((await ask(study, "spellbook_write")).effective).toEqual(organCommands.spellbook_write.page);
+
+        const { state } = await ask(study, "set_room_state");
+        expect(state).toMatchObject({ room: "study", operator: "reader", embodied_spirit: "Wick", lifecycle: "active" });
+        expect((await ask(study, "room_state")).state).toEqual(state);
+        expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("auto");
+    });
+
+    test("a Hallway counts only what the other room has not read", async () => {
+        const hallway = "door-tide";
+        const inbox = async () => (await ask(study, "hallway_inbox")).hallways.find(entry => entry.hallway === hallway);
+
+        await ask(garden, "hallway_create", { hallway, allowed_rooms: ["study"] });
+        expect((await inbox())?.joined).toBe(false);
+        await ask(study, "hallway_join", { hallway });
+        await garden.request(parseTool("hallway_post", { hallway, body: "The bell rang." }));
+        expect(await inbox()).toMatchObject({ joined: true, unread: 1 });
+
+        const read = await ask(study, "hallway_read", { hallway, acknowledge: true });
+        expect(read).toMatchObject({ more: false, messages: [{ from_room: "garden", thread: null, body: "The bell rang." }] });
+        expect((await inbox())?.unread).toBe(0);
+
+        expect(await ask(study, "hallway_knock_policy")).toMatchObject({ from_room: "garden", allow: true });
+        const knock = await garden.request(parseTool("hallway_knock_create", { target_room: "study", prompt: "Look up.", ttl_secs: 60 }));
+
+        if (knock.type !== "hallway_knock_create") throw new Error("Knock was not created");
+
+        const { knocks } = await ask(study, "hallway_inbox");
+        expect(knocks).toMatchObject([{ knock_id: knock.knock_id, from_room: "garden" }]);
+    });
+
+    test("a lesson changes and disappears only under its current title", async () => {
+        const id = await remember({ kind: "lesson", family: "coding", slug: "door-moor", title: "Moor", body: "Tie up first.", tags: ["tide"] });
+        const target = { family: "coding", id, expected_title: "Moor" };
+        const { trigger } = organCommands.update_lesson.patch;
+        const patch = { title: "Moor early", trigger };
+
+        expect((await ask(study, "lessons")).lessons).toMatchObject([{ id, scope: "study", title: "Moor", tags: ["tide"] }]);
+        expect((await ask(study, "update_lesson", { target, patch })).lesson).toMatchObject({ id, title: "Moor early", trigger });
+        await expect(study.request(parseTool("delete_lesson", target))).rejects.toThrow();
+        await ask(study, "delete_lesson", { ...target, expected_title: "Moor early" });
+        expect((await ask(study, "lessons", { family: "coding", ids: [id] })).lessons).toEqual([]);
+    });
+
+    test("GIGA candidates become a memory and two lessons, once each", async () => {
+        const { candidates } = await ask(study, "giga_candidate_list", { state: "pending" });
+        expect(candidates.map(c => c.proof_ids)).toEqual([["turn-a"], ["turn-a"], ["turn-a"]]);
+
+        const [memory, coding, project] = candidates.map(c => c.candidate_id);
+        const promote = (name: OrganTool, candidate_id: number) => ({ ...organArgs(name), candidate_id });
+
+        expect((await ask(study, "giga_promote_memory", promote("giga_promote_memory", memory))).record.kind).toBe("memory");
+        const lessons = [
+            await ask(study, "giga_promote_coding_lesson", promote("giga_promote_coding_lesson", coding)),
+            await ask(study, "giga_promote_project_lesson", promote("giga_promote_project_lesson", project)),
+        ];
+        expect(lessons.map(reply => reply.record.kind)).toEqual(["lesson", "lesson"]);
+        await expect(study.request(parseTool("giga_promote_memory", promote("giga_promote_memory", memory)))).rejects.toMatchObject({
+            failure: { class: "illegal_transition" },
+        });
+
+        expect((await ask(study, "giga_candidate_list", { state: "promoted" })).candidates).toHaveLength(3);
+        expect((await ask(study, "giga_health")).dead_letter).toBe(0);
+        expect((await ask(study, "giga_queue_maintenance")).deleted).toBe(0);
+    });
+
+    test("the Orihon archive answers within its bounds", async () => {
+        const page = await ask(study, "orihon", { mode: "range", start: 0, limit: 2 });
+        expect(page.entries.length).toBeLessThanOrEqual(Math.min(2, page.end));
+    });
+
+    test("a claimed quest is reported by one room and settled by the other", async () => {
+        const quest = (await ask(study, "quest_board", {})).quests.find(entry => entry.slug === "door-lamp");
+
+        if (!quest) throw new Error("The seeded quest is not on the board");
+
+        const { quest_id } = quest;
+        const claim = await study.request(parseTool("docket_claim", { quest_id }));
+
+        if (claim.type !== "docket" || claim.attempt_id === null) throw new Error("Claim has no attempt");
+
+        const { attempt_id } = claim;
+        const report = (host: HostClient, body: object) => ask(host, "quest_report", { quest_id, attempt_id, report: body });
+
+        expect((await report(study, { kind: "progress", body: "Wick cut" })).outcome.kind).toBe("progress");
+        expect((await report(study, { kind: "submit", summary: "Lamp lit" })).outcome.kind).toBe("submitted");
+
+        const { items: [item] } = await ask(garden, "quest_evidence", { quest_id });
+        const settled = await report(garden, { kind: "settle_item", item_id: item.item_id, verdict: "met" });
+        expect(settled.outcome).toMatchObject({ kind: "reviewed", state: "settled" });
+
+        const evidence = await ask(study, "quest_evidence", { quest_id });
+        expect(evidence).toMatchObject({
+            quest: { state: "settled", acceptance: { met: 1, pending: 0 } },
+            attempts: [{ attempt_id, room: "study", summary: "Lamp lit" }],
+            items: [{ criterion: "lit", verdict: "met" }], progress: [{ body: "Wick cut" }],
+        });
+    });
+
+    test("a spell keeps its JSON text, tier, cast and derived eval verdict", async () => {
+        const { spell } = await ask(study, "spell_upsert");
+        expect(spell).toMatchObject({ scope: "study", enabled: true, definition: { id: "door-survey", bounceCap: 2 } });
+        expect(JSON.parse(spell.definition.inputsSchema ?? "")).toEqual({ type: "object" });
+        expect((await ask(study, "spell_list", {})).spells).toContainEqual(spell);
+
+        const { chain } = await ask(study, "spell_tier_chain_upsert");
+        expect(chain.chain).toEqual(["provider/a", "provider/b"]);
+        expect((await ask(study, "spell_tier_chains")).chains).toContainEqual(chain);
+
+        const cast_id = crypto.randomUUID();
+        await study.request(parseTool("spell_cast_evidence", {
+            cast: {
+                cast_id, spell_id: "door-survey", honesty: "primary", phase: "delivered", bounces: 1, target_digest: "a".repeat(64),
+            },
+            evidence: {
+                manifest_targets: 2, covered: 2, not_covered: 0, findings: 0, bad_quotes: 0,
+                verifier: { status: "passed", findings_sampled: 0, clean_sampled: 1 },
+            },
+        }));
+        expect((await ask(study, "spell_casts", { spell_id: "door-survey" })).casts).toMatchObject([
+            { cast_id, room: "study", decision: { outcome: "delivered" } },
+        ]);
+
+        const recorded = await ask(study, "spell_eval_record");
+        expect(recorded.eval.verdict).toBe("allow");
+        expect((await ask(study, "spell_eval_latest")).eval).toEqual(recorded.eval);
+    });
+
+    test("every organ tool answered, and none answers a different operator", async () => {
+        expect([...called].sort()).toEqual([...names].sort());
+
+        const stranger = new HostClient({ url, token, room: "study", operator: "stranger" });
+        try {
+            for (const name of names) {
+                await expect(stranger.request(parseTool(name, organArgs(name)))).rejects.toMatchObject({
+                    failure: { class: "forbidden" },
+                });
+            }
+        } finally {
+            stranger.close();
+        }
+    });
+});

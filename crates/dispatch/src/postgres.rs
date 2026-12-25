@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use akasha::{Actor, canon, recall, remember, spirits};
-use chrono::Utc;
+use dispatch_context::Context;
 use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
 use hearth_ids::{CommonsOrRoomKey, Slug};
 use protocol::{
@@ -34,6 +34,7 @@ pub fn postgres_house_id(root: &Path) -> F<Slug> {
 #[derive(Clone)]
 pub struct PgHouse {
     pub(crate) pool: PgPool,
+    fences: PgPool,
     pub(crate) identity: RoomIdentity,
     pub(crate) house_id: Slug,
     pub(crate) secret: [u8; 32],
@@ -44,9 +45,15 @@ pub struct PgHouse {
 impl PgHouse {
     pub fn new(pool: PgPool, identity: RoomIdentity, house_id: Slug, secret: [u8; 32]) -> Self {
         let insula = insula::Insula::new(pool.clone(), house_id.clone());
+        // Organ stores open their own transactions. Never exhaust their pool
+        // with callers waiting for a second connection under a SHARE lock.
+        let fences = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with((*pool.connect_options()).clone());
 
         Self {
             pool,
+            fences,
             identity,
             house_id,
             secret,
@@ -121,12 +128,57 @@ impl PgHouse {
                 self.record(&[edge]).await?;
                 Ok(R::OrihonModeSet { mode: request.mode })
             }
+            C::Commons(_)
+            | C::Continuity(_)
+            | C::Library(_)
+            | C::Magic(_)
+            | C::Quests(_)
+            | C::Research(_)
+            | C::Docket(_)
+            | C::DocketSettleItem { .. } => self.organ(&actor, frame).await,
             _ => {
                 // Admission only. The organ owns the lock through its write.
                 Self::require_active_spirit(&self.pool, &actor, false).await?;
                 planes::execute(self, frame).await
             }
         }
+    }
+
+    async fn organ(&self, actor: &Actor, frame: &ClientEnvelope) -> F<R> {
+        // Sleep and RoomStateSet take their own operator-bound exclusive locks.
+        // Holding a second SHARE lock here would deadlock those transactions.
+        let mut fence = self.fences.begin().await.map_err(sql)?;
+        let lock = match &frame.command {
+            C::Continuity(protocol::commands::continuity::Command::Sleep { .. }) => false,
+            C::Library(command) => !command.owns_spirit_lock(),
+            _ => true,
+        };
+        Self::require_active_spirit(&mut *fence, actor, lock).await?;
+        let ctx = Context {
+            pool: &self.pool,
+            actor,
+            house_id: &self.house_id,
+            insula: &self.insula,
+            frame,
+        };
+        let result = match &frame.command {
+            C::Commons(command) => dispatch_commons::execute(&ctx, command)
+                .await
+                .map(R::Commons),
+            C::Continuity(command) => dispatch_continuity::execute(&ctx, command)
+                .await
+                .map(R::Continuity),
+            C::Library(command) => dispatch_library::execute(&ctx, command)
+                .await
+                .map(R::Library),
+            C::Magic(command) => dispatch_magic::execute(&ctx, command).await.map(R::Magic),
+            C::Research(command) => dispatch_research::execute(&ctx, command)
+                .await
+                .map(R::Research),
+            _ => planes::quests(self, &ctx).await,
+        };
+        drop(fence);
+        result
     }
 
     /// Lock the active operator binding for writes whose stores only take a room key.
@@ -181,15 +233,26 @@ impl PgHouse {
     }
 
     pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
-        let found = recall::search(
-            &self.pool,
-            &self.actor()?,
-            request,
-            recall::RankingProfile::Flat,
-        )
-        .await
-        .map_err(failure_map::akasha)?;
+        let actor = self.actor()?;
+        let found = recall::search(&self.pool, &actor, request, recall::RankingProfile::Flat)
+            .await
+            .map_err(failure_map::akasha)?;
+        let mut neighbors = if request.include_neighbors {
+            let ids = found
+                .memories
+                .iter()
+                .map(|hit| hearth_ids::PositiveId::parse(hit.id))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(storage)?;
+            let rows = memory_threads::neighbors(&self.pool, &actor, &ids)
+                .await
+                .map_err(storage)?;
+            dispatch_continuity::by_memory(rows)?
+        } else {
+            Default::default()
+        };
         let memories = found.memories.into_iter().map(|hit| RecallHit {
+            neighbors: neighbors.remove(&hit.id).unwrap_or_default(),
             id: hit.id.to_string(),
             title: hit.title,
             excerpt: hit.excerpt,
@@ -197,6 +260,7 @@ impl PgHouse {
         });
         // Canon records have a separate identity space and no relevance score.
         let canon = found.canon.into_iter().map(|entity| RecallHit {
+            neighbors: Vec::new(),
             id: format!("canon:{}", entity.id),
             title: entity.term_key,
             excerpt: entity.summary,
@@ -207,20 +271,7 @@ impl PgHouse {
     }
 
     pub(crate) async fn record(&self, changes: &[Transition]) -> F<()> {
-        for change in changes {
-            self.insula
-                .record_transition(change, Utc::now())
-                .await
-                .map_err(|_| {
-                    refuse(
-                        FailureClass::OutcomeUnknown,
-                        "telemetry_failed",
-                        "Action taken but Insula could not confirm recording",
-                    )
-                })?;
-        }
-
-        Ok(())
+        dispatch_context::record(&self.insula, changes).await
     }
 
     pub(crate) async fn transitions(&self) -> F<u64> {

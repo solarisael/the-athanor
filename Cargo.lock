@@ -23,6 +23,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
@@ -39,6 +40,21 @@ name = "ambient-authority"
 version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
+
+[[package]]
+name = "anamnesis"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "chrono",
+ "hearth-ids",
+ "presence",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "android_system_properties"
@@ -666,8 +682,16 @@ name = "dispatch"
 version = "0.1.0"
 dependencies = [
  "akasha",
+ "anamnesis",
  "anyhow",
  "chrono",
+ "dispatch-commons",
+ "dispatch-context",
+ "dispatch-continuity",
+ "dispatch-library",
+ "dispatch-magic",
+ "dispatch-quests",
+ "dispatch-research",
  "docket",
  "giga",
  "hearth",
@@ -675,6 +699,7 @@ dependencies = [
  "hmac",
  "insula",
  "lessons",
+ "memory-threads",
  "origami",
  "orihon",
  "presence",
@@ -693,6 +718,100 @@ dependencies = [
  "uuid",
  "vault",
  "worker-store",
+]
+
+[[package]]
+name = "dispatch-commons"
+version = "0.1.0"
+dependencies = [
+ "dispatch-context",
+ "hearth-ids",
+ "lessons",
+ "origami",
+ "protocol",
+ "sqlx",
+]
+
+[[package]]
+name = "dispatch-context"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "chrono",
+ "hearth",
+ "hearth-ids",
+ "insula",
+ "protocol",
+ "sqlx",
+]
+
+[[package]]
+name = "dispatch-continuity"
+version = "0.1.0"
+dependencies = [
+ "anamnesis",
+ "chrono",
+ "dispatch-context",
+ "hearth",
+ "hearth-ids",
+ "memory-threads",
+ "origami",
+ "presence",
+ "protocol",
+ "sqlx",
+]
+
+[[package]]
+name = "dispatch-library"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "dispatch-context",
+ "hearth",
+ "hearth-ids",
+ "presence",
+ "protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "dispatch-magic"
+version = "0.1.0"
+dependencies = [
+ "dispatch-context",
+ "hearth",
+ "hearth-ids",
+ "protocol",
+ "serde_json",
+ "spells",
+]
+
+[[package]]
+name = "dispatch-quests"
+version = "0.1.0"
+dependencies = [
+ "dispatch-context",
+ "docket",
+ "hearth",
+ "hearth-ids",
+ "protocol",
+ "tokio",
+]
+
+[[package]]
+name = "dispatch-research"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "anyhow",
+ "dispatch-context",
+ "giga",
+ "hearth",
+ "hearth-ids",
+ "lessons",
+ "orihon",
+ "protocol",
+ "sqlx",
 ]
 
 [[package]]
@@ -1617,6 +1736,19 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memory-threads"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "hearth",
+ "hearth-ids",
+ "serde",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "mime"

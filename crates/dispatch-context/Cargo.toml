@@ -1,0 +1,14 @@
+[package]
+name = "dispatch-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+akasha = { path = "../akasha" }
+chrono = { workspace = true, features = ["clock"] }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+insula = { path = "../insula" }
+protocol = { path = "../protocol" }
+sqlx.workspace = true

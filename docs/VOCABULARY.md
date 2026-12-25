@@ -48,7 +48,7 @@ The earlier naming record is [history/2026-10-04-PRODUCT_ARCHITECTURE.md](./hist
 | portable session | Host-owned session attachment and control door (`POST /room/<room>/session`) used by OMP attachments and Pulse session controls. | `crates/host/src/portable.rs` |
 | Recall | Retrieval of canon, memories, and chunks under Host-owned proactive policy and SQL operator scope. | `crates/host/src/policy.rs`, `crates/akasha/src/recall/scope.rs` |
 | Insula | The House's body sense: events, vitals, traces, spans, and retention. | `crates/host/src/insula.rs` |
-| Anamnesis | The Cabinet of counsel drawn from lived repetitions (pillars and cycles). Counsel is never canon. | `anamnesis`, `anamnesis_write`, `crates/akasha/src/anamnesis.rs` |
+| Anamnesis | The Cabinet of counsel drawn from lived repetitions (pillars and cycles). Counsel is never canon. | `anamnesis`, `anamnesis_write`, `crates/anamnesis` |
 | spellbook | PostgreSQL table `spellbook_pages`, storing one shared `house` page and per-room overrides for guides and named familiars. | `substrate/migrations/0049_spellbook_pages.sql`, `crates/host/src/routing/spellbook.rs` |
 | familiars and lanes | Four worker lanes (`smol-scout`, `smol-executor`, `tester`, `verifier`) bound to named familiars by the effective spellbook. Dispatch returns a packet without spawning workers. | `crates/host/src/routing.rs`, `crates/host/src/routing/dispatch.rs` |
 | Spell | A reusable House workflow (map-reduce scanner or stateful workflow) split between Git specs/proofs and PostgreSQL registry, tier chains, cast logs, and eval scorecards. | [Spells](./SPELLS.md), `substrate/migrations/0053_spells.sql`, `spells/` |

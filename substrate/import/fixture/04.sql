@@ -31,6 +31,10 @@ FROM (VALUES (4111,4100,1,'first','Raise the sail.',4101),
              (4113,4100,3,'third','Lower the anchor.',4101),
              (4211,4200,1,'first','Check the moorings.',NULL)) AS m(id,hallway_id,seq,token,body,thread_id);
 
+-- Read positions count within one channel. The garden has not read the anchor order yet.
+INSERT INTO hallway_room_state(hallway_id,room,read_sequence)
+VALUES (4100,'garden',2),(4200,'garden',1),(4100,'study',0);
+
 INSERT INTO hallway_knock_policies(id,hallway_id,room,spirit,session_id,idempotency_key,request_digest,
                                    mode,allowed_rooms,revision,superseded_at)
 VALUES (4301,4100,'garden','fox','dawn','allow','east dawn','allow_list','{study}',1,NULL),

@@ -1,10 +1,20 @@
 use hearth_ids::{CommonsOrRoomKey, PositiveId, Slug};
 use lessons::store::{self, Family};
 use lessons::triggers::{Match, Outcome, Surface, TriggerScope, TriggerSpec};
-use protocol::commands::memory::LessonWrite;
+use protocol::commands::{
+    commons::{LessonFamily, LessonGuard, LessonPatch, LessonUpdate, LessonsQuery},
+    memory::LessonWrite,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::num::NonZeroU16;
+
+fn guard(family: LessonFamily, id: PositiveId) -> LessonGuard {
+    LessonGuard {
+        family,
+        id,
+        expected_title: hearth_ids::NonEmptyText::parse("Lesson").unwrap(),
+    }
+}
 
 fn command(family: &str, extra: Value) -> LessonWrite {
     let mut value =
@@ -137,7 +147,9 @@ async fn firing_is_project_bound_and_serializes_same_session(
         let err = sqlx::query(mutation).execute(&pool).await.unwrap_err();
         assert!(err.to_string().contains("append-only"), "{err}");
     }
-    let err = store::delete(&pool, &house, id).await.unwrap_err();
+    let err = store::delete(&pool, &house, &guard(LessonFamily::Coding, id))
+        .await
+        .unwrap_err();
     assert_eq!(
         err.as_database_error().unwrap().constraint(),
         Some("lesson_trigger_events_lesson_id_fkey"),
@@ -195,24 +207,84 @@ async fn typed_write_preserves_family_identity_and_scope(pool: PgPool) -> Result
         store::write(&pool, &scope, &wrong).await,
         Err(sqlx::Error::RowNotFound)
     ));
-    let demo = Slug::parse("demo").unwrap();
-    let limit = NonZeroU16::MIN;
-    let first = store::list(&pool, &scope, Family::Project, Some(&demo), None, limit).await?;
+    let alpha = hearth_ids::RoomKey::parse("alpha").unwrap();
+    let query = |value| serde_json::from_value::<LessonsQuery>(value).unwrap();
+    let demo = query(json!({"family":"project","project":"demo"}));
+    let first = store::search(&pool, &alpha, &demo).await?.lessons;
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].project.as_deref(), Some("demo"));
-    let id = PositiveId::parse(first[0].id).unwrap();
+    let other_project = query(json!({"family":"project","project":"impostor"}));
     assert!(
-        store::list(&pool, &scope, Family::Project, Some(&demo), Some(id), limit)
+        store::search(&pool, &alpha, &other_project)
             .await?
+            .lessons
             .is_empty()
     );
     assert!(matches!(
-        store::list(&pool, &scope, Family::Project, None, None, limit).await,
+        store::search(&pool, &alpha, &query(json!({"family":"project"}))).await,
         Err(sqlx::Error::Protocol(_))
     ));
-    assert!(store::delete(&pool, &other, id).await?.is_none());
-    assert!(store::delete(&pool, &scope, id).await?.is_some());
+    let id = PositiveId::parse(first[0].id).unwrap();
+    let target = guard(LessonFamily::Project, id);
+    assert!(!store::delete(&pool, &other, &target).await?);
+    assert!(!store::delete(&pool, &scope, &guard(LessonFamily::Coding, id)).await?);
+    assert!(store::delete(&pool, &scope, &target).await?);
     assert!(store::get(&pool, &scope, id).await?.is_none());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn search_ranks_and_pages_and_updates_keep_the_other_metadata(
+    pool: PgPool,
+) -> Result<(), sqlx::Error> {
+    schema(&pool).await;
+    let alpha = hearth_ids::RoomKey::parse("alpha").unwrap();
+    let scope = CommonsOrRoomKey::Room(alpha.clone());
+    let lesson = |slug: &str, body: &str, tags: Value| {
+        command("coding", json!({"slug":slug,"body":body,"tags":tags}))
+    };
+    let weak = "one lantern among many other unrelated words about harbors and ropes";
+    store::write(&pool, &scope, &lesson("weak", weak, json!([]))).await?;
+    let strong = lesson("strong", "lanterns, lantern, lantern", json!(["light"]));
+    let strong = store::write(&pool, &scope, &strong).await?;
+    let house = lesson("house", "lantern", json!([]));
+    store::write(&pool, &CommonsOrRoomKey::Commons, &house).await?;
+    let other = CommonsOrRoomKey::parse("beta").unwrap();
+    store::write(&pool, &other, &lesson("beta", "lantern", json!([]))).await?;
+
+    let query = |value| serde_json::from_value::<LessonsQuery>(value).unwrap();
+    let all = query(json!({"family":"coding","query":"lantern"}));
+    let page = store::search(&pool, &alpha, &all).await?;
+    assert_eq!((page.lessons.len(), page.more), (3, false));
+    assert_eq!(page.lessons[0].id, strong.id);
+    let first = query(json!({"family":"coding","query":"lantern","limit":2}));
+    assert!(store::search(&pool, &alpha, &first).await?.more);
+    let tagged = query(json!({"family":"coding","tag":"light"}));
+    assert_eq!(
+        store::search(&pool, &alpha, &tagged).await?.lessons[0].id,
+        strong.id
+    );
+
+    let mut request = LessonUpdate {
+        target: guard(LessonFamily::Coding, PositiveId::parse(strong.id).unwrap()),
+        patch: LessonPatch::default(),
+    };
+    assert!(matches!(
+        store::update(&pool, &scope, &request).await,
+        Err(sqlx::Error::Protocol(_))
+    ));
+    request.patch = serde_json::from_value(json!({"trigger":{"condition":["wick"]}})).unwrap();
+    assert!(store::update(&pool, &other, &request).await?.is_none());
+    let armed = store::update(&pool, &scope, &request).await?.unwrap();
+    assert_eq!(armed.body, strong.body);
+    let metadata = armed.trigger_spec.unwrap();
+    assert_eq!(metadata.tags, [Slug::parse("light").unwrap()]);
+    assert_eq!(metadata.trigger.unwrap().condition, ["wick"]);
+
+    request.patch = serde_json::from_value(json!({"title":"Renamed","trigger":{}})).unwrap();
+    let disarmed = store::update(&pool, &scope, &request).await?.unwrap();
+    assert!(disarmed.trigger_spec.unwrap().trigger.is_none());
+    assert!(store::update(&pool, &scope, &request).await?.is_none());
     Ok(())
 }
 

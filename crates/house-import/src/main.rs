@@ -124,7 +124,8 @@ async fn import(
         "source and target are the same database"
     );
 
-    catalog::check_source(&mut source).await?;
+    let extras = catalog::check_source(&mut source).await?;
+    let floors = sequences::source_floors(&mut source).await?;
     let replay = catalog::lock_target(&mut target, idempotent).await?;
     let source_tables = receipt::measure(&mut source, catalog::SOURCE).await?;
 
@@ -138,12 +139,18 @@ async fn import(
         .context("cannot finish source snapshot")?;
 
     if !replay {
-        stage::apply(&mut target).await?;
+        stage::apply(&mut target, &floors).await?;
     }
 
-    let receipt =
-        ImportReceipt::capture(&mut target, source_identity, target_identity, source_tables)
-            .await?;
+    let receipt = ImportReceipt::capture(
+        &mut target,
+        source_identity,
+        target_identity,
+        source_tables,
+        extras,
+        floors,
+    )
+    .await?;
     receipt.checkpoint(&mut target, replay).await?;
     target
         .commit()

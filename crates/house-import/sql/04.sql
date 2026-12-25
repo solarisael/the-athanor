@@ -85,6 +85,16 @@ FROM legacy m JOIN import_channels c ON c.id=(m.doc->>'hallway_id')::bigint
 LEFT JOIN legacy t ON t.rel='hallway_threads' AND t.doc->>'id'=m.doc->>'thread_id' AND t.doc->>'hallway_id'=c.id::text
 WHERE m.rel='hallway_messages';
 
+-- A room read each channel up to one local sequence. V1 keeps that position per thread, as a message id.
+INSERT INTO hallway_read_positions(hallway,room,thread,sequence)
+SELECT v.hallway,pg_temp.import_room(s.doc->>'room'),coalesce(v.thread,''),max(v.sequence)
+FROM legacy s
+JOIN legacy m ON m.rel='hallway_messages' AND m.doc->>'hallway_id'=s.doc->>'hallway_id'
+    AND (m.doc->>'sequence')::bigint<=(s.doc->>'read_sequence')::bigint
+JOIN hallway_messages v ON v.sequence=(m.doc->>'id')::bigint
+WHERE s.rel='hallway_room_state'
+GROUP BY 1,2,3;
+
 -- V1 grants are room-wide. A missing, manual or dissenting policy on even
 -- one shared channel must not become a grant through another channel.
 WITH members AS (

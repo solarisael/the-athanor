@@ -3,7 +3,7 @@ use hearth::{
     StateAtom, Transition,
     machines::{authority::RecordAuthority, spirits::SpiritLifecycle},
 };
-use hearth_ids::{Elevation, NonEmptyText, PositiveId};
+use hearth_ids::{Elevation, NonEmptyText, OperatorKey, PositiveId};
 use protocol::commands::memory::CanonWrite;
 use sqlx::PgPool;
 
@@ -22,21 +22,56 @@ pub struct Entity {
 pub enum Lookup<'a> {
     Id(PositiveId),
     Name(&'a NonEmptyText<160>),
+    /// Facts about one person: all of them, or one by name.
+    Subject(&'a OperatorKey, Option<&'a NonEmptyText<160>>),
 }
 
-pub async fn read(pool: &PgPool, actor: &Actor, key: Lookup<'_>) -> Result<Vec<Entity>, Error> {
-    let (id, name) = match key {
-        Lookup::Id(id) => (Some(id.get()), None),
-        Lookup::Name(name) => (None, Some(name.as_str())),
+/// A name or subject finds active rows. History also starts from retired rows and
+/// follows supersession both ways, never through a row the operator cannot see.
+pub async fn read(
+    pool: &PgPool,
+    actor: &Actor,
+    key: Lookup<'_>,
+    history: bool,
+) -> Result<Vec<Entity>, Error> {
+    let (id, name, subject) = match key {
+        Lookup::Id(id) => (Some(id.get()), None, None),
+        Lookup::Name(name) => (None, Some(name), None),
+        Lookup::Subject(subject, name) => (None, name, Some(subject.as_str())),
     };
-    Ok(sqlx::query_as("SELECT e.id,e.owner,e.subject,e.term_key,e.entity_type,e.summary,e.authority_state,s.id AS superseded_by
- FROM named_entities e LEFT JOIN named_entities s ON s.id=e.superseded_by AND s.owner=e.owner AND akasha_visible($2,s.subject,s.scope,s.min_elevation)
- WHERE e.owner IN ($1,'house') AND akasha_visible($2,e.subject,e.scope,e.min_elevation)
- AND EXISTS (SELECT 1 FROM spirits WHERE room=$1 AND status=$5)
- AND EXISTS (SELECT 1 FROM operators WHERE operator_key=$2)
- AND (e.id=$3 OR (e.authority_state=$6 AND lower(e.term_key)=lower($4))) ORDER BY e.id")
- .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(id).bind(name)
- .bind(SpiritLifecycle::Active.as_str()).bind(RecordAuthority::Active.as_str()).fetch_all(pool).await?)
+
+    Ok(sqlx::query_as(
+        "WITH RECURSIVE visible AS (
+             SELECT id,owner,subject,term_key,entity_type,summary,authority_state,superseded_by
+             FROM named_entities
+             WHERE owner IN ($1,'house') AND akasha_visible($2,subject,scope,min_elevation)
+               AND EXISTS (SELECT FROM spirits WHERE room=$1 AND status=$3)
+               AND EXISTS (SELECT FROM operators WHERE operator_key=$2)
+         ), lineage AS (
+             SELECT v.* FROM visible v
+             WHERE ($5::bigint IS NULL OR v.id=$5)
+               AND ($6::text IS NULL OR lower(v.term_key)=lower($6))
+               AND ($7::text IS NULL OR v.subject=$7)
+               AND ($5::bigint IS NOT NULL OR $8 OR v.authority_state=$4)
+             UNION
+             SELECT v.* FROM visible v JOIN lineage l
+               ON $8 AND v.owner=l.owner AND (v.id=l.superseded_by OR v.superseded_by=l.id)
+         )
+         SELECT l.id,l.owner,l.subject,l.term_key,l.entity_type,l.summary,l.authority_state,
+                s.id AS superseded_by
+         FROM lineage l LEFT JOIN visible s ON s.id=l.superseded_by AND s.owner=l.owner
+         ORDER BY l.id",
+    )
+    .bind(actor.room.as_str())
+    .bind(actor.operator.as_str())
+    .bind(SpiritLifecycle::Active.as_str())
+    .bind(RecordAuthority::Active.as_str())
+    .bind(id)
+    .bind(name.map(NonEmptyText::as_str))
+    .bind(subject)
+    .bind(history)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Host grants commons separately; ordinary room commands cannot select their authority.

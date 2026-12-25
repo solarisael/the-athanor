@@ -56,6 +56,8 @@ test("the SDK lists the MCP catalog, rejects extra fields and reads live House r
     expect(JSON.stringify(listed).includes(token)).toBe(false);
     expect(listed.tools.map(tool => tool.name).sort()).toEqual(expected.map(tool => tool.name).sort());
     expect(listed.tools.find(tool => tool.name === "recall")?.inputSchema.required).toContain("query");
+    // Some harnesses cannot follow references inside a tool schema.
+    expect(JSON.stringify(listed)).not.toContain('"$ref"');
     expect((await call("recall", { query: "lighthouse", room: "garden" })).isError).toBe(true);
 
     const query = "tinpetrel";
@@ -75,6 +77,18 @@ test("the SDK lists the MCP catalog, rejects extra fields and reads live House r
     if (response.type !== "recall") throw new Error("Expected recall results");
 
     expect(response.hits.some(hit => hit.excerpt.includes("A tinpetrel flew inland."))).toBe(true);
+
+    const state = await call("room_state", {});
+    expect(state.content).toEqual([{ type: "text", text: expect.stringContaining('"lifecycle":"active"') }]);
+
+    const body = "The MCP lamp is trimmed.";
+    const slept = await call("sleep", { body });
+    const woke = await call("wake", {});
+
+    for (const reply of [slept, woke]) expect(Boolean(reply.isError)).toBe(mode === "vault");
+    expect(woke.content).toEqual([{
+        type: "text", text: expect.stringContaining(mode === "vault" ? "postgres_required" : body),
+    }]);
   } finally {
     await client.close();
   }

@@ -71,6 +71,68 @@ async fn race_mode(backend: &HouseBackend) -> Result<ClientEnvelope> {
 }
 
 #[tokio::test]
+async fn vault_reads_only_the_bound_archive_not_its_mode_log() -> Result<()> {
+    use orihon::{Archive, Entry, FileArchive, Key};
+    use protocol::commands::{
+        library,
+        research::{OrihonEntry, Reply},
+    };
+    let dir = tempfile::tempdir()?;
+    let room = RoomKey::parse("north")?;
+    let house = HouseBackend::Vault(VaultHouse::open(
+        dir.path(),
+        RoomIdentity {
+            room: room.clone(),
+            operator: None,
+        },
+    )?);
+    let state = frame(
+        "north",
+        json!({"type":"library","action":"room_state_read"}),
+    )?;
+    let R::Library(library::Reply::RoomStateRead { state }) = house.execute(&state).await? else {
+        bail!("missing Vault state");
+    };
+    assert_eq!(state.room, room);
+    assert_eq!(state.operator, None);
+    let read = frame(
+        "north",
+        json!({"type":"research","action":"orihon_read","mode":"range","start":0}),
+    )?;
+    house
+        .execute(&frame(
+            "north",
+            json!({"type":"orihon_mode_set","mode":"log"}),
+        )?)
+        .await?;
+    FileArchive::new(dir.path(), &RoomKey::parse("south")?)
+        .save(&Entry::new(Key::Unit(0), "other")?)
+        .await?;
+    assert_eq!(
+        house.execute(&read).await?,
+        R::Research(Reply::OrihonRead {
+            entries: vec![],
+            end: 0,
+            next: None
+        })
+    );
+    FileArchive::new(dir.path(), &room)
+        .save(&Entry::new(Key::Unit(0), "north page")?)
+        .await?;
+    assert_eq!(
+        house.execute(&read).await?,
+        R::Research(Reply::OrihonRead {
+            entries: vec![OrihonEntry::Unit {
+                seq: 0,
+                text: "north page".into()
+            }],
+            end: 1,
+            next: None
+        })
+    );
+    Ok(())
+}
+#[tokio::test]
 async fn vault_recovers_controls_and_refuses_remote_authority() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let open = || -> Result<HouseBackend> {

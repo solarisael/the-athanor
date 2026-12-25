@@ -39,6 +39,7 @@ fn actor(room: &str, operator: &str) -> Actor {
 
 fn query(text: &str) -> RecallQuery {
     RecallQuery {
+        include_neighbors: false,
         query: NonEmptyText::parse(text).unwrap(),
         limit: None,
     }

@@ -1,0 +1,115 @@
+//! Canon, design catalogue, spellbook, room state and Recall policy doors.
+//! The caller holds the active-spirit lock, except where `owns_spirit_lock` says not to.
+mod room;
+mod spellbook;
+
+use akasha::{
+    canon::{self, Entity, Lookup},
+    designs,
+};
+use dispatch_context::{Context, storage};
+use hearth::{StateAtom, machines::authority::RecordAuthority};
+use hearth_ids::Rfc3339Timestamp;
+use protocol::{
+    Failure,
+    commands::library::{
+        CanonEntity, CanonRead, CanonSelector, Command, DesignDoc, DesignDocCount, DesignDocRead,
+        DesignDocWrite, Reply,
+    },
+};
+
+type F<T> = Result<T, Failure>;
+
+pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
+    match command {
+        Command::CanonRead(request) => read_canon(ctx, request).await,
+        Command::DesignDocRead(request) => read_designs(ctx, request).await,
+        Command::DesignDocWrite(request) => write_design(ctx, request).await,
+        Command::SpellbookWrite { scope, page } => spellbook::write(ctx, scope, page).await,
+        Command::RoomStateRead {} => room::read(ctx).await,
+        Command::RoomStateSet(request) => room::set(ctx, request).await,
+        Command::RecallPolicyRead {} => room::recall_policy(),
+    }
+}
+
+async fn read_canon(ctx: &Context<'_>, request: &CanonRead) -> F<Reply> {
+    let key = match &request.selector {
+        CanonSelector::Id { id } => Lookup::Id(*id),
+        CanonSelector::Name { name } => Lookup::Name(name),
+        CanonSelector::Subject { subject, name } => Lookup::Subject(subject, name.as_ref()),
+    };
+    let rows = canon::read(ctx.pool, ctx.actor, key, request.include_history)
+        .await
+        .map_err(dispatch_context::akasha)?;
+
+    Ok(Reply::CanonRead {
+        entities: rows.into_iter().map(entity).collect::<F<_>>()?,
+    })
+}
+
+fn entity(row: Entity) -> F<CanonEntity> {
+    Ok(CanonEntity {
+        id: row.id,
+        owner: row.owner,
+        subject: row.subject,
+        name: row.term_key,
+        entity_type: row.entity_type,
+        summary: row.summary,
+        authority: authority(&row.authority_state)?,
+        superseded_by: row.superseded_by,
+    })
+}
+
+async fn read_designs(ctx: &Context<'_>, request: &DesignDocRead) -> F<Reply> {
+    let limit = request.limit.map_or(12, |limit| limit.get().min(100));
+    let rows = designs::read(ctx.pool, ctx.actor, request, limit)
+        .await
+        .map_err(dispatch_context::akasha)?;
+    let counts = designs::taxonomy(ctx.pool, ctx.actor, request)
+        .await
+        .map_err(dispatch_context::akasha)?;
+
+    Ok(Reply::DesignDocRead {
+        documents: rows.into_iter().map(design).collect::<F<_>>()?,
+        taxonomy: counts
+            .into_iter()
+            .map(|(doc_type, count)| DesignDocCount {
+                doc_type: doc_type.0,
+                count,
+            })
+            .collect(),
+    })
+}
+
+fn design(row: designs::Row) -> F<DesignDoc> {
+    let document = row.body_json.0;
+
+    Ok(DesignDoc {
+        id: row.id,
+        room: row.room,
+        system: document.system,
+        doc_type: document.doc_type,
+        name: document.name,
+        group: document.group_name,
+        values: document.values,
+        body: document.body,
+        provenance: document.provenance,
+        tags: document.tags,
+        authority: authority(&row.authority_state)?,
+        superseded_by: row.superseded_by,
+        created_at: Rfc3339Timestamp::from_utc(row.created_at).map_err(storage)?,
+    })
+}
+
+async fn write_design(ctx: &Context<'_>, request: &DesignDocWrite) -> F<Reply> {
+    let (id, change) = designs::write(ctx.pool, ctx.actor, request)
+        .await
+        .map_err(dispatch_context::akasha)?;
+    ctx.record(change.as_slice()).await?;
+
+    Ok(Reply::DesignDocWrite { id })
+}
+
+fn authority(state: &str) -> F<RecordAuthority> {
+    RecordAuthority::parse(state).ok_or_else(|| storage("record authority"))
+}

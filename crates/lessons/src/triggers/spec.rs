@@ -1,6 +1,8 @@
 use ast_grep_core::Pattern;
 use ast_grep_language::SupportLang::{self, JavaScript, Python, Rust, Tsx, TypeScript};
 use hearth_ids::Slug;
+use protocol::commands::commons::LessonTrigger;
+pub use protocol::commands::commons::{TriggerScope, Urgency};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
@@ -27,22 +29,6 @@ pub(super) const EXTENSION_LANGUAGES: &[(&str, &str, Option<SupportLang>)] = &[
     ("lean", "lean", None),
 ];
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum TriggerScope {
-    Text,
-    Tool,
-    NamedTool(Slug),
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Urgency {
-    #[default]
-    Block,
-    Remind,
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TriggerSpec {
@@ -54,6 +40,32 @@ pub struct TriggerSpec {
     pub repeat_cooldown_secs: Option<NonZeroU32>,
 }
 
+impl From<LessonTrigger> for TriggerSpec {
+    fn from(wire: LessonTrigger) -> Self {
+        Self {
+            condition: wire.condition,
+            ast_condition: wire.ast_condition,
+            trigger_scope: wire.trigger_scope,
+            language_keys: wire.language_keys,
+            urgency: wire.urgency,
+            repeat_cooldown_secs: wire.repeat_cooldown_secs,
+        }
+    }
+}
+
+impl From<TriggerSpec> for LessonTrigger {
+    fn from(spec: TriggerSpec) -> Self {
+        Self {
+            condition: spec.condition,
+            ast_condition: spec.ast_condition,
+            trigger_scope: spec.trigger_scope,
+            language_keys: spec.language_keys,
+            urgency: spec.urgency,
+            repeat_cooldown_secs: spec.repeat_cooldown_secs,
+        }
+    }
+}
+
 pub struct CompiledTrigger<'a> {
     pub(super) spec: &'a TriggerSpec,
     pub(super) regexes: Vec<Regex>,
@@ -61,12 +73,16 @@ pub struct CompiledTrigger<'a> {
 }
 
 impl TriggerSpec {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.condition.is_empty() && self.ast_condition.is_empty()
+    }
+
     /// Compile once per policy snapshot. Invalid or unreachable conditions are refused.
     pub fn compile(&self) -> Result<CompiledTrigger<'_>, String> {
         validate_patterns(&self.condition)?;
         validate_patterns(&self.ast_condition)?;
 
-        if self.condition.is_empty() && self.ast_condition.is_empty() {
+        if self.is_empty() {
             return Err("trigger requires a regex or AST condition".into());
         }
         if self.trigger_scope.len() > 32 {

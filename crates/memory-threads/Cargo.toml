@@ -1,0 +1,17 @@
+[package]
+name = "memory-threads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+akasha = { path = "../akasha" }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+serde.workspace = true
+sqlx.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+tokio.workspace = true

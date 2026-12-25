@@ -10,7 +10,7 @@ use hearth::machines::{
     },
     spirits::SpiritLifecycle,
 };
-use hearth_ids::{CommonsOrRoomKey, RoomKey, Slug};
+use hearth_ids::{CommonsOrRoomKey, OperatorKey, RoomKey, Slug};
 use protocol::commands::runtime::SpellCastRecord;
 use sqlx::{PgPool, types::Json};
 /// Verify a terminal protocol claim against Hearth before appending it.
@@ -109,9 +109,10 @@ fn check_cast(
     Ok(decision)
 }
 
-/// `None` is an explicitly authorized House-wide read, not a default for room requests.
+/// `None` reads every room bound to this operator, never another operator's receipts.
 pub async fn list_recent_casts(
     pool: &PgPool,
+    operator: &OperatorKey,
     room: Option<&RoomKey>,
     spell: Option<&Slug>,
     limit: i64,
@@ -122,9 +123,12 @@ pub async fn list_recent_casts(
 
     Ok(sqlx::query_as(
         "SELECT * FROM spell_casts
-        WHERE registry_scope IS NOT NULL AND ($1::text IS NULL OR room=$1) AND ($2::text IS NULL OR spell_id=$2)
-        ORDER BY created_at DESC, cast_id DESC LIMIT $3",
+        WHERE registry_scope IS NOT NULL
+          AND room IN (SELECT room FROM spirits WHERE operator_key=$1)
+          AND ($2::text IS NULL OR room=$2) AND ($3::text IS NULL OR spell_id=$3)
+        ORDER BY created_at DESC, cast_id DESC LIMIT $4",
     )
+    .bind(operator.as_str())
     .bind(room.map(RoomKey::as_str))
     .bind(spell.map(Slug::as_str))
     .bind(limit)

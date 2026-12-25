@@ -1,11 +1,15 @@
 //! PostgreSQL registry. Scope is assigned by the authenticated caller, not by the wire payload.
 
+mod search;
+
+pub use search::{Page, search};
+
 use crate::triggers::TriggerSpec;
-use hearth_ids::{CommonsOrRoomKey, PositiveId, Slug};
+use hearth_ids::{CommonsOrRoomKey, NonEmptyText, PositiveId, Slug};
+use protocol::commands::commons::{LessonFamily, LessonGuard, LessonUpdate};
 use protocol::commands::memory::LessonWrite;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, PgPool, types::Json};
-use std::num::NonZeroU16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -15,6 +19,18 @@ pub enum Family {
     Writing,
     Design,
     Audio,
+}
+
+impl From<LessonFamily> for Family {
+    fn from(family: LessonFamily) -> Self {
+        match family {
+            LessonFamily::Coding => Self::Coding,
+            LessonFamily::Project => Self::Project,
+            LessonFamily::Writing => Self::Writing,
+            LessonFamily::Design => Self::Design,
+            LessonFamily::Audio => Self::Audio,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -114,34 +130,6 @@ pub async fn get(
         .await
 }
 
-/// Page one family in stable ID order. Project lessons require the active project.
-pub async fn list(
-    pool: &PgPool,
-    scope: &CommonsOrRoomKey,
-    family: Family,
-    project: Option<&Slug>,
-    after: Option<PositiveId>,
-    limit: NonZeroU16,
-) -> Result<Vec<Lesson>, sqlx::Error> {
-    if family == Family::Project && project.is_none() {
-        return Err(sqlx::Error::Protocol(
-            "project lessons require a project".into(),
-        ));
-    }
-
-    sqlx::query_as(
-        "SELECT * FROM lessons WHERE scope = $1 AND family = $2
-         AND ($3::text IS NULL OR project = $3) AND id > $4 ORDER BY id LIMIT $5",
-    )
-    .bind(scope.as_str())
-    .bind(family)
-    .bind(project.map(Slug::as_str))
-    .bind(after.map_or(0, PositiveId::get))
-    .bind(i64::from(limit.get().min(50)))
-    .fetch_all(pool)
-    .await
-}
-
 /// Replace or clear the trigger without modifying family metadata.
 pub async fn set_trigger<'db>(
     db: impl PgExecutor<'db>,
@@ -164,17 +152,68 @@ pub async fn set_trigger<'db>(
     .fetch_optional(db).await
 }
 
-/// Permanently remove an exact scoped lesson. Firing history prevents deletion.
+/// Change one lesson in place. `None` means the scope, family, ID or title did not match.
+pub async fn update<'db>(
+    db: impl PgExecutor<'db>,
+    scope: &CommonsOrRoomKey,
+    request: &LessonUpdate,
+) -> Result<Option<Lesson>, sqlx::Error> {
+    let LessonUpdate { target, patch } = request;
+
+    if *patch == Default::default() {
+        return Err(sqlx::Error::Protocol("the patch changes nothing".into()));
+    }
+
+    let trigger = patch.trigger.clone().map(TriggerSpec::from);
+    let armed = trigger.as_ref().filter(|spec| !spec.is_empty());
+
+    if let Some(spec) = armed {
+        spec.compile().map_err(sqlx::Error::Protocol)?;
+    }
+
+    let metadata = WriteMetadata {
+        tags: patch.tags.as_deref(),
+        trigger: armed,
+        ..WriteMetadata::default()
+    };
+
+    sqlx::query_as(
+        "UPDATE lessons SET title = coalesce($5, title), body = coalesce($6, body),
+             trigger_spec = NULLIF(
+                 (CASE WHEN $7 THEN coalesce(trigger_spec, '{}'::jsonb) - 'trigger'
+                       ELSE coalesce(trigger_spec, '{}'::jsonb) END) || $8::jsonb, '{}'::jsonb),
+             updated_at = clock_timestamp()
+         WHERE scope = $1 AND family = $2 AND id = $3 AND title = $4 RETURNING *",
+    )
+    .bind(scope.as_str())
+    .bind(Family::from(target.family))
+    .bind(target.id.get())
+    .bind(target.expected_title.as_str())
+    .bind(patch.title.as_ref().map(NonEmptyText::as_str))
+    .bind(patch.body.as_ref().map(NonEmptyText::as_str))
+    .bind(trigger.is_some())
+    .bind(Json(metadata))
+    .fetch_optional(db)
+    .await
+}
+
+/// Permanently remove one lesson. Firing history prevents deletion.
+/// Returns false when the scope, family, ID or title did not match.
 pub async fn delete<'db>(
     db: impl PgExecutor<'db>,
     scope: &CommonsOrRoomKey,
-    id: PositiveId,
-) -> Result<Option<Lesson>, sqlx::Error> {
-    sqlx::query_as("DELETE FROM lessons WHERE scope = $1 AND id = $2 RETURNING *")
-        .bind(scope.as_str())
-        .bind(id.get())
-        .fetch_optional(db)
-        .await
+    target: &LessonGuard,
+) -> Result<bool, sqlx::Error> {
+    let removed = sqlx::query(
+        "DELETE FROM lessons WHERE scope = $1 AND family = $2 AND id = $3 AND title = $4",
+    )
+    .bind(scope.as_str())
+    .bind(Family::from(target.family))
+    .bind(target.id.get())
+    .bind(target.expected_title.as_str())
+    .execute(db)
+    .await?;
+    Ok(removed.rows_affected() == 1)
 }
 
 #[derive(Default, Serialize)]
@@ -183,4 +222,6 @@ struct WriteMetadata<'a> {
     tags: Option<&'a [Slug]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<&'a Slug>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<&'a TriggerSpec>,
 }

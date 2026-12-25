@@ -293,6 +293,9 @@ export class HostClient {
     const expected = responseFor(command.type);
 
     if (response.type !== expected) throw new Error("Unexpected Host response");
+    if ("action" in response && !("action" in command && command.action === response.action)) {
+      throw new Error("Host replied for a different action");
+    }
     if (response.type !== "subscribed" && response.type !== "unsubscribed") return;
     if (!("topic" in command) || response.topic !== command.topic) throw new Error("Wrong subscription");
 

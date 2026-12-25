@@ -1,8 +1,6 @@
 //! Memory, Recall, Lesson, and Canon wire commands.
 
-use hearth_ids::{
-    CalendarDate, CommonsOrRoomKey, NonEmptyText, PositiveId, Slug, VisibilityScope,
-};
+use hearth_ids::{CalendarDate, CommonsOrRoomKey, NonEmptyText, PositiveId, Slug, VisibilityScope};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 
@@ -10,6 +8,9 @@ use std::num::NonZeroU16;
 #[serde(deny_unknown_fields)]
 pub struct RecallQuery {
     pub query: NonEmptyText<512>,
+    /// Include directly linked thread history without changing primary ranking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_neighbors: bool,
     #[serde(default)]
     pub limit: Option<NonZeroU16>,
 }

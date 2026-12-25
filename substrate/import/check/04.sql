@@ -43,5 +43,10 @@ BEGIN
           AND (k.claim_token IS NULL)=(expected.state='expired')
           AND k.claim_until IS NOT DISTINCT FROM CASE WHEN expected.state<>'expired' THEN '2026-03-01 06:00:30Z'::timestamptz END
     )<>3 THEN RAISE EXCEPTION 'knock state, prompt or claim provenance lost'; END IF;
+
+    IF (SELECT array_agg((hallway,room,thread,sequence)::text ORDER BY sequence) FROM hallway_read_positions)
+       IS DISTINCT FROM ARRAY['(crossing,garden,night-watch,4112)','(harbor,garden,"",4211)'] THEN
+        RAISE EXCEPTION 'room read position changed channel, thread or message';
+    END IF;
 END;
 $$;

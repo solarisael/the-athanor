@@ -263,6 +263,9 @@ The superseded memories keep their membership and their links as history.
 
 After ranking, `recall` expands only the bounded final candidates with their directly linked `previous` and `next` memories. Historical neighbors can remain visible as labeled history. Supersession still decides current authority; continuation only records chronology.
 
+In clean-core, pass `include_neighbors: true` to `recall` to see up to six visible previous and next memories per hit. Each `neighbors` entry names its thread, direction, memory ID, authority state and visible successor, if any. This does not change the order of hits. Empty lists are omitted. Vault has no thread registry.
+
+The legacy presentation below describes the snapshot source.
 Each AKASHA candidate with a memory ID also carries `threads`.
 `threads` has one entry for each active thread of the memory:
 

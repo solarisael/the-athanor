@@ -11,6 +11,7 @@ fn supplied_evidence_alone_determines_each_rooms_viewport() -> Check {
     let other = RoomKey::parse("garden")?;
     let hits: Vec<_> = (0..=MAX_CANDIDATES)
         .map(|i| RecallHit {
+            neighbors: Vec::new(),
             id: format!("source-{i}"),
             title: "Beacon".into(),
             excerpt: "海é𝔽".repeat(100),

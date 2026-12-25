@@ -4,6 +4,7 @@ use sqlx::PgPool;
 
 mod authority;
 pub mod canon;
+pub mod designs;
 pub mod documents;
 pub mod recall;
 pub mod remember;

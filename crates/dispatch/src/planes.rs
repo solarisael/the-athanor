@@ -1,5 +1,6 @@
 //! Host-held credentials never cross the command or receipt boundary.
 mod authority;
+pub(crate) use authority::quests;
 mod knocks;
 
 use crate::{
@@ -17,10 +18,7 @@ use hearth::{
 use hearth_ids::{Sha256Hex, UuidLower};
 use protocol::{
     ClientCommand as Command, ClientEnvelope, Failure, FailureClass, ServerResponse as Response,
-    commands::{
-        planes::{DocketAction, GigaReviewCommand},
-        runtime::SpellCastRecord,
-    },
+    commands::{planes::GigaReviewCommand, runtime::SpellCastRecord},
 };
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
@@ -65,20 +63,6 @@ pub(crate) async fn execute(house: &PgHouse, frame: &ClientEnvelope) -> Reply {
         }
         Command::HallwayKnockCreate(command) => knocks::create(house, &room, id, command).await,
         Command::HallwayKnockStep(command) => knocks::advance(house, &room, command).await,
-        Command::Docket(action) => authority::quest(house, id, action, None).await,
-        Command::DocketSettleItem {
-            quest_id,
-            item_id,
-            verdict,
-            attempt_id,
-        } => {
-            let action = DocketAction::SettleItem {
-                quest_id: *quest_id,
-                item_id: *item_id,
-                verdict: *verdict,
-            };
-            authority::quest(house, id, &action, Some(*attempt_id)).await
-        }
         Command::Restart(action) => authority::restart(house, id, action).await,
         Command::GigaReview(command) => review(house, command).await,
         Command::SpellCastEvidence { cast, evidence } => record_cast(house, cast, evidence).await,

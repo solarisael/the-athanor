@@ -1,25 +1,27 @@
 import { z } from "zod/v4";
 import {
-    cast, evidence, orihonMode, positiveId, remember, room, sha256, slug, text, topic, uuid, visibilityScope,
+    cast, commonsOrRoom, evidence, nonzeroU16, orihonMode, positiveId, remember, room, sha256, slug, text, topic, uuid,
+    verdict, visibilityScope,
 } from "./inputs.ts";
+import { organTools } from "./organs.ts";
+import { isIssued, shared, tool, type Surfaces } from "./tool.ts";
 
-const shared = { omp: true, mcp: true, antigravity: false };
 const context = { ...shared, antigravity: true };
 const lifecycle = { ...shared, mcp: false };
-const nonzeroU16 = z.int().min(1).max(65_535);
-const verdict = z.enum(["met", "rejected", "not_applicable"]);
 const settlement = { quest_id: positiveId, item_id: positiveId, verdict };
 
 const definitions = [
-    tool("recall", "Search the House memories visible in this room.", context,
-        { type: "recall_query" }, z.strictObject({ query: text(512), limit: nonzeroU16.nullish() })),
+    tool("recall", "Search the House memories visible in this room. include_neighbors adds each hit's thread neighbors.", context,
+        { type: "recall_query" }, z.strictObject({
+            query: text(512), limit: nonzeroU16.nullish(), include_neighbors: z.boolean().optional(),
+        })),
     tool("remember", "Save a memory with scope, or a lesson with family and slug. Project lessons need project, audio needs stage, and only coding accepts tags. Lesson titles and bodies allow 200 and 16384 characters.", shared,
         { type: "remember_write" }, remember),
     tool("amend_memory", "Append a correction to an existing memory.", shared,
         { type: "amend_memory" }, z.strictObject({ target_id: positiveId, changed: text(4_096) })),
     tool("canon_write", "Record a canon entity for the House or a room with explicit visibility.", shared,
         { type: "canon_write" }, z.strictObject({
-            owner: z.union([z.literal("house"), room]), name: text(160), entity_type: slug,
+            owner: commonsOrRoom, name: text(160), entity_type: slug,
             summary: text(16_384), scope: visibilityScope, supersedes: positiveId.nullish(),
         })),
 
@@ -68,6 +70,7 @@ const definitions = [
         { type: "spirit_step" }, z.strictObject({ target_room: room, event: z.enum(["retire", "reopen"]) })),
     tool("prepare_context", "Ask the Host for context within a byte budget.", context,
         { type: "prepare_context" }, z.strictObject({ query: text(512), max_bytes: nonzeroU16 })),
+    ...organTools,
 ];
 
 // Transport commands and evidence-free forms recognized by the protocol aren't tools.
@@ -82,7 +85,7 @@ export type ClientCommand = ReturnType<(typeof definitions)[number]["command"]> 
 export type Tool = {
     name: string;
     description: string;
-    surfaces: typeof shared;
+    surfaces: Surfaces;
     schema: z.ZodObject;
     /** Pass the output of this tool's schema, not raw arguments. */
     command(parsed: unknown): ClientCommand;
@@ -97,54 +100,23 @@ export function parseTool(name: string, raw: unknown): ClientCommand {
     return entry.command(entry.schema.parse(raw));
 }
 
-// Only immutable commands issued here can skip a second parse at the client edge.
-const issued = new WeakSet<object>();
-
-function freezeTree(value: unknown): void {
-    if (typeof value !== "object" || value === null) return;
-
-    for (const child of Object.values(value)) freezeTree(child);
-    Object.freeze(value);
-}
-
-function tool<const T extends { type: string; action?: string }, S extends z.ZodObject>(
-    name: string, description: string, surfaces: typeof shared, tags: T, input: S,
-) {
-    const commands = new WeakMap<object, T & z.output<S>>();
-    const schema = input.check(({ value, issues }) => {
-        if (issues.length) return;
-
-        const command = { ...tags, ...value };
-        freezeTree(command);
-        issued.add(command);
-        commands.set(value, command);
-    });
-
-    function command(parsed: unknown) {
-        const result = typeof parsed === "object" && parsed !== null && commands.get(parsed);
-
-        if (!result) throw new Error(`Expected validated ${name} arguments`);
-
-        return result;
-    }
-
-    return { name, description, surfaces, tags, schema, command };
-}
-
 export const clientCommand = z.transform((raw: unknown, ctx): ClientCommand => {
     if (typeof raw === "object" && raw !== null && !Array.isArray(raw) && "type" in raw) {
-        if (issued.has(raw)) return raw as ClientCommand;
+        if (isIssued(raw)) return raw as ClientCommand;
 
         const { type, ...fields } = raw;
-        const entry = definitions.find(({ tags }) => tags.type === type
+        const entries = definitions.filter(({ tags }) => tags.type === type
             && ("action" in fields ? "action" in tags && tags.action === fields.action : !("action" in tags)));
 
-        if (entry) {
+        if (entries.length) {
             if ("action" in fields) delete fields.action;
 
-            const parsed = entry.schema.safeParse(fields);
+            // The three promotion tools share one command and differ by target kind.
+            for (const entry of entries) {
+                const parsed = entry.schema.safeParse(fields);
 
-            if (parsed.success) return entry.command(parsed.data);
+                if (parsed.success) return entry.command(parsed.data);
+            }
 
             ctx.issues.push({ code: "custom", input: raw, message: "Invalid House command fields" });
             return z.NEVER;

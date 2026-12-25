@@ -90,6 +90,7 @@ impl Index {
         }
 
         let hit = RecallHit {
+            neighbors: Vec::new(),
             id: path.to_owned(),
             title: title.to_owned(),
             excerpt: text::excerpt(p.body, &self.terms),

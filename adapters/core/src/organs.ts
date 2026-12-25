@@ -1,0 +1,229 @@
+import { z } from "zod/v4";
+import {
+    calendarDate, designDocType, designFields, evalScorecard, lessonFamily, lessonTrigger, nonnegative,
+    nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, uuid, verdict,
+} from "./inputs.ts";
+import { shared, tool } from "./tool.ts";
+
+const memoryIds = positiveId.array().min(1);
+
+const rep = z.strictObject({
+    number: z.uint32().positive(), occurred_on: calendarDate.nullish(),
+    how_it_went: text(4_096), portal_pull: text(4_096), lighter: text(4_096),
+});
+const passages = text(1_024).array();
+const passage = text(16_384).nullish();
+
+// MCP requires an object at the root, so both write operations share one flat shape.
+const anamnesisWrite = z.strictObject({
+    operation: z.enum(["add", "append_rep"]),
+    title: text(240),
+    source_paths: passages.optional(),
+    rep: rep.optional(),
+    kind: z.enum(["pillar", "cycle"]).optional(),
+    fidelity: z.enum(["record", "raw_material"]).optional(),
+    activation: z.enum(["wake", "fork"]).optional(),
+    ramp: text(16_384).optional(),
+    dormant: z.boolean().optional(),
+    shape: passage, counsel: passage, peak: passage, beginning: passage, verify_note: passage,
+    canon: passages.optional(),
+    tags: passages.optional(),
+    allow_empty_cycle: z.boolean().optional(),
+    seed_rep: rep.nullish(),
+}).refine(value => {
+    if (value.operation === "append_rep") {
+        return value.rep !== undefined && value.source_paths !== undefined
+            && onlyFields(value, ["operation", "title", "rep", "source_paths"]);
+    }
+
+    return value.rep === undefined && value.kind !== undefined && value.fidelity !== undefined
+        && value.activation !== undefined && value.ramp !== undefined;
+}, "add needs kind, fidelity, activation and ramp, and takes seed_rep instead of rep. append_rep accepts only title, rep and source_paths, all required.");
+
+const orihonRead = z.strictObject({
+    mode: z.enum(["range", "unfold", "view"]),
+    start: nonnegative.optional(),
+    limit: nonzeroU16.nullish(),
+    level: nonnegative.max(255).optional(),
+    first: nonnegative.optional(),
+    end: nonnegative.nullish(),
+}).refine(value => {
+    switch (value.mode) {
+        case "range": return value.start !== undefined && onlyFields(value, ["mode", "start", "limit"]);
+        case "unfold": return value.level !== undefined && value.first !== undefined && onlyFields(value, ["mode", "level", "first"]);
+        case "view": return onlyFields(value, ["mode", "start", "end"]);
+    }
+}, "range needs start and accepts limit. unfold needs level and first. view accepts start and end.");
+
+const promotion = { candidate_id: positiveId, note: text(2_048).nullish() };
+const readScope = { scope: z.enum(["room", "house"]).optional() };
+const gitSha = text(40);
+
+function onlyFields(value: object, allowed: readonly string[]): boolean {
+    return Object.entries(value).every(([key, field]) => field === undefined || allowed.includes(key));
+}
+
+export const organTools = [
+    tool("wake", "Read the latest paper boat and the memories written after it.", shared,
+        { type: "continuity", action: "wake" }, z.strictObject({})),
+    tool("sleep", "Close the session by writing one paper boat for the next waking self. The body allows 65536 UTF-8 bytes.", shared,
+        { type: "continuity", action: "sleep" }, z.strictObject({
+            body: text(65_536).refine(body => Buffer.byteLength(body) <= 65_536, "Paper boat exceeds 65536 UTF-8 bytes"),
+        })),
+    tool("anamnesis", "Read the Anamnesis Cabinet. wake returns wake drawers, and consult searches with a query.", shared,
+        { type: "continuity", action: "anamnesis_read" }, z.strictObject({
+            mode: z.enum(["wake", "consult"]), query: text(512).nullish(), limit: nonzeroU16.nullish(),
+        }).refine(({ mode, query }) => mode !== "consult" || query != null, "consult needs a query")),
+    tool("anamnesis_write", "Add a Cabinet drawer, or append a lived repetition to an existing cycle by exact title.", shared,
+        { type: "continuity", action: "anamnesis_write" }, anamnesisWrite),
+    tool("thread_memories", "Add existing memories to one thread without changing them.", shared,
+        { type: "continuity", action: "thread_memories" }, z.strictObject({ thread: text(512), memory_ids: memoryIds })),
+    tool("unthread_memories", "Remove memories from one thread with a reason.", shared,
+        { type: "continuity", action: "unthread_memories" }, z.strictObject({
+            thread: text(512), reason: text(500), memory_ids: memoryIds,
+        })),
+
+    tool("canon_read", "Read this room's and the House's canon by ID, name or subject, optionally with superseded entries.", shared,
+        { type: "library", action: "canon_read" }, z.strictObject({
+            selector: z.discriminatedUnion("by", [
+                z.strictObject({ by: z.literal("id"), id: positiveId }),
+                z.strictObject({ by: z.literal("name"), name: text(160) }),
+                z.strictObject({ by: z.literal("subject"), subject: operator, name: text(160).nullish() }),
+            ]),
+            include_history: z.boolean().optional(),
+        })),
+    tool("design_doc", "Read a design system's tokens, components, contracts and guidelines. Limit defaults to 12, at most 100.", shared,
+        { type: "library", action: "design_doc_read" }, z.strictObject({
+            system: text(160), doc_type: designDocType.nullish(), name: text(240).nullish(), group: text(160).nullish(),
+            query: text(512).nullish(), include_superseded: z.boolean().optional(), limit: nonzeroU16.nullish(),
+        })),
+    tool("design_doc_write", "Record a design document, optionally superseding another. Set allow_identity_change to give the successor a different system, type or name.", shared,
+        { type: "library", action: "design_doc_write" }, z.strictObject({
+            system: text(160), doc_type: designDocType, name: text(240), group: text(160).nullish(),
+            values: designFields.optional(), body: text(65_536).nullish(), provenance: designFields.optional(),
+            tags: text(160).array().optional(), supersedes: positiveId.nullish(), allow_identity_change: z.boolean().optional(),
+        })),
+    tool("spellbook_write", "Replace this room's spellbook page whole. scope names this room. An omitted key inherits the House value.", shared,
+        { type: "library", action: "spellbook_write" }, z.strictObject({ scope: room, page: spellbookPage })),
+    tool("room_state", "Read this room's operator, embodied spirit and lifecycle.", shared,
+        { type: "library", action: "room_state_read" }, z.strictObject({})),
+    tool("set_room_state", "Change the display name of this room's operator or embodied spirit.", shared,
+        { type: "library", action: "room_state_set" }, z.strictObject({
+            operator_name: text(160).nullish(), embodied_spirit: text(160).nullish(),
+        }).refine(state => state.operator_name != null || state.embodied_spirit != null, "Room state needs at least one name")),
+    tool("recall_policy", "Read the Recall mode and candidate limit applied to prepared context.", shared,
+        { type: "library", action: "recall_policy_read" }, z.strictObject({})),
+
+    tool("hallway_create", "Create a Hallway, join it and choose which rooms may join later.", shared,
+        { type: "commons", action: "hallway_create" }, z.strictObject({ hallway: slug, allowed_rooms: room.array().min(1).max(32) })),
+    tool("hallway_join", "Join a Hallway that allows this room.", shared,
+        { type: "commons", action: "hallway_join" }, z.strictObject({ hallway: slug })),
+    tool("hallway_read", "Read unacknowledged Hallway messages, or history after a sequence. Only an unacknowledged read can set acknowledge. Limit defaults to 50, at most 100.", shared,
+        { type: "commons", action: "hallway_read" }, z.strictObject({
+            hallway: slug, thread: text(128).nullish(), after: nonnegative.nullish(),
+            limit: nonzeroU16.nullish(), acknowledge: z.boolean().optional(),
+        }).refine(({ after, acknowledge }) => after == null || !acknowledge, "History reads cannot be acknowledged")),
+    tool("hallway_inbox", "List this room's Hallways with unread counts, and the knocks waiting for it. Clears nothing.", shared,
+        { type: "commons", action: "hallway_inbox" }, z.strictObject({})),
+    tool("hallway_knock_policy", "Allow or stop knocks from one room to this room.", shared,
+        { type: "commons", action: "hallway_knock_policy_set" }, z.strictObject({ from_room: room, allow: z.boolean() })),
+
+    tool("lessons", "Search this room's lessons and the commons in one family. Project lessons need project unless ids are given. Limit defaults to 12, or 50 with ids, and stops at 50.", shared,
+        { type: "commons", action: "lessons_query" }, z.strictObject({
+            family: lessonFamily, project: slug.nullish(), tag: slug.nullish(), stage: slug.nullish(),
+            query: text(512).nullish(), ids: positiveId.array().optional(), trigger_only: z.boolean().optional(),
+            offset: z.uint32().optional(), limit: nonzeroU16.nullish(),
+        }).refine(({ family, project, ids }) => family !== "project" || project != null || !!ids?.length,
+            "Project lessons need project or ids")),
+    tool("update_lesson", "Change named fields of one lesson after confirming its current title. A trigger with no conditions disarms it.", shared,
+        { type: "commons", action: "lesson_update" }, z.strictObject({
+            target: z.strictObject({ family: lessonFamily, id: positiveId, expected_title: text(1_024) }),
+            patch: z.strictObject({
+                title: text(200).nullish(), body: text(16_384).nullish(),
+                tags: slug.array().nullish(), trigger: lessonTrigger.nullish(),
+            }).refine(patch => Object.values(patch).some(field => field != null), "A lesson update needs at least one field"),
+        })),
+    tool("delete_lesson", "Permanently delete one lesson after confirming its current title.", shared,
+        { type: "commons", action: "lesson_delete" }, z.strictObject({
+            family: lessonFamily, id: positiveId, expected_title: text(1_024),
+        })),
+
+    tool("giga_candidate_list", "List this room's GIGA candidates, newest first. Limit defaults to 50, at most 100.", shared,
+        { type: "research", action: "giga_candidate_list" }, z.strictObject({
+            state: reviewState.nullish(), before: positiveId.nullish(), limit: nonzeroU16.nullish(),
+        })),
+    tool("giga_health", "Read this room's GIGA backlog, failures and oldest waiting age.", shared,
+        { type: "research", action: "giga_health" }, z.strictObject({})),
+    tool("giga_queue_maintenance", "Check or purge finished GIGA events that produced no candidates.", shared,
+        { type: "research", action: "giga_queue_maintenance" }, z.strictObject({
+            operation: z.enum(["check", "purge"]), limit: nonzeroU16.nullish(),
+        })),
+    tool("giga_promote_memory", "Promote one GIGA candidate into a private memory.", shared,
+        { type: "research", action: "giga_promote" }, z.strictObject({
+            ...promotion,
+            target: z.strictObject({ kind: z.literal("memory").default("memory"), title: text(240), body: text(65_536) }),
+        })),
+    tool("giga_promote_coding_lesson", "Promote one GIGA candidate into a coding lesson.", shared,
+        { type: "research", action: "giga_promote" }, z.strictObject({
+            ...promotion,
+            target: z.strictObject({
+                kind: z.literal("coding_lesson").default("coding_lesson"),
+                slug, title: text(200), body: text(16_384), tags: slug.array().optional(),
+            }),
+        })),
+    tool("giga_promote_project_lesson", "Promote one GIGA candidate into a project lesson.", shared,
+        { type: "research", action: "giga_promote" }, z.strictObject({
+            ...promotion,
+            target: z.strictObject({
+                kind: z.literal("project_lesson").default("project_lesson"),
+                project: slug, slug, title: text(200), body: text(16_384),
+            }),
+        })),
+    tool("orihon", "Read archived turns by range, open one fold, or view the widest folds over a span. A range returns at most 64 entries.", shared,
+        { type: "research", action: "orihon_read" }, orihonRead),
+
+    tool("quest_board", "List quests by ID. Omitted states show offered and claimed quests, and an empty list shows every state.", shared,
+        { type: "quests", action: "quest_board" }, z.strictObject({
+            states: questState.array().optional(), after: positiveId.nullish(), limit: nonzeroU16.nullish(),
+        })),
+    tool("quest_evidence", "Read one quest's attempts, acceptance items, progress and events. Each list has its own cursor. Limit stops at 100.", shared,
+        { type: "quests", action: "quest_evidence" }, z.strictObject({
+            quest_id: positiveId, attempt_id: positiveId.nullish(), after_attempt: positiveId.nullish(),
+            after_item: positiveId.nullish(), after_progress: positiveId.nullish(), after_event: positiveId.nullish(),
+            limit: nonzeroU16.nullish(),
+        })),
+    tool("quest_report", "Record progress, submit an attempt or settle one acceptance item. quest_evidence returns the item IDs.", shared,
+        { type: "quests", action: "quest_report" }, z.strictObject({
+            quest_id: positiveId, attempt_id: positiveId,
+            report: z.discriminatedUnion("kind", [
+                z.strictObject({ kind: z.literal("progress"), body: text(8_192) }),
+                z.strictObject({ kind: z.literal("submit"), summary: text(8_192) }),
+                z.strictObject({ kind: z.literal("settle_item"), item_id: positiveId, verdict }),
+            ]),
+        })),
+
+    tool("spell_list", "List spells. Room scope is the default and resolves room entries over House entries.", shared,
+        { type: "magic", action: "spell_list" }, z.strictObject(readScope)),
+    tool("spell_upsert", "Register or update a spell for this room. inputsSchema and reportSchema are JSON text.", shared,
+        { type: "magic", action: "spell_upsert" }, z.strictObject({
+            definition: spellDefinition(text(65_536)), enabled: z.boolean().default(true),
+        })),
+    tool("spell_casts", "List recent spell casts for this room, or for all of the operator's rooms with house scope.", shared,
+        { type: "magic", action: "spell_casts_list" }, z.strictObject({
+            ...readScope, spell_id: slug.nullish(), limit: z.int().min(1).max(500).default(50),
+        })),
+    tool("spell_tier_chains", "List the model chains bound to spell tiers.", shared,
+        { type: "magic", action: "spell_tier_chains_list" }, z.strictObject(readScope)),
+    tool("spell_tier_chain_upsert", "Bind a spell tier to an ordered model chain for this room.", shared,
+        { type: "magic", action: "spell_tier_chain_upsert" }, z.strictObject({
+            tier: slug, chain: z.string().min(1).array().min(1), strict_models: z.boolean(),
+        })),
+    tool("spell_eval_record", "Record a spell eval in basis points. The House derives the verdict. evidence is JSON text.", shared,
+        { type: "magic", action: "spell_eval_record" }, z.strictObject({
+            eval_id: uuid, spell_id: slug, git_sha: gitSha, scorecard: evalScorecard(text(65_536)),
+        })),
+    tool("spell_eval_latest", "Read the latest eval for a spell in exactly one scope, optionally at one Git revision.", shared,
+        { type: "magic", action: "spell_eval_latest" }, z.strictObject({
+            ...readScope, spell_id: slug, git_sha: gitSha.nullish(),
+        })),
+];

@@ -10,6 +10,8 @@ pub struct Watermark {
 }
 
 const OWNERS: &[(&str, &str)] = &[
+    ("anamnesis", "id"),
+    ("anamnesis_reps", "id"),
     ("crane_outbox", "outbox_id"),
     ("design_documents", "id"),
     ("docket_attempts", "attempt_id"),
@@ -27,20 +29,66 @@ const OWNERS: &[(&str, &str)] = &[
     ("lessons", "id"),
     ("memories", "id"),
     ("memory_amendments", "id"),
+    ("memory_thread_members", "id"),
+    ("memory_thread_refs", "id"),
+    ("memory_threads", "id"),
     ("named_entities", "id"),
     ("restart_intent_events", "sequence"),
     ("spirit_texts", "id"),
 ];
 
+pub type Floors = BTreeMap<&'static str, i64>;
+
+/// Keep gaps left by deleted rows and by IDs consumed without a commit. The
+/// references table was renamed in migration 6; look up its owned sequence.
+pub async fn source_floors(source: &mut PgConnection) -> Result<Floors> {
+    let mut floors = Floors::new();
+    for (legacy, target) in [
+        ("anamnesis", "anamnesis"),
+        ("anamnesis_reps", "anamnesis_reps"),
+        ("threads", "memory_threads"),
+        ("thread_events", "memory_thread_members"),
+        ("memory_thread_refs", "memory_thread_refs"),
+    ] {
+        let sequence: String = sqlx::query_scalar(
+            "SELECT format('public.%I', c.relname) FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
+             WHERE c.oid=pg_get_serial_sequence($1,'id')::regclass
+               AND c.relnamespace='public'::regnamespace AND s.seqincrement=1 AND NOT s.seqcycle",
+        )
+        .bind(format!("public.{legacy}"))
+        .fetch_one(&mut *source)
+        .await
+        .with_context(|| format!("missing or altered {legacy} sequence"))?;
+        let query = format!(
+            "SELECT greatest(last_value + is_called::int,
+            (SELECT max(id)+1 FROM ONLY public.{legacy})) FROM {sequence}"
+        );
+        let next = sqlx::query_scalar(&query)
+            .fetch_one(&mut *source)
+            .await
+            .with_context(|| format!("cannot read {legacy} sequence"))?;
+        floors.insert(target, next);
+    }
+    Ok(floors)
+}
+
 // RESTART rewrites sequence storage transactionally. Do it before the first trigger
 // calls nextval as well as after explicit IDs land, so a late failure rolls back both.
-pub async fn restart(conn: &mut PgConnection) -> Result<()> {
+pub async fn restart(conn: &mut PgConnection, floors: &Floors) -> Result<()> {
     for (table, column) in OWNERS {
-        let sql = format!("SELECT greatest(1, max({column}) + 1) FROM public.{table}");
+        // A departed membership keeps its ID in the thread archive, which rejects a reused one.
+        let departed = if *table == "memory_thread_members" {
+            ", (SELECT max(member_id) + 1 FROM public.memory_thread_archive)"
+        } else {
+            ""
+        };
+        let sql = format!("SELECT greatest(1, max({column}) + 1{departed}) FROM public.{table}");
         let next = sqlx::query_scalar::<_, i64>(&sql)
             .fetch_one(&mut *conn)
             .await
             .with_context(|| format!("cannot advance {table}.{column}"))?;
+        let next = next.max(floors.get(table).copied().unwrap_or(1));
         let restart = format!("ALTER SEQUENCE public.{table}_{column}_seq RESTART WITH {next}");
         sqlx::query(&restart)
             .execute(&mut *conn)

@@ -7,13 +7,12 @@ mod vault_room;
 pub use postgres::{PgHouse, postgres_house_id};
 pub use vault_room::VaultHouse;
 
-use chrono::Utc;
+pub use dispatch_context::{RoomIdentity, validate};
 use failure_map::refuse;
 use hearth::Transition;
-use hearth_ids::{OperatorKey, RoomKey};
 use protocol::{
-    ClientCommand, ClientEnvelope, Failure, FailureClass, PROTOCOL_VERSION, RecallHit,
-    ServerResponse, commands::memory::RecallQuery,
+    ClientCommand, ClientEnvelope, Failure, FailureClass, RecallHit, ServerResponse,
+    commands::memory::RecallQuery,
 };
 
 type F<T> = Result<T, Failure>;
@@ -22,55 +21,9 @@ const _: () =
     assert!(presence::PRESENCE_MAX_CLOSE_BODY_BYTES == origami::boats::PAPER_BOAT_MAX_BODY_BYTES);
 
 #[derive(Clone)]
-pub struct RoomIdentity {
-    pub room: RoomKey,
-    pub operator: Option<OperatorKey>,
-}
-
-#[derive(Clone)]
 pub enum HouseBackend {
     Postgres(PgHouse),
     Vault(VaultHouse),
-}
-
-/// A missing wire operator never changes the authority attached by the host.
-pub fn validate(identity: &RoomIdentity, frame: &ClientEnvelope) -> F<()> {
-    let meta = &frame.meta;
-
-    if frame.version != PROTOCOL_VERSION {
-        return Err(refuse(
-            FailureClass::InvalidInput,
-            "unsupported_version",
-            "Unsupported House protocol version",
-        ));
-    }
-    if meta.room != identity.room || (meta.operator.is_some() && meta.operator != identity.operator)
-    {
-        return Err(refuse(
-            FailureClass::Forbidden,
-            "identity_mismatch",
-            "Command does not belong to this room and operator",
-        ));
-    }
-    if meta.max_hops == 0 {
-        return Err(refuse(
-            FailureClass::PreconditionFailed,
-            "hop_limit",
-            "Command hop limit reached",
-        ));
-    }
-    if meta
-        .expires_at
-        .is_some_and(|expiry| expiry.as_utc() <= Utc::now())
-    {
-        return Err(refuse(
-            FailureClass::Timeout,
-            "expired",
-            "Command has expired",
-        ));
-    }
-
-    Ok(())
 }
 
 impl HouseBackend {
@@ -97,6 +50,7 @@ impl HouseBackend {
                 } else {
                     let bound = u16::try_from(limit).map_err(failure_map::storage)?;
                     self.recall(&RecallQuery {
+                        include_neighbors: false,
                         query: query.clone(),
                         limit: std::num::NonZeroU16::new(bound),
                     })

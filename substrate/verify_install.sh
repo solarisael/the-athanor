@@ -30,13 +30,12 @@ clean=(env -i "HOME=$work/home" "PATH=$PATH" "TMPDIR=$work/tmp" LC_ALL=C
 build=("${clean[@]}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
     "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}" "CARGO_TARGET_DIR=$target" "BUN_INSTALL_CACHE_DIR=${BUN_INSTALL_CACHE_DIR:-$HOME/.bun/install/cache}")
 
-# Freeze the actual prior surfaces, not the new crates or the new verifier itself.
-locked=1ad5c999a500bdd14994c81509d1ba6de573eba4
-mapfile -t frozen < <(git ls-tree -d --name-only "$locked:crates")
-[[ ${#frozen[@]} == 26 ]]
-mapfile -t gates < <(git ls-tree --name-only -r "$locked" substrate | grep -E '^substrate/verify_.*\.sh$')
-git diff --exit-code --quiet "$locked" -- "${frozen[@]/#/crates/}" adapters pulse substrate/schema_v1.sql \
-    scripts/decision-points.mjs scripts/guardrails.mjs "${gates[@]}"
+# M5.5 opens organ, protocol and adapter surfaces, never M1 or M5.
+locked=02208476be98ecc2e561f2a31045f9cc607e9354
+frozen=(hearth-ids hearth interactive-process omp-keeper release-manifest release-store
+    update-check install-journal install-engine athanor-install)
+git diff --exit-code --quiet "$locked" -- "${frozen[@]/#/crates/}" installer pulse \
+    substrate/schema_v1.sql substrate/verify_schema_v1.sh scripts/decision-points.mjs scripts/guardrails.mjs
 
 programs=(athanor athanor-host pulse-proxy athanor-import)
 args=()

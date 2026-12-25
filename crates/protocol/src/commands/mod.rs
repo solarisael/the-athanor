@@ -1,9 +1,15 @@
 //! Internally-tagged wire command union: impossible cross-command field contamination,
 //! zero `RawClientCommand` 32-Option bags, zero `serde_json::Value` payloads.
 
+pub mod commons;
+pub mod continuity;
 pub mod hallway;
+pub mod library;
+pub mod magic;
 pub mod memory;
 pub mod planes;
+pub mod quests;
+pub mod research;
 pub mod runtime;
 
 use crate::SubscriptionTopic;
@@ -15,6 +21,12 @@ use std::num::NonZeroU16;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientCommand {
+    Commons(commons::Command),
+    Continuity(continuity::Command),
+    Library(library::Command),
+    Magic(magic::Command),
+    Quests(quests::Command),
+    Research(research::Command),
     RecallQuery(memory::RecallQuery),
     RememberWrite(memory::RememberWrite),
     AmendMemory(memory::AmendMemory),
@@ -66,7 +78,19 @@ pub struct CastEvidence {
 impl ClientCommand {
     /// Receipt subscribers see the mutation family, not the supporting evidence.
     /// Chat and recall publish their own projections.
-    pub const fn receipt_operation(&self) -> Option<&'static str> {
+    pub fn receipt_operation(&self) -> Option<&'static str> {
+        match self {
+            Self::Commons(command) => command.receipt_operation(),
+            Self::Continuity(command) => command.receipt_operation(),
+            Self::Library(command) => command.receipt_operation(),
+            Self::Magic(command) => command.receipt_operation(),
+            Self::Quests(command) => command.receipt_operation(),
+            Self::Research(command) => command.receipt_operation(),
+            _ => self.core_receipt(),
+        }
+    }
+
+    fn core_receipt(&self) -> Option<&'static str> {
         match self {
             Self::RecallQuery(_)
             | Self::PrepareContext { .. }
@@ -76,6 +100,12 @@ impl ClientCommand {
             Self::RememberWrite(_) => Some("remember_write"),
             Self::AmendMemory(_) => Some("amend_memory"),
             Self::CanonWrite(_) => Some("canon_write"),
+            _ => self.plane_receipt(),
+        }
+    }
+
+    fn plane_receipt(&self) -> Option<&'static str> {
+        match self {
             Self::HallwayPost(_) => Some("hallway_post"),
             Self::HallwayKnockCreate(_) => Some("hallway_knock_create"),
             Self::HallwayKnockStep(_) => Some("hallway_knock_step"),
@@ -86,6 +116,7 @@ impl ClientCommand {
             Self::SpellCastRecord(_) | Self::SpellCastEvidence { .. } => Some("spell_cast_record"),
             Self::WorkerStep(_) => Some("worker_step"),
             Self::SpiritStep(_) => Some("spirit_step"),
+            _ => None,
         }
     }
 }

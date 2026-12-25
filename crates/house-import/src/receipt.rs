@@ -9,7 +9,9 @@ pub struct ImportReceipt {
     source_identity: String,
     target_identity: String,
     map_sha256: String,
+    ignored_extra_tables: Vec<catalog::ExtraTable>,
     source: Tables,
+    source_next_ids: sequences::Floors,
     target: Tables,
     archived: BTreeMap<String, BTreeMap<String, i64>>,
     sequences: BTreeMap<String, sequences::Watermark>,
@@ -30,6 +32,8 @@ impl ImportReceipt {
         source_identity: String,
         target_identity: String,
         source: Tables,
+        ignored_extra_tables: Vec<catalog::ExtraTable>,
+        source_next_ids: sequences::Floors,
     ) -> Result<Self> {
         let mut target = measure(conn, catalog::TARGET).await?;
         target.extend(measure(conn, catalog::SNAPSHOT).await?);
@@ -56,7 +60,9 @@ impl ImportReceipt {
             source_identity,
             target_identity,
             map_sha256: stage::digest(),
+            ignored_extra_tables,
             source,
+            source_next_ids,
             target,
             archived,
             sequences: sequences::measure(conn).await?,
@@ -66,8 +72,17 @@ impl ImportReceipt {
 
     pub async fn checkpoint(&self, conn: &mut PgConnection, replay: bool) -> Result<()> {
         if replay {
-            let matches = sqlx::query_scalar::<_, bool>("SELECT count(*)=1 AND bool_and(singleton IS TRUE AND receipt IS NOT DISTINCT FROM $1::jsonb) FROM public.import_checkpoint")
-                .bind(Json(self)).fetch_one(conn).await.context("cannot verify import checkpoint")?;
+            // Extra tables belong to other programs. Their changes cannot invalidate this import.
+            let matches = sqlx::query_scalar::<_, bool>(
+                "SELECT count(*)=1 AND bool_and(singleton IS TRUE
+                    AND receipt - 'ignored_extra_tables'
+                        IS NOT DISTINCT FROM $1::jsonb - 'ignored_extra_tables')
+                FROM public.import_checkpoint",
+            )
+            .bind(Json(self))
+            .fetch_one(conn)
+            .await
+            .context("cannot verify import checkpoint")?;
 
             ensure!(
                 matches,
@@ -96,7 +111,7 @@ pub async fn measure(conn: &mut PgConnection, names: &'static str) -> Result<Tab
     for rel in names.split_whitespace() {
         let sql = format!(
             "SELECT {FINGERPRINT} FROM
-            (SELECT sha256(convert_to(to_jsonb(r)::text,'UTF8')) h FROM {rel} r) hashes"
+            (SELECT sha256(convert_to(to_jsonb(r)::text,'UTF8')) h FROM ONLY {rel} r) hashes"
         );
         let fingerprint = sqlx::query_as(&sql)
             .fetch_one(&mut *conn)

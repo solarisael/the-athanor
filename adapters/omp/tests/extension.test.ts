@@ -10,7 +10,7 @@ import { catalog } from "../../core/src/catalog.ts";
 const entry = resolve(import.meta.dir, "../index.ts");
 
 test("OMP runs the House hooks and dispatches catalog tools after a rejected call", async () => {
-  const { SANDBOX_URL, SANDBOX_TOKEN, ATHANOR_URL, ATHANOR_TOKEN } = process.env;
+  const { SANDBOX_URL, SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_TOKEN } = process.env;
 
   if (!SANDBOX_URL || !SANDBOX_TOKEN || ATHANOR_URL !== SANDBOX_URL || ATHANOR_TOKEN !== SANDBOX_TOKEN) {
     throw new Error("Run the OMP integration through substrate/verify_doors.sh");
@@ -53,9 +53,21 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
 
     const mode = await invoke("orihon_mode", { mode: "log" });
     expect(mode.details).toEqual({ type: "orihon_mode_set", mode: "log" });
+
+    const state = await invoke("room_state", {});
+    expect(state.details).toMatchObject({ type: "library", action: "room_state_read", state: { room: "study" } });
+
+    const boat = { body: "The OMP lamp is trimmed." };
+
+    if (SANDBOX_MODE === "vault") {
+      await expect(invoke("sleep", boat)).rejects.toThrow("postgres_required");
+    } else {
+      await invoke("sleep", boat);
+      expect((await invoke("wake", {})).details).toMatchObject({ type: "continuity", action: "wake", boat });
+    }
     await runner.emit({ type: "agent_end", messages: [] });
     expect(session.getEntries().at(-1)).toMatchObject({
-      type: "custom", customType: "athanor.turn", data: { context: "Live", calls: 3, orihon: "log" },
+      type: "custom", customType: "athanor.turn", data: { context: "Live", calls: SANDBOX_MODE === "vault" ? 5 : 6, orihon: "log" },
     });
   } finally {
     await runner.emit({ type: "session_shutdown" });

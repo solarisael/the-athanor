@@ -72,6 +72,22 @@ CREATE TABLE IF NOT EXISTS hallway_members (
     PRIMARY KEY (hallway, room)
 );
 
+-- Creation names who may join. An invitation alone cannot read or post.
+CREATE TABLE IF NOT EXISTS hallway_invitations (
+    hallway TEXT NOT NULL REFERENCES hallway_channels(hallway),
+    room TEXT NOT NULL REFERENCES spirits(room) ON UPDATE CASCADE,
+    PRIMARY KEY (hallway, room)
+);
+
+-- The last message a room acknowledged in each thread. '' holds unthreaded messages.
+CREATE TABLE IF NOT EXISTS hallway_read_positions (
+    hallway TEXT NOT NULL REFERENCES hallway_channels(hallway),
+    room TEXT NOT NULL REFERENCES spirits(room) ON UPDATE CASCADE,
+    thread TEXT NOT NULL,
+    sequence BIGINT NOT NULL,
+    PRIMARY KEY (hallway, room, thread)
+);
+
 CREATE TABLE IF NOT EXISTS hallway_messages (
     sequence BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     hallway TEXT NOT NULL REFERENCES hallway_channels(hallway),

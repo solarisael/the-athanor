@@ -3,13 +3,23 @@ import { z } from "zod/v4";
 const kebab = z.string().regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
 export const slug = kebab.max(128);
 export const room = kebab.max(64).refine(key => key !== "house" && key !== "all", "Reserved room key");
+export const commonsOrRoom = z.union([z.literal("house"), room]);
 export const operator = z.string().max(64).regex(/^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/);
 export const uuid = z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
 export const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 export const positiveId = z.int().positive();
+export const nonnegative = z.int().nonnegative();
+export const nonzeroU16 = z.int().min(1).max(65_535);
+export const calendarDate = z.iso.date().refine(date => !date.startsWith("0000"));
 export const topic = z.enum(["recall", "receipts", "chat"]);
 export const orihonMode = z.enum(["off", "log", "fold"]);
 export const castPhase = z.enum(["running", "retrying", "delivered", "degraded", "refused"]);
+export const castHonesty = z.enum(["primary", "disclosed_fallback", "unverifiable", "silent_fallback"]);
+export const verdict = z.enum(["met", "rejected", "not_applicable"]);
+export const reviewState = z.enum(["pending", "curio", "promoted", "dismissed"]);
+export const questState = z.enum(["draft", "offered", "claimed", "submitted", "refused", "settled", "abandoned"]);
+export const lessonFamily = z.enum(["coding", "project", "writing", "design", "audio"]);
+export const designDocType = z.enum(["token", "component", "contract", "guideline"]);
 
 // Rust trims Unicode White_Space (including U+0085, excluding U+FEFF), not JS whitespace.
 function trimText(value: string): string {
@@ -54,9 +64,9 @@ const rememberFields = z.strictObject({
     title: text(240),
     body: text(65_536),
     scope: visibilityScope.optional(),
-    event_date: z.iso.date().refine(date => !date.startsWith("0000")).nullish(),
+    event_date: calendarDate.nullish(),
     supersedes: positiveId.nullish(),
-    family: z.enum(["coding", "project", "writing", "design", "audio"]).optional(),
+    family: lessonFamily.optional(),
     slug: slug.optional(),
     tags: z.array(slug).optional(),
     project: slug.optional(),
@@ -91,7 +101,7 @@ export const remember = rememberFields.refine((value): value is Remember => {
 export const cast = z.strictObject({
     cast_id: uuid,
     spell_id: slug,
-    honesty: z.enum(["primary", "disclosed_fallback", "unverifiable", "silent_fallback"]),
+    honesty: castHonesty,
     phase: castPhase.exclude(["running", "retrying"]),
     bounces: z.int32().nonnegative(),
     target_digest: sha256,
@@ -114,3 +124,75 @@ export const evidence = z.strictObject({
         z.strictObject({ status: z.literal("passed"), findings_sampled: z.uint32(), clean_sampled: z.uint32() }),
     ]),
 });
+
+// Design values are any JSON. z.json() is recursive and would put $ref in tool schemas.
+export const designFields = z.record(z.string(), z.unknown());
+
+export const lessonTrigger = z.strictObject({
+    condition: z.string().array().optional(),
+    ast_condition: z.string().array().optional(),
+    trigger_scope: z.union([z.enum(["text", "tool"]), z.strictObject({ named_tool: slug })]).array().optional(),
+    language_keys: slug.array().optional(),
+    urgency: z.enum(["block", "remind"]).optional(),
+    repeat_cooldown_secs: z.uint32().positive().nullish(),
+});
+
+// Omitted keys inherit the House page. The Host refuses null.
+export const spellbookPage = z.strictObject({
+    version: nonnegative.max(255).optional(),
+    collective: z.string().optional(),
+    collectiveAliases: z.string().array().optional(),
+    spellbookAliases: z.string().array().optional(),
+    guide: z.string().optional(),
+    familiars: z.strictObject({
+        id: slug,
+        name: text(160),
+        aliases: text(160).array().optional(),
+        lane: z.enum(["smol-scout", "smol-executor", "tester", "verifier"]),
+        ompAgent: slug.optional(),
+        modelRole: text(160).optional(),
+        description: text(8_192),
+        temperament: z.string().optional(),
+        appearance: z.string().optional(),
+    }).array().optional(),
+});
+
+/** Schemas cross the wire as JSON text, bounded only on the way in. */
+export function spellDefinition<S extends z.ZodType<string>>(json: S) {
+    return z.strictObject({
+        id: slug,
+        version: text(128),
+        class: z.enum(["map-reduce", "stateful-workflow"]),
+        purpose: text(4_096),
+        gitSha: z.string().nullish(),
+        inputsSchema: json.nullish(),
+        roles: z.record(slug, z.strictObject({
+            tier: slug,
+            tools: text(128).array(),
+            promptFile: text(1_024),
+            unit: text(128).nullish(),
+            maxFindingsPerTarget: z.uint32().nullish(),
+            description: text(4_096).nullish(),
+        })),
+        reportSchema: json.nullish(),
+        proofCheckers: z.enum(["file-quote", "command-repro", "browser-walk", "repo-diff"]).array(),
+        evalSuite: text(1_024).nullish(),
+        aliases: slug.array().optional(),
+        bounceCap: z.uint32(),
+    });
+}
+
+export function evalScorecard<S extends z.ZodType<string>>(json: S) {
+    return z.strictObject({
+        fidelityOk: z.boolean(),
+        coverageOk: z.boolean(),
+        fallbackOk: z.boolean(),
+        trials: z.uint32(),
+        minTrials: z.uint32(),
+        recallBps: z.uint32(),
+        baseRecallBps: z.uint32(),
+        fpBps: z.uint32(),
+        baseFpBps: z.uint32(),
+        evidence: json,
+    });
+}

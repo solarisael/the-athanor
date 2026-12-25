@@ -1,0 +1,13 @@
+[package]
+name = "dispatch-commons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dispatch-context = { path = "../dispatch-context" }
+hearth-ids = { path = "../hearth-ids" }
+lessons = { path = "../lessons" }
+origami = { path = "../origami" }
+protocol = { path = "../protocol" }
+sqlx.workspace = true

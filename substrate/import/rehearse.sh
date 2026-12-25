@@ -19,7 +19,10 @@ for f in "$work"/substrate/migrations/*.sql; do
     source_db -c "INSERT INTO schema_migrations(version) VALUES ($((10#${version%%_*}))) ON CONFLICT DO NOTHING"
 done
 [[ $(source_db -c 'SELECT count(*) FROM schema_migrations WHERE version BETWEEN 1 AND 53') == 53 ]]
-for f in substrate/import/fixture/*.sql; do source_db -1 -f "$f" >/dev/null; done
+source_db -c "SELECT format('%I.%I',schemaname,tablename) FROM pg_tables
+    WHERE schemaname NOT IN ('pg_catalog','information_schema')" >"$work/legacy_tables"
+[[ $(wc -l <"$work/legacy_tables") == 88 ]]
+for f in substrate/import/fixture/*.sql substrate/import/extra.sql; do source_db -1 -f "$f" >/dev/null; done
 source_db <<'SQL'
 CREATE ROLE legacy_reader LOGIN;
 GRANT pg_read_all_data TO legacy_reader;
@@ -51,6 +54,26 @@ refuse() {
 ATHANOR_IMPORT_SOURCE_URL=$SANDBOX_PG_URL refuse 'same database'
 ATHANOR_IMPORT_SOURCE_URL=${SANDBOX_PG_URL/postgres@/postgres:import-secret@} refuse 'same database'
 
+# Each House table is required, whatever else shares the database.
+admin=${SANDBOX_PG_URL/\/postgres\?/\/template1?}
+"${psql_cmd[@]}" "$admin" -c 'CREATE DATABASE incomplete TEMPLATE legacy'
+incomplete_db() { "${psql_cmd[@]}" "${legacy/\/legacy\?/\/incomplete?}" "$@"; }
+refuse_incomplete() {
+    ATHANOR_IMPORT_SOURCE_URL=${ATHANOR_IMPORT_SOURCE_URL/\/legacy\?/\/incomplete?} refuse "$1"
+}
+while IFS=. read -r schema table; do
+    label=$schema.$table
+    expected="missing legacy table ${label#public.};"
+    # The migration ledger is checked first and has its own refusal.
+    [[ $table != schema_migrations ]] || expected='cannot read legacy migration ledger'
+
+    incomplete_db -c "ALTER TABLE $schema.$table RENAME TO absent"
+    refuse_incomplete "$expected"
+    incomplete_db -c "ALTER TABLE $schema.absent RENAME TO $table"
+done <"$work/legacy_tables"
+incomplete_db -c 'DROP TABLE thread_event_archive'
+refuse_incomplete 'missing legacy table thread_event_archive;'
+
 target_db -c "INSERT INTO operators(operator_key,display_name) VALUES ('occupied','Not empty')"
 refuse 'non-empty target table'
 refuse 'non-empty target table' --idempotent
@@ -64,6 +87,16 @@ target_db -c 'ALTER TABLE memories DROP CONSTRAINT proof_failure'
 "$importer" >"$work/receipt.json"
 refuse 'non-empty target'
 "$importer" --idempotent >"$work/replay.json"
+# The other programs keep working. Their new rows change the report, not the verified import.
+source_db -c "INSERT INTO gym_walk_ledger VALUES ('2025-09-01')"
+"$importer" --idempotent >"$work/busy.json"
+source_db -c 'DELETE FROM gym_walk_ledger'
+# legacy_reader logs every statement: an extra table is counted and otherwise untouched.
+grep -Eq 'SELECT count\(\*\) FROM ONLY public\.discord_messages$' "$work/pg.log"
+if grep -F 'discord_messages' "$work/pg.log" | grep -Ev 'SELECT count\(\*\) FROM ONLY public\.discord_messages$' >&2; then
+    echo 'importer read an extra table' >&2
+    exit 1
+fi
 python3 substrate/import/receipt.py
 for f in substrate/import/check/*.sql; do target_db -1 -f "$f" >/dev/null; done
 [[ $(snapshot) == "$before" ]]
@@ -71,7 +104,6 @@ grep -Eiq 'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY' "$work/pg.log"
 
 # The frozen probe deliberately writes synthetic rows. Run it on a physical
 # database clone of the imported state to keep Host startup and IDs pristine.
-admin=${SANDBOX_PG_URL/\/postgres\?/\/template1?}
 "${psql_cmd[@]}" "$admin" -c 'CREATE DATABASE guard_probe TEMPLATE postgres'
 probe=${SANDBOX_PG_URL/\/postgres\?/\/guard_probe?}
 DATABASE_URL=$probe python3 substrate/verify_installed.py
@@ -86,4 +118,4 @@ next=$(target_db -c 'SELECT max(id)+1 FROM memories')
 target_db -c "ALTER SEQUENCE memories_id_seq RESTART WITH $next"
 "$importer" --idempotent >"$work/replay.json"
 [[ $(snapshot) == "$before" ]]
-echo 'Import: 53 migrations, read-only source, rollback, refusal, verified replay and guards passed'
+echo 'Import: 53 migrations, 88 required and 8 extra tables, read-only source, rollback, refusal, verified replay and guards passed'

@@ -5,6 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dispatch-context = { path = "../dispatch-context" }
+dispatch-commons = { path = "../dispatch-commons" }
+dispatch-continuity = { path = "../dispatch-continuity" }
+dispatch-library = { path = "../dispatch-library" }
+dispatch-magic = { path = "../dispatch-magic" }
+dispatch-quests = { path = "../dispatch-quests" }
+dispatch-research = { path = "../dispatch-research" }
+anamnesis = { path = "../anamnesis" }
+memory-threads = { path = "../memory-threads" }
 akasha = { path = "../akasha" }
 chrono = { workspace = true, features = ["clock"] }
 docket = { path = "../docket" }

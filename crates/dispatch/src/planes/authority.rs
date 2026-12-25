@@ -1,7 +1,6 @@
 use super::{PgHouse, Reply, Response, refuse, storage};
-use docket::{Actor, Docket, Receipt, Request};
 use hearth::machines::restart::RestartEvent;
-use hearth_ids::{NonEmptyText, PositiveId, Sha256Hex, UuidLower};
+use hearth_ids::{NonEmptyText, Sha256Hex, UuidLower};
 use hmac::{Hmac, Mac};
 use protocol::{
     Failure, FailureClass,
@@ -124,64 +123,33 @@ pub(super) async fn restart(house: &PgHouse, id: UuidLower, action: &RestartActi
     })
 }
 
-pub(super) async fn quest(
-    house: &PgHouse,
-    id: UuidLower,
-    action: &DocketAction,
-    review_attempt: Option<PositiveId>,
-) -> Reply {
+pub(crate) async fn quests(house: &PgHouse, ctx: &dispatch_context::Context<'_>) -> Reply {
+    use protocol::ClientCommand as C;
     let session = NonEmptyText::parse(house.claims.instance.to_string()).map_err(storage)?;
     let capability = NonEmptyText::parse(house.token(DOCKET)?).map_err(storage)?;
-    let retry_key = NonEmptyText::parse(id.into_inner().to_string()).map_err(storage)?;
-    let actor = Actor {
-        room: &house.identity.room,
+    let authority = dispatch_quests::Authority {
         session: &session,
         capability: &capability,
+        leases: &house.claims.attempts,
     };
-    let mut request = Request {
-        actor,
-        retry_key: &retry_key,
-        lease_token: None,
-        review_attempt,
-    };
-    let mut attempts = house.claims.attempts.lock().await;
-
-    let mut attempt_id = review_attempt.map(PositiveId::get);
-    let mut quest_id = match action {
-        DocketAction::PostQuest { .. } => None,
-        DocketAction::Submit {
+    match &ctx.frame.command {
+        C::Quests(command) => dispatch_quests::execute(ctx, &authority, command)
+            .await
+            .map(Response::Quests),
+        C::Docket(action) => dispatch_quests::docket(ctx, &authority, action, None).await,
+        C::DocketSettleItem {
             quest_id,
-            attempt_id: id,
-            ..
+            item_id,
+            verdict,
+            attempt_id,
         } => {
-            attempt_id = Some(id.get());
-            request.lease_token = attempts.get(&id.get());
-            Some(quest_id.get())
+            let action = DocketAction::SettleItem {
+                quest_id: *quest_id,
+                item_id: *item_id,
+                verdict: *verdict,
+            };
+            dispatch_quests::docket(ctx, &authority, &action, Some(*attempt_id)).await
         }
-        DocketAction::Claim { quest_id }
-        | DocketAction::Abandon { quest_id, .. }
-        | DocketAction::SettleItem { quest_id, .. } => Some(quest_id.get()),
-    };
-    let (receipt, changes) = Docket::new(&house.pool)
-        .execute_with_transitions(&request, action)
-        .await
-        .map_err(storage)?;
-
-    match receipt {
-        Receipt::Posted(id) => quest_id = Some(id),
-        Receipt::Claimed(claim) => {
-            attempt_id = Some(claim.attempt_id);
-            if let Some(token) = claim.lease_token() {
-                attempts.insert(claim.attempt_id, token.clone());
-            }
-        }
-        Receipt::Submitted(_) | Receipt::Abandoned(_) | Receipt::Reviewed { .. } => {}
+        _ => Err(super::invalid_state()),
     }
-    drop(attempts);
-    house.record(&changes).await?;
-
-    Ok(Response::Docket {
-        quest_id: quest_id.ok_or_else(super::invalid_state)?,
-        attempt_id,
-    })
 }

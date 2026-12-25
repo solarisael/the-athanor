@@ -74,11 +74,11 @@ async fn retirement_fences_records_and_canon_requires_a_known_reader(
     };
 
     assert_eq!(
-        canon::read(&pool, &actor("reader"), Lookup::Name(&request.name)).await?[0].id,
+        canon::read(&pool, &actor("reader"), Lookup::Name(&request.name), false).await?[0].id,
         entity.get()
     );
     assert!(
-        canon::read(&pool, &actor("unknown"), Lookup::Name(&request.name))
+        canon::read(&pool, &actor("unknown"), Lookup::Name(&request.name), false)
             .await?
             .is_empty()
     );
@@ -89,7 +89,11 @@ async fn retirement_fences_records_and_canon_requires_a_known_reader(
     };
     let (_, receipt) = begin_step(&pool, &a, &step).await?.commit().await?;
     assert_eq!(receipt.unwrap().to, "retired");
-    assert!(canon::read(&pool, &a, Lookup::Id(entity)).await?.is_empty());
+    assert!(
+        canon::read(&pool, &a, Lookup::Id(entity), false)
+            .await?
+            .is_empty()
+    );
     assert!(remember::amend(&pool, &a, &change).await.is_err());
     assert!(remember::archive(&pool, &a, memory).await.is_err());
     assert!(
@@ -102,7 +106,7 @@ async fn retirement_fences_records_and_canon_requires_a_known_reader(
     step.event = SpiritEvent::Reopen;
     begin_step(&pool, &a, &step).await?.commit().await?;
     assert_eq!(
-        canon::read(&pool, &a, Lookup::Id(entity)).await?[0].id,
+        canon::read(&pool, &a, Lookup::Id(entity), false).await?[0].id,
         entity.get()
     );
     remember::amend(&pool, &a, &change).await?;
@@ -254,7 +258,7 @@ async fn canon_hides_private_successors(pool: PgPool) -> Result<(), Error> {
     );
     let old = id(canon::write(&pool, Authority::Room(&a), &request).await?.0);
     assert_eq!(
-        canon::read(&pool, &b, Lookup::Name(&text("river"))).await?[0].id,
+        canon::read(&pool, &b, Lookup::Name(&text("river")), false).await?[0].id,
         old.get()
     );
     request.name = text("RIVER");
@@ -273,14 +277,18 @@ async fn canon_hides_private_successors(pool: PgPool) -> Result<(), Error> {
         Err(Error::Refused(_))
     ));
     assert_eq!(
-        canon::read(&pool, &b, Lookup::Id(old)).await?[0].superseded_by,
+        canon::read(&pool, &b, Lookup::Id(old), false).await?[0].superseded_by,
         None
     );
     assert_eq!(
-        canon::read(&pool, &a, Lookup::Id(old)).await?[0].superseded_by,
+        canon::read(&pool, &a, Lookup::Id(old), false).await?[0].superseded_by,
         Some(new.get())
     );
-    assert!(canon::read(&pool, &b, Lookup::Id(new)).await?.is_empty());
+    assert!(
+        canon::read(&pool, &b, Lookup::Id(new), false)
+            .await?
+            .is_empty()
+    );
     assert!(
         canon::archive(&pool, Authority::Room(&b), new)
             .await
@@ -288,7 +296,7 @@ async fn canon_hides_private_successors(pool: PgPool) -> Result<(), Error> {
     );
     canon::archive(&pool, Authority::Room(&a), new).await?;
     assert!(
-        canon::read(&pool, &a, Lookup::Name(&request.name))
+        canon::read(&pool, &a, Lookup::Name(&request.name), false)
             .await?
             .is_empty()
     );

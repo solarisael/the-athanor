@@ -65,15 +65,42 @@ pub enum SubscriptionTopic {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecallHit {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub neighbors: Vec<ThreadNeighbor>,
     pub id: String,
     pub title: String,
     pub excerpt: String,
     pub score: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadNeighbor {
+    pub thread: String,
+    pub direction: Direction,
+    pub neighbor_id: PositiveId,
+    pub title: String,
+    pub excerpt: String,
+    pub authority_state: hearth::machines::authority::RecordAuthority,
+    pub superseded_by: Option<PositiveId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Previous,
+    Next,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerResponse {
+    Commons(crate::commands::commons::Reply),
+    Continuity(crate::commands::continuity::Reply),
+    Library(crate::commands::library::Reply),
+    Magic(crate::commands::magic::Reply),
+    Quests(crate::commands::quests::Reply),
+    Research(crate::commands::research::Reply),
     Health {
         host_api: u16,
         schema_version: u16,

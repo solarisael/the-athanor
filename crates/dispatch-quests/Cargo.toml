@@ -1,0 +1,13 @@
+[package]
+name = "dispatch-quests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dispatch-context = { path = "../dispatch-context" }
+docket = { path = "../docket" }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+tokio.workspace = true

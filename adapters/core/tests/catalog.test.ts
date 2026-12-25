@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { catalog, clientCommand, parseTool, type ClientCommand } from "../src/catalog.ts";
+import { organArgs, organCommands, type OrganTool } from "./organ-commands.ts";
 
 const uuid = "abcde123-0000-0000-0000-000000000001";
 const digest = "ac".repeat(32);
@@ -16,7 +17,7 @@ const evidence = {
 } as const;
 
 const commands: Record<string, ClientCommand> = {
-    recall: { type: "recall_query", query: "beacon", limit: 3 },
+    recall: { type: "recall_query", query: "beacon", limit: 3, include_neighbors: true },
     remember: { type: "remember_write", ...memory },
     amend_memory: { type: "amend_memory", target_id: 401, changed: "Lamp repaired" },
     canon_write: { type: "canon_write", owner: "house", entity_type: "building", name: "Tower", summary: "Light", scope: { scope: "company" } },
@@ -37,7 +38,12 @@ const commands: Record<string, ClientCommand> = {
     worker_step: { type: "worker_step", instance_id: uuid, event: "bind_session" },
     spirit_step: { type: "spirit_step", target_room: "study", event: "reopen" },
     prepare_context: { type: "prepare_context", query: "torch", max_bytes: 2048 },
+    ...organCommands,
 };
+
+test("every catalog tool has a checked Host command", () => {
+    expect(Object.keys(commands).sort()).toEqual(catalog.map(tool => tool.name).sort());
+});
 
 for (const [name, expected] of Object.entries(commands)) {
     test(`${name} issues the Host command and refuses tag injection`, () => {
@@ -112,6 +118,43 @@ test("terminal casts require compatible honesty and strictly tagged verifier obs
         { covered: 2 ** 32 }, { findings: -1 }, { verdict: "met" }, { verifier: { status: "passed" } },
         { verifier: { status: "failed", clean_sampled: 0 } }, { verifier: { ...evidence.verifier, override: true } },
     ]) expect(() => parseTool("spell_cast_evidence", { cast, evidence: { ...evidence, ...change } })).toThrow();
+});
+
+test("organ tools refuse half-formed writes, mixed modes and authority the House never grants", () => {
+    const refused: [OrganTool, Record<string, unknown>][] = [
+        ["sleep", { body: "é".repeat(40_000) }],
+        ["anamnesis", { query: undefined }],
+        ["anamnesis_write", { ramp: undefined }],
+        ["anamnesis_write", { operation: "append_rep" }],
+        ["thread_memories", { memory_ids: [] }],
+        ["canon_read", { selector: { by: "id", name: "Tower" } }],
+        ["spellbook_write", { scope: "house" }],
+        ["spellbook_write", { page: { version: 1, guide: null } }],
+        ["set_room_state", { embodied_spirit: undefined }],
+        ["hallway_create", { allowed_rooms: [] }],
+        ["hallway_read", { after: 3 }],
+        ["lessons", { family: "project" }],
+        ["update_lesson", { patch: {} }],
+        ["giga_promote_memory", { target: { kind: "coding_lesson", title: "Tide", body: "Turned" } }],
+        ["orihon", { mode: "range" }],
+        ["orihon", { mode: "unfold", level: 1, first: 0, start: 0 }],
+        ["quest_report", { report: { kind: "progress", body: "Lit", lease_token: digest } }],
+        ["spell_upsert", { scope: "house" }],
+        ["spell_casts", { limit: 501 }],
+    ];
+
+    for (const [name, change] of refused) {
+        expect(() => parseTool(name, { ...organArgs(name), ...change }), `${name} ${JSON.stringify(change)}`).toThrow();
+    }
+});
+
+test("tools fill the target kind and defaults the wire requires", () => {
+    const target = { title: "Tide", body: "Turned" };
+
+    expect(parseTool("giga_promote_memory", { candidate_id: 1, target })).toEqual({
+        type: "research", action: "giga_promote", candidate_id: 1, target: { kind: "memory", ...target },
+    });
+    expect(parseTool("spell_casts", {})).toEqual({ type: "magic", action: "spell_casts_list", limit: 50 });
 });
 
 test("raw commands cannot mix actions, scopes, events or numeric widths", () => {

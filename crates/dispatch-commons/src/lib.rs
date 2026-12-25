@@ -1,0 +1,33 @@
+//! Hallway access and lesson registry doors.
+//! None of these commands moves a state machine, so nothing here reaches Insula.
+mod halls;
+mod registry;
+
+use dispatch_context::Context;
+use protocol::{
+    Failure,
+    commands::commons::{Command, Reply},
+};
+
+type F<T> = Result<T, Failure>;
+
+/// The caller holds the active operator binding until this returns.
+pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
+    let room = origami::Room {
+        pool: ctx.pool,
+        key: &ctx.actor.room,
+    };
+
+    match command {
+        Command::HallwayCreate(request) => halls::create(&room, request).await,
+        Command::HallwayJoin { hallway } => halls::join(&room, hallway).await,
+        Command::HallwayRead(request) => halls::read(&room, request).await,
+        Command::HallwayInbox {} => halls::inbox(&room).await,
+        Command::HallwayKnockPolicySet { from_room, allow } => {
+            halls::set_knock_policy(&room, from_room, *allow).await
+        }
+        Command::LessonsQuery(request) => registry::query(ctx, request).await,
+        Command::LessonUpdate(request) => registry::update(ctx, request).await,
+        Command::LessonDelete(target) => registry::delete(ctx, target).await,
+    }
+}

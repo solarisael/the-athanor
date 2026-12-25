@@ -69,65 +69,6 @@ pub async fn post(room: &Room<'_>, request_id: UuidLower, post: &HallwayPost) ->
     Ok(message)
 }
 
-/// Fetch a bounded page without acknowledging delivery. `None` selects every thread.
-pub async fn read(
-    room: &Room<'_>,
-    hallway: &Slug,
-    thread: Option<&Slug>,
-    after: i64,
-) -> Result<Vec<Message>> {
-    let mut tx = room.pool.begin().await?;
-    sqlx::query_scalar::<_, String>(
-        "SELECT m.hallway FROM hallway_members m JOIN spirits s ON s.room=m.room
-         WHERE m.hallway=$1 AND m.room=$2 AND s.status='active' FOR SHARE OF m,s",
-    )
-    .bind(hallway.as_str())
-    .bind(room.key.as_str())
-    .fetch_optional(&mut *tx)
-    .await?
-    .context("hallway membership required")?;
-
-    let messages = sqlx::query_as(
-        "SELECT sequence, hallway, from_room, thread, body FROM hallway_messages
-         WHERE hallway=$1 AND ($2::text IS NULL OR thread=$2) AND sequence>$3
-         ORDER BY sequence LIMIT 100",
-    )
-    .bind(hallway.as_str())
-    .bind(thread.map(Slug::as_str))
-    .bind(after)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(messages)
-}
-
-/// Set the authenticated recipient's standing admission for one sender.
-pub async fn set_knock_admission(
-    room: &Room<'_>,
-    sender: &hearth_ids::RoomKey,
-    allow: bool,
-) -> Result<()> {
-    sqlx::query_scalar::<_, String>(
-        "WITH recipient AS (
-             SELECT room FROM spirits WHERE room=$1 AND status='active' FOR SHARE
-         ), revoked AS (
-             DELETE FROM hallway_knock_admission USING recipient
-             WHERE to_room=recipient.room AND from_room=$2 AND NOT $3
-         ), granted AS (
-             INSERT INTO hallway_knock_admission (to_room, from_room)
-             SELECT room,$2 FROM recipient WHERE $3 ON CONFLICT DO NOTHING
-         )
-         SELECT room FROM recipient",
-    )
-    .bind(room.key.as_str())
-    .bind(sender.as_str())
-    .bind(allow)
-    .fetch_optional(room.pool)
-    .await?
-    .context("active recipient required")?;
-    Ok(())
-}
-
 async fn require_admission(tx: &mut sqlx::PgConnection, sender: &str, target: &str) -> Result<()> {
     sqlx::query(
         "SELECT 1 FROM active_hallway_knock_admission

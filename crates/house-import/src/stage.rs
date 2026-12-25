@@ -5,7 +5,7 @@ use lessons::store::Metadata;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, types::Json};
 
-const MAPS: [&str; 7] = [
+const MAPS: [&str; 8] = [
     include_str!("../sql/01.sql"),
     include_str!("../sql/02.sql"),
     include_str!("../sql/03.sql"),
@@ -13,6 +13,7 @@ const MAPS: [&str; 7] = [
     include_str!("../sql/05.sql"),
     include_str!("../sql/06.sql"),
     include_str!("../sql/07.sql"),
+    include_str!("../sql/08.sql"),
 ];
 
 pub fn digest() -> String {
@@ -58,8 +59,9 @@ async fn copy_table(
     target: &mut PgConnection,
     rel: &str,
 ) -> sqlx::Result<()> {
-    let export =
-        format!("COPY (SELECT '{rel}'::text, to_jsonb(r) FROM {rel} r) TO STDOUT (FORMAT binary)");
+    let export = format!(
+        "COPY (SELECT '{rel}'::text, to_jsonb(r) FROM ONLY {rel} r) TO STDOUT (FORMAT binary)"
+    );
     let mut input = source.copy_out_raw(&export).await?;
     let mut output = target
         .copy_in_raw("COPY legacy FROM STDIN (FORMAT binary)")
@@ -73,8 +75,8 @@ async fn copy_table(
     Ok(())
 }
 
-pub async fn apply(target: &mut PgConnection) -> Result<()> {
-    sequences::restart(target).await?;
+pub async fn apply(target: &mut PgConnection, floors: &sequences::Floors) -> Result<()> {
+    sequences::restart(target, floors).await?;
 
     for (index, sql) in MAPS.iter().enumerate() {
         sqlx::raw_sql(sql)
@@ -88,7 +90,7 @@ pub async fn apply(target: &mut PgConnection) -> Result<()> {
         .await
         .context("import violates deferred constraints")?;
     validate_lessons(target).await?;
-    sequences::restart(target).await
+    sequences::restart(target, floors).await
 }
 
 async fn validate_lessons(target: &mut PgConnection) -> Result<()> {

@@ -11,6 +11,18 @@ work = Path(os.environ['SANDBOX_DIR'])
 source = os.environ['ATHANOR_IMPORT_SOURCE_URL']
 target = os.environ['SANDBOX_PG_URL']
 
+# From extra.sql, in byte order. None marks a relation that cannot be read safely.
+EXTRAS = [
+    ('extra_schema.experiment', 1),
+    ('extra_schema.memories', 1),
+    ('extra_schema.notes', 2),
+    ('extra_schema.unbuilt', None),
+    ('public."Bot State; DROP TABLE memories"', 1),
+    ('public.discord_messages', 3),
+    ('public.gym_walk_ledger', 0),
+    ('public.remote_feed', None),
+]
+
 
 def require(condition, message):
     if not condition:
@@ -31,16 +43,12 @@ def fingerprint(rows):
     return {'count': len(hashes), 'sha256': sha256(b''.join(hashes)).hexdigest()}
 
 
-def inventory(url, schemas):
-    tables = query(url, f"""
-        SELECT CASE WHEN schemaname='public' THEN '' ELSE schemaname||'.' END || tablename
-        FROM pg_tables WHERE schemaname IN ({schemas}) AND tablename <> 'import_checkpoint';
-    """)
+def inventory(url, tables):
     result = {}
 
     for name in tables:
         require(all(part.isidentifier() for part in name.split('.')), 'unexpected fixture identifier')
-        rows = query(url, f"SELECT encode(convert_to(to_jsonb(t)::text,'UTF8'),'hex') FROM {name} t;")
+        rows = query(url, f"SELECT encode(convert_to(to_jsonb(t)::text,'UTF8'),'hex') FROM ONLY {name} t;")
         result[name] = fingerprint(rows)
 
     return result
@@ -70,8 +78,20 @@ def verify_watermarks(sequences):
 
 receipt = json.loads((work / 'receipt.json').read_text())
 require(receipt == json.loads((work / 'replay.json').read_text()), 'replay changed receipt')
-originals = inventory(source, "'public','docket','restart','insula','worker_lifecycle'")
-imported = inventory(target, "'public'")
+extras = [{'name': name, 'row_count': count} for name, count in EXTRAS]
+require(receipt['ignored_extra_tables'] == extras, 'wrong extra table report')
+
+busy = json.loads((work / 'busy.json').read_text())
+walked = {'name': 'public.gym_walk_ledger', 'row_count': 1}
+require(walked in busy['ignored_extra_tables'], 'replay reported a stale extra table count')
+require(busy | {'ignored_extra_tables': extras} == receipt, 'extra table changed the verified import')
+
+# The migrated tables, listed before the fixture added anything beside them.
+legacy = (work / 'legacy_tables').read_text().split()
+originals = inventory(source, [name.removeprefix('public.') for name in legacy])
+imported = inventory(target, query(target, """
+    SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'import_checkpoint';
+"""))
 
 for key, actual in [('source', originals), ('target', imported)]:
     recorded = receipt[key]
@@ -94,9 +114,16 @@ akasha_embeddings memory_amendments named_entities design_documents lessons less
 paper_boats active_boat_paths hallway_channels hallway_messages hallway_knocks crane_outbox
 giga_events giga_candidates giga_reviews docket_goals docket_quests docket_attempts restart_intents
 worker_swarms worker_instances spells spell_tier_chains spell_casts spell_eval_runs orihon_units
-orihon_nodes insula_transitions'''.split()
+orihon_nodes insula_transitions hallway_read_positions anamnesis anamnesis_reps memory_threads
+memory_thread_members memory_thread_refs memory_thread_links memory_thread_archive'''.split()
 missing = [name for name in required if not imported[name]['count']]
 require(not missing, f'fixture omitted table families: {missing}')
 watermarks = verify_watermarks(receipt['sequences'])
+floors = {'anamnesis': 9402, 'anamnesis_reps': 9501, 'memory_threads': 9602,
+          'memory_thread_members': 8222, 'memory_thread_refs': 8304}
+require(receipt['source_next_ids'] == floors, 'source sequence floors differ')
+for table, floor in floors.items():
+    seq = receipt['sequences'][table + '_id_seq']
+    require(seq['last_value'] + seq['is_called'] >= floor, f'reused legacy id: {table}')
 print(f"Import: {len(originals)} source / {len(imported)} target digests, "
       f"{len(required)} populated families and {watermarks} owned sequences verified")

@@ -1,8 +1,15 @@
 use anyhow::{Context, Result};
 use hearth::machines::hallway_knock::KnockEvent;
 use hearth_ids::{NonEmptyText, RoomKey, Slug, UuidLower};
-use origami::{Room, hallways::*};
-use protocol::commands::hallway::{HallwayKnockCreate, HallwayKnockStep, HallwayPost};
+use origami::{
+    Room,
+    channels::{create, inbox, join, read, set_knock_admission},
+    hallways::*,
+};
+use protocol::commands::{
+    commons::{HallwayCreate, HallwayRead},
+    hallway::{HallwayKnockCreate, HallwayKnockStep, HallwayPost},
+};
 use sqlx::PgPool;
 use std::num::NonZeroU32;
 use uuid::Uuid;
@@ -26,6 +33,69 @@ async fn setup(pool: &PgPool) -> Result<()> {
 
 fn id(n: u128) -> Result<UuidLower> {
     Ok(UuidLower::parse(&Uuid::from_u128(n).to_string())?)
+}
+
+fn unread(hallway: &Slug) -> HallwayRead {
+    HallwayRead {
+        hallway: hallway.clone(),
+        thread: None,
+        after: None,
+        limit: None,
+        acknowledge: false,
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn invitations_admit_once_and_threads_are_acknowledged_apart(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    let keys = [RoomKey::parse("sender")?, RoomKey::parse("recipient")?];
+    let [sender, recipient] = [&keys[0], &keys[1]].map(|key| Room { pool: &pool, key });
+    let mut request = HallwayCreate {
+        hallway: Slug::parse("bridge")?,
+        allowed_rooms: keys.to_vec(),
+    };
+    create(&sender, &request).await?;
+    create(&sender, &request).await?;
+    assert!(create(&recipient, &request).await.is_err());
+    request.allowed_rooms = vec![RoomKey::parse("outsider")?];
+    assert!(create(&sender, &request).await.is_err());
+
+    let mut message = HallwayPost {
+        hallway: request.hallway.clone(),
+        body: NonEmptyText::parse("hello")?,
+        thread: Some(Slug::parse("first")?),
+    };
+    assert!(read(&recipient, &unread(&message.hallway)).await.is_err());
+    assert!(post(&recipient, id(9)?, &message).await.is_err());
+    assert!(!inbox(&recipient).await?[0].joined);
+    join(&recipient, &message.hallway).await?;
+    join(&recipient, &message.hallway).await?;
+
+    post(&sender, id(1)?, &message).await?;
+    message.thread = None;
+    let loose = post(&sender, id(2)?, &message).await?;
+    message.thread = Some(Slug::parse("first")?);
+    let last = post(&sender, id(3)?, &message).await?;
+    assert_eq!(inbox(&recipient).await?[0].unread, 3);
+    assert_eq!(inbox(&sender).await?[0].unread, 0);
+
+    // The first thread now ends past the loose message, which must stay unread.
+    let mut request = unread(&message.hallway);
+    request.thread = Some(NonEmptyText::parse("first")?);
+    request.acknowledge = true;
+    let page = read(&recipient, &request).await?;
+    assert_eq!(page.messages[1].sequence, last.sequence);
+    let rest = read(&recipient, &unread(&message.hallway)).await?;
+    assert_eq!(
+        rest.messages.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+        [loose.sequence]
+    );
+    let summary = &inbox(&recipient).await?[0];
+    assert_eq!(
+        (summary.unread, summary.latest_sequence),
+        (1, Some(last.sequence))
+    );
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
@@ -63,7 +133,7 @@ async fn hallways_keep_ordered_thread_history_without_granting_outsiders_access(
         first.sequence
     );
     assert!(post(&outsider, id(2)?, &command).await.is_err());
-    assert!(read(&outsider, &command.hallway, None, 0).await.is_err());
+    assert!(read(&outsider, &unread(&command.hallway)).await.is_err());
 
     let mut changed = command.clone();
     changed.body = NonEmptyText::parse("replacement")?;
@@ -71,7 +141,12 @@ async fn hallways_keep_ordered_thread_history_without_granting_outsiders_access(
     changed = command.clone();
     changed.hallway = Slug::parse("private")?;
     assert!(post(&sender, id(1)?, &changed).await.is_err());
-    assert!(read(&outsider, &changed.hallway, None, 0).await?.is_empty());
+    assert!(
+        read(&outsider, &unread(&changed.hallway))
+            .await?
+            .messages
+            .is_empty()
+    );
 
     for mutation in [
         "UPDATE hallway_messages SET body='replacement'",
@@ -87,20 +162,19 @@ async fn hallways_keep_ordered_thread_history_without_granting_outsiders_access(
     command.thread = Some(Slug::parse("second")?);
     assert!(post(&sender, id(1)?, &command).await.is_err());
     let second = post(&sender, id(2)?, &command).await?;
-    let page = read(&recipient, &command.hallway, None, first.sequence).await?;
+    let mut request = unread(&command.hallway);
+    request.after = Some(first.sequence.try_into()?);
+    let page = read(&recipient, &request).await?;
     assert_eq!(
-        page.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+        page.messages.iter().map(|m| m.sequence).collect::<Vec<_>>(),
         vec![second.sequence]
     );
-    let page = read(
-        &recipient,
-        &command.hallway,
-        Some(&Slug::parse("first")?),
-        0,
-    )
-    .await?;
+    request.after = Some(0);
+    request.thread = Some(NonEmptyText::parse("first")?);
+    let page = read(&recipient, &request).await?;
     assert_eq!(
-        page.iter()
+        page.messages
+            .iter()
             .map(|m| (m.sequence, m.body.as_str()))
             .collect::<Vec<_>>(),
         vec![(first.sequence, "quote '); -- remains prose")]

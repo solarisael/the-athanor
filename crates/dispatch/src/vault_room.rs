@@ -4,6 +4,7 @@ use crate::{
     failure_map::{refuse, storage, vault},
 };
 use hearth_ids::VisibilityScope;
+use protocol::commands::{library, research};
 use protocol::{
     ClientCommand as C, FailureClass, RecallHit, ServerResponse as R,
     commands::memory::{RecallQuery, RememberWrite},
@@ -22,6 +23,7 @@ pub struct VaultHouse {
     pub(crate) identity: RoomIdentity,
     notes: vault::VaultHouse,
     modes: Arc<recording::ModeLog>,
+    archive: orihon::FileArchive,
     transitions: Arc<AtomicU64>,
 }
 
@@ -30,6 +32,7 @@ impl VaultHouse {
         let notes = vault::VaultHouse::open(root, &identity.room).map_err(vault)?;
         let modes = Arc::new(recording::ModeLog::open(root, &identity.room).map_err(storage)?);
         Ok(Self {
+            archive: orihon::FileArchive::new(root, &identity.room),
             identity,
             notes,
             modes,
@@ -84,6 +87,22 @@ impl VaultHouse {
                 self.count(changes.len());
 
                 Ok(R::WorkerStep { phase })
+            }
+            C::Library(library::Command::RoomStateRead {}) => {
+                Ok(R::Library(library::Reply::RoomStateRead {
+                    state: library::RoomState {
+                        room: self.identity.room.clone(),
+                        operator: self.identity.operator.clone(),
+                        operator_name: None,
+                        embodied_spirit: None,
+                        lifecycle: hearth::machines::spirits::SpiritLifecycle::Active,
+                    },
+                }))
+            }
+            C::Research(research::Command::OrihonRead(read)) => {
+                dispatch_research::read_archive(&self.archive, read)
+                    .await
+                    .map(R::Research)
             }
             C::OrihonModeSet(request) => {
                 self.modes

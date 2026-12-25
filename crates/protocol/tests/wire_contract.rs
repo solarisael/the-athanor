@@ -44,6 +44,7 @@ fn every_client_command_variant_round_trips_through_serde_json() {
 
     let all: Vec<ClientCommand> = vec![
         ClientCommand::RecallQuery(RecallQuery {
+            include_neighbors: true,
             query: NonEmptyText::parse("athanor architecture").unwrap(),
             limit: NonZeroU16::new(8),
         }),

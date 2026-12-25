@@ -1,6 +1,6 @@
 use hearth::machines::spells::{CastDecision, RefuseReason, VerifierStatus};
 use hearth::machines::spells::{CastPhase, EvalDecisionInput, ModelHonesty};
-use hearth_ids::{CommonsOrRoomKey, RoomKey, Sha256Hex, Slug, UuidLower};
+use hearth_ids::{CommonsOrRoomKey, OperatorKey, RoomKey, Sha256Hex, Slug, UuidLower};
 use protocol::commands::runtime::SpellCastRecord;
 use serde_json::{Map, json};
 use spells::*;
@@ -109,6 +109,10 @@ async fn room_bindings_override_only_their_own_keys(pool: PgPool) {
     );
 }
 
+fn operator() -> OperatorKey {
+    OperatorKey::parse("op").unwrap()
+}
+
 fn uuid(last: u8) -> UuidLower {
     UuidLower::parse(&format!("00000000-0000-4000-8000-{last:012}")).unwrap()
 }
@@ -182,21 +186,21 @@ async fn casts_are_terminal_room_bound_and_immutable(pool: PgPool) {
         record_cast(&pool, &forge, &private, verified()).await,
         Err(Error::Invalid(_))
     ));
-    let visible = list_recent_casts(&pool, Some(&forge), Some(&slug), 10)
+    let visible = list_recent_casts(&pool, &operator(), Some(&forge), Some(&slug), 10)
         .await
         .unwrap();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].cast_id, uuid(1).into_inner());
     assert_eq!(visible[0].registry_scope, house.as_str());
     assert_eq!(
-        list_recent_casts(&pool, None, None, 10)
+        list_recent_casts(&pool, &operator(), None, None, 10)
             .await
             .unwrap()
             .len(),
         2
     );
     assert!(matches!(
-        list_recent_casts(&pool, None, None, 0).await,
+        list_recent_casts(&pool, &operator(), None, None, 0).await,
         Err(Error::Invalid(_))
     ));
 
@@ -207,7 +211,7 @@ async fn casts_are_terminal_room_bound_and_immutable(pool: PgPool) {
         .unwrap_err();
     tx.rollback().await.unwrap();
     assert_eq!(
-        list_recent_casts(&pool, Some(&forge), None, 1)
+        list_recent_casts(&pool, &operator(), Some(&forge), None, 1)
             .await
             .unwrap()[0]
             .bounces,
@@ -255,7 +259,7 @@ async fn cast_cannot_bypass_room_disable_or_bounce_limit(pool: PgPool) {
         ));
     }
     assert!(
-        list_recent_casts(&pool, Some(&room), None, 10)
+        list_recent_casts(&pool, &operator(), Some(&room), None, 10)
             .await
             .unwrap()
             .is_empty()
@@ -451,7 +455,7 @@ async fn receipt_requires_matching_evidence_and_effective_strictness(pool: PgPoo
     assert!(!accepted.receipt.policy.strict_models);
     assert_eq!(accepted.registry_scope, "house");
     assert_eq!(
-        list_recent_casts(&pool, Some(&room), None, 10)
+        list_recent_casts(&pool, &operator(), Some(&room), None, 10)
             .await
             .unwrap()
             .len(),
@@ -507,7 +511,7 @@ async fn install_preserves_unscoped_history_without_claiming_it(pool: PgPool) {
     let preserved:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM spell_casts WHERE receipt IS NULL),(SELECT count(*) FROM spell_eval_runs WHERE git_sha IS NULL)").fetch_one(&pool).await.unwrap();
     assert_eq!(preserved, (1, 1));
     assert!(
-        list_recent_casts(&pool, None, None, 10)
+        list_recent_casts(&pool, &operator(), None, None, 10)
             .await
             .unwrap()
             .is_empty()

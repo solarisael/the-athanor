@@ -34,6 +34,22 @@ RETURNS SETOF memories LANGUAGE sql STABLE PARALLEL SAFE AS $$
                AND m.operator_key = ANY(ARRAY(SELECT akasha_subordinates(reader_key)))))
 $$;
 
+-- One room's catalogue plus the imported House catalogue, which every room reads.
+-- The importer alone writes slug 'legacy-<id>'; those rows belong to a retired room.
+-- A room's current document hides the imported one with the same identity.
+CREATE OR REPLACE FUNCTION akasha_designs(reader_room text, history boolean)
+RETURNS SETOF design_documents LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT d.*
+    FROM design_documents d
+    WHERE (d.room = reader_room OR d.slug = 'legacy-' || d.id)
+      AND (history OR (d.authority_state = 'active' AND (d.room = reader_room OR NOT EXISTS (
+          SELECT FROM design_documents own
+          WHERE own.room = reader_room AND own.authority_state = 'active'
+            AND own.body_json->>'system' = d.body_json->>'system'
+            AND own.body_json->>'doc_type' = d.body_json->>'doc_type'
+            AND own.body_json->>'name' = d.body_json->>'name'))))
+$$;
+
 CREATE OR REPLACE FUNCTION akasha_tokens(source_text text)
 RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
  SELECT array_remove(regexp_split_to_array(lower(source_text), '[^[:alnum:]_+#-]+'), '')

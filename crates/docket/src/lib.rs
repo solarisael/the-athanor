@@ -6,7 +6,7 @@ mod plan;
 mod review;
 mod view;
 
-pub use view::{AttemptEvidence, ItemEvidence, ProgressEvidence, QuestEntry, QuestEventEntry};
+pub use view::Page;
 
 use hearth::machines::{StateAtom, Transition, docket::*};
 use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Sha256Hex};

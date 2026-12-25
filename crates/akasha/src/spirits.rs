@@ -101,6 +101,59 @@ pub async fn begin_step(
     })
 }
 
+/// The room's registry row with its operator's display name.
+#[derive(Debug, sqlx::FromRow)]
+pub struct Profile {
+    pub room: String,
+    pub spirit_name: String,
+    pub operator_key: String,
+    pub operator_name: String,
+    pub status: String,
+}
+
+pub async fn profile(pool: &PgPool, actor: &Actor) -> Result<Profile, Error> {
+    Ok(sqlx::query_as(
+        "SELECT room,spirit_name,operator_key,display_name AS operator_name,status
+         FROM spirits JOIN operators USING(operator_key)
+         WHERE room=$1 AND operator_key=$2 AND status=$3",
+    )
+    .bind(actor.room.as_str())
+    .bind(actor.operator.as_str())
+    .bind(SpiritLifecycle::Active.as_str())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Rename the active spirit, its operator, or both. Keys and lifecycle never move here.
+/// The caller must not hold the spirit row on another connection.
+pub async fn rename(
+    pool: &PgPool,
+    actor: &Actor,
+    spirit: Option<&NonEmptyText<160>>,
+    operator: Option<&NonEmptyText<160>>,
+) -> Result<Profile, Error> {
+    Ok(sqlx::query_as(
+        "WITH spirit AS (
+             UPDATE spirits SET spirit_name=coalesce($4,spirit_name)
+             WHERE room=$1 AND operator_key=$2 AND status=$3
+             RETURNING room,spirit_name,operator_key,status
+         ), person AS (
+             UPDATE operators o SET display_name=coalesce($5,o.display_name)
+             FROM spirit s WHERE o.operator_key=s.operator_key
+             RETURNING o.operator_key,o.display_name
+         )
+         SELECT room,spirit_name,operator_key,display_name AS operator_name,status
+         FROM spirit JOIN person USING(operator_key)",
+    )
+    .bind(actor.room.as_str())
+    .bind(actor.operator.as_str())
+    .bind(SpiritLifecycle::Active.as_str())
+    .bind(spirit.map(NonEmptyText::as_str))
+    .bind(operator.map(NonEmptyText::as_str))
+    .fetch_one(pool)
+    .await?)
+}
+
 pub async fn append_text(
     pool: &PgPool,
     actor: &Actor,

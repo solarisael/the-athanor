@@ -29,8 +29,9 @@ WITH references_to_rooms(source_room, needs_spirit) AS (
         'spirits', 'spirit_texts', 'memories', 'lesson_trigger_events', 'crane_outbox',
         'hallway_allowed_rooms', 'hallway_messages', 'docket.room_capabilities',
         'worker_lifecycle.swarms', 'spell_casts', 'orihon_units', 'orihon_nodes',
-        'giga_events', 'giga_candidates'
+        'giga_events', 'giga_candidates', 'threads'
     )
+    UNION ALL SELECT nullif(doc->>'room', 'house'), true FROM legacy WHERE rel = 'anamnesis'
     UNION ALL SELECT doc->>'room_key', true FROM legacy WHERE rel = 'room_settings'
     UNION ALL SELECT 'house', true WHERE EXISTS (SELECT FROM legacy WHERE rel = 'design_documents')
     UNION ALL SELECT doc->>'from_room', true FROM legacy WHERE rel = 'hallway_knocks'

@@ -1,12 +1,16 @@
 use hearth::machines::spells::{CastDecision, EvalDecisionInput, VerifierStatus};
-use hearth_ids::{NonEmptyText, Slug, UuidLower};
+use hearth_ids::{Slug, UuidLower};
+use protocol::commands::magic;
+pub use protocol::commands::magic::{ProofChecker, SpellClass, SpellRole};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::types::{
     Json, Uuid,
     chrono::{DateTime, Utc},
 };
-use std::collections::BTreeMap;
+
+pub type SpellDefinition = magic::SpellDefinition<Map<String, Value>>;
+pub type EvalScorecard<E = Map<String, Value>> = magic::EvalScorecard<E>;
 
 #[derive(Debug)]
 pub enum Error {
@@ -40,51 +44,6 @@ impl std::error::Error for Error {
             Self::Database(error) => Some(error),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SpellClass {
-    MapReduce,
-    StatefulWorkflow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ProofChecker {
-    FileQuote,
-    CommandRepro,
-    BrowserWalk,
-    RepoDiff,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SpellRole {
-    pub tier: Slug,
-    pub tools: Vec<NonEmptyText<128>>,
-    pub prompt_file: NonEmptyText<1024>,
-    pub unit: Option<NonEmptyText<128>>,
-    pub max_findings_per_target: Option<u32>,
-    pub description: Option<NonEmptyText<4096>>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SpellDefinition {
-    pub id: Slug,
-    pub version: NonEmptyText<128>,
-    pub class: SpellClass,
-    pub purpose: NonEmptyText<4096>,
-    pub git_sha: Option<String>,
-    pub inputs_schema: Option<Map<String, Value>>,
-    pub roles: BTreeMap<Slug, SpellRole>,
-    pub report_schema: Option<Map<String, Value>>,
-    pub proof_checkers: Vec<ProofChecker>,
-    pub eval_suite: Option<NonEmptyText<1024>>,
-    #[serde(default)]
-    pub aliases: Vec<Slug>,
-    pub bounce_cap: u32,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -164,19 +123,4 @@ pub struct EvalRun<'a> {
     pub git_sha: &'a str,
     pub decision: EvalDecisionInput,
     pub evidence: &'a Map<String, Value>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EvalScorecard<E = Map<String, Value>> {
-    pub fidelity_ok: bool,
-    pub coverage_ok: bool,
-    pub fallback_ok: bool,
-    pub trials: u32,
-    pub min_trials: u32,
-    pub recall_bps: u32,
-    pub base_recall_bps: u32,
-    pub fp_bps: u32,
-    pub base_fp_bps: u32,
-    pub evidence: E,
 }

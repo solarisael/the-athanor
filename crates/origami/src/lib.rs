@@ -3,6 +3,7 @@ use hearth_ids::RoomKey;
 use sqlx::PgPool;
 
 pub mod boats;
+pub mod channels;
 pub mod cranes;
 pub mod hallways;
 pub mod sea;

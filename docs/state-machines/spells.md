@@ -10,6 +10,8 @@ Status: `modeled` (2026-12-23; Bend2 reducer and formal laws proved in `laws/spe
 
 Both current and baseline recall and false-positive rates must be within 0–10,000 basis points. `EvalScorecard` preserves these inputs and evidence. Installation leaves immutable v1 history untouched: rows without registry provenance remain in PostgreSQL but cannot count as scoped evaluations or verified cast receipts. New writes require provenance.
 
+The `magic` wire family serves the registry, tier, cast and eval doors. A room reads its own scope or House scope and writes only its own; House writes need the Host's commons grant and are refused. House-scope cast history covers only rooms bound to the caller's operator.
+
 The following census describes the legacy stack, not the M2 storage API.
 
 ## What it is

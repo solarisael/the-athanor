@@ -1,5 +1,6 @@
 import { z } from "zod/v4";
-import { castPhase, orihonMode, positiveId, room, sha256, slug, text, topic, uuid } from "./inputs.ts";
+import { castPhase, orihonMode, positiveId, reviewState, room, sha256, slug, text, topic, uuid } from "./inputs.ts";
+import { organReplies } from "./organ-wire.ts";
 
 // Never round a Rust i64/u64 identity or sequence into a different one.
 const integer = z.int();
@@ -30,13 +31,21 @@ const hits = z.strictObject({
   title: z.string(),
   excerpt: z.string(),
   score: z.number(),
+  neighbors: z.strictObject({
+    thread: z.string(),
+    direction: z.enum(["previous", "next"]),
+    neighbor_id: positiveId,
+    title: z.string(),
+    excerpt: z.string(),
+    authority_state: z.string(),
+    superseded_by: positiveId.nullable(),
+  }).array().optional(),
 }).array();
 
 const sayPhase = z.enum(["queued", "dispatched", "streaming", "settled", "timed_out", "refused"]);
 const spiritState = z.enum(["active", "retired"]);
 const knockStatus = z.enum(["pending", "claimed", "started", "completed", "failed", "expired"]);
 const restartState = z.enum(["requested", "exiting", "claimed", "relaunching", "verified", "failed", "expired"]);
-const reviewState = z.enum(["pending", "curio", "promoted", "dismissed"]);
 const workerPhase = z.enum(["reserved", "starting", "working", "handoff_pending", "settled", "retired"]);
 
 const eventMeta = z.strictObject({ projection_id: slug, sequence: count, state_hash: sha256 });
@@ -51,6 +60,7 @@ const serverEvent = z.discriminatedUnion("type", [
 // Serde flattens the WebSocket body tag into each response. HTTP omits it.
 function responses<Tag extends z.ZodRawShape>(tag: Tag) {
   return z.discriminatedUnion("type", [
+    ...organReplies(tag),
     z.strictObject({
       ...tag, type: z.literal("health"), host_api: u16, schema_version: u16,
       mode: z.enum(["vault", "postgres"]), rooms: count,

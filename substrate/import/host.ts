@@ -22,6 +22,19 @@ const scope = { scope: 'private' } as const;
 try {
     const recall = await client.request({ type: 'recall_query', query: 'lighthouse' });
     assert(recall.type === 'recall' && recall.hits.some(hit => hit.id === '401'));
+
+    const cabinet = await client.request({ type: 'continuity', action: 'anamnesis_read',
+        mode: 'consult', query: 'fog watch' });
+    assert(cabinet.type === 'continuity' && cabinet.action === 'anamnesis_read');
+    assert.deepEqual(new Map(cabinet.entries.map(entry => [entry.id, entry.owner])),
+        new Map([[8001, 'study'], [8002, 'house']]));
+
+    // 406 left this thread before the import. It rejoins under a new ID, never the departed one.
+    const joined = await client.request({ type: 'continuity', action: 'thread_memories',
+        thread: 'Lights & fog', memory_ids: [406] });
+    assert(joined.type === 'continuity' && joined.action === 'thread_memories');
+    assert.equal(joined.memories[0]?.already_member, false);
+    assert.equal(scalar('SELECT id FROM memory_thread_members WHERE thread_id=8101 AND memory_id=406'), '9000');
     const canon = await client.request({ type: 'canon_write', owner: 'study', name: 'Signal tower',
         entity_type: 'place', summary: 'After the import', scope });
     assert(canon.type === 'canon_write');
@@ -32,7 +45,7 @@ try {
         title: 'First fresh entry', body: 'Daybreak over the harbour.', scope });
     assert(write.type === 'remember_write' && BigInt(write.id) > previous);
     assert.equal(scalar("SELECT id FROM memories WHERE title='First fresh entry'"), write.id);
-    console.log(`Imported Host: Health, RecallQuery, CanonWrite, RememberWrite (${previous} -> ${write.id}) passed`);
+    console.log(`Imported Host: Health, RecallQuery, Cabinet, Threads, CanonWrite, RememberWrite (${previous} -> ${write.id}) passed`);
 } finally {
     client.close();
 }

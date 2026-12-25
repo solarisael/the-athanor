@@ -1,4 +1,4 @@
-use docket::{Actor, Claim, Docket, Error, Receipt, Request, install, provision_capability};
+use docket::{Actor, Claim, Docket, Error, Page, Receipt, Request, install, provision_capability};
 use hearth::machines::docket::{AcceptanceVerdict, AttemptState, GoalEvent, QuestState};
 use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Sha256Hex, Slug};
 use protocol::commands::planes::DocketAction;
@@ -6,6 +6,13 @@ use sqlx::PgPool;
 
 fn id(raw: i64) -> PositiveId {
     PositiveId::parse(raw).unwrap()
+}
+
+fn after(id: PositiveId) -> Page {
+    Page {
+        after: Some(id),
+        ..Page::default()
+    }
 }
 
 struct Seat {
@@ -154,7 +161,10 @@ async fn restricted_quest_requires_an_independent_visible_reviewer(pool: PgPool)
     ));
     docket.target_draft(&actor, quest, None).await.unwrap();
     assert!(
-        docket.board(&owner.room, None).await.unwrap()[0]
+        docket
+            .board(&owner.room, &[], Page::default())
+            .await
+            .unwrap()[0]
             .room
             .is_none()
     );
@@ -162,7 +172,13 @@ async fn restricted_quest_requires_an_independent_visible_reviewer(pool: PgPool)
         .target_draft(&actor, quest, Some(&worker.room))
         .await
         .unwrap();
-    assert!(docket.board(&worker.room, None).await.unwrap().is_empty());
+    assert!(
+        docket
+            .board(&worker.room, &[], Page::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let (_, items) = docket.offer(&actor, quest, &criteria).await.unwrap();
     assert!(matches!(
@@ -170,12 +186,21 @@ async fn restricted_quest_requires_an_independent_visible_reviewer(pool: PgPool)
         Err(Error::InvalidTransition)
     ));
     assert_eq!(
-        docket.board(&worker.room, None).await.unwrap()[0]
+        docket
+            .board(&worker.room, &[], Page::default())
+            .await
+            .unwrap()[0]
             .room
             .as_ref(),
         Some(&worker.room)
     );
-    assert!(docket.board(&outsider.room, None).await.unwrap().is_empty());
+    assert!(
+        docket
+            .board(&outsider.room, &[], Page::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         sqlx::query("INSERT INTO docket_items (quest_id,criterion) VALUES ($1,'late')")
             .bind(quest.get())
@@ -219,16 +244,18 @@ async fn restricted_quest_requires_an_independent_visible_reviewer(pool: PgPool)
 
     assert!(
         docket
-            .attempts(&outsider.room, quest, None)
+            .attempts(&outsider.room, quest, Page::default())
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        docket.attempts(&owner.room, quest, None).await.unwrap()[1]
+        docket
+            .attempts(&owner.room, quest, Page::default())
+            .await
+            .unwrap()[1]
             .summary
-            .as_ref()
-            .map(NonEmptyText::as_str),
+            .as_deref(),
         Some("private")
     );
     outsider_req.review_attempt = Some(attempt);
@@ -304,7 +331,10 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
     ));
     let policy = "89344cdffdcd74eef0cb2130a8deb71e43011e63d1b7e1a37a4173a5166d1148";
     assert_eq!(
-        docket.board(&guest.room, None).await.unwrap()[0]
+        docket
+            .board(&guest.room, &[], Page::default())
+            .await
+            .unwrap()[0]
             .acceptance_digest
             .as_ref()
             .map(Sha256Hex::as_str),
@@ -362,10 +392,10 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
             .unwrap();
     assert_eq!(persisted, body.as_str());
     let evidence = docket
-        .progress_evidence(&owner.room, attempt_id, None)
+        .progress_evidence(&owner.room, quest, Page::default())
         .await
         .unwrap();
-    assert_eq!(evidence[0].body, body);
+    assert_eq!(evidence[0].body, body.as_str());
     let digest = "cc7dc011458d17f6a6ff619b8819f56ca6f4964a989489bd61623f46db22aa3f";
     assert_eq!(evidence[0].body_digest.as_str(), digest);
     assert_eq!(
@@ -387,12 +417,16 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
         Err(Error::Conflict)
     ));
     assert_eq!(
-        docket.board(&guest.room, None).await.unwrap()[0].state,
+        docket
+            .board(&guest.room, &[], Page::default())
+            .await
+            .unwrap()[0]
+            .state,
         QuestState::Claimed
     );
     assert!(
         docket
-            .board(&guest.room, Some(quest))
+            .board(&guest.room, &[], after(quest))
             .await
             .unwrap()
             .is_empty()
@@ -513,7 +547,7 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
         }
     ));
     let events = docket
-        .events(&worker.room, id(successor), None)
+        .events(&worker.room, id(successor), Page::default())
         .await
         .unwrap();
     assert_eq!(
@@ -527,7 +561,7 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
         ]
     );
     assert_eq!(
-        docket.board(&worker.room, Some(quest)).await.unwrap()[0]
+        docket.board(&worker.room, &[], after(quest)).await.unwrap()[0]
             .acceptance_digest
             .as_ref()
             .map(Sha256Hex::as_str),
@@ -536,18 +570,23 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
     let successor_row: (String,i64) = sqlx::query_as("SELECT state,(SELECT count(*) FROM docket_items WHERE quest_id=$1) FROM docket_quests WHERE quest_id=$1 AND predecessor_id=$2")
         .bind(successor).bind(quest.get()).fetch_one(&pool).await.unwrap();
     assert_eq!(successor_row, ("offered".into(), 2));
-    let history = docket.attempts(&owner.room, quest, None).await.unwrap();
+    let history = docket
+        .attempts(&owner.room, quest, Page::default())
+        .await
+        .unwrap();
     assert_eq!(history[0].state, AttemptState::Reclaimed);
-    assert_eq!(
-        history[1].summary.as_ref().map(NonEmptyText::as_str),
-        Some("Actual evidence")
-    );
+    assert_eq!(history[1].summary.as_deref(), Some("Actual evidence"));
     assert_eq!(
         history[1].summary_digest.as_ref().map(Sha256Hex::as_str),
         Some(digest)
     );
     let verdicts = docket
-        .items(&worker.room, quest, Some(id(reclaimed.attempt_id)), None)
+        .items(
+            &worker.room,
+            quest,
+            Some(reclaimed.attempt_id),
+            Page::default(),
+        )
         .await
         .unwrap();
     assert_eq!(verdicts[0].verdict, Some(AcceptanceVerdict::Rejected));

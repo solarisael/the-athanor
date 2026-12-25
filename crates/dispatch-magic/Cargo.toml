@@ -1,0 +1,13 @@
+[package]
+name = "dispatch-magic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dispatch-context = { path = "../dispatch-context" }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+serde_json.workspace = true
+spells = { path = "../spells" }

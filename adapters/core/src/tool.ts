@@ -10,11 +10,17 @@ export function isIssued(value: object): boolean {
     return issued.has(value);
 }
 
-function freezeTree(value: unknown): void {
-    if (typeof value !== "object" || value === null) return;
+function freezeTree(root: object): void {
+    const seen = new Set<object>([root]);
 
-    for (const child of Object.values(value)) freezeTree(child);
-    Object.freeze(value);
+    // The loop also visits nodes added along the way, each once, so cycles end and depth costs no stack.
+    for (const node of seen) {
+        for (const child of Object.values(node)) {
+            if (typeof child === "object" && child !== null) seen.add(child);
+        }
+
+        Object.freeze(node);
+    }
 }
 
 // Zod types z.strictObject({}) as Record<string, never>, which would forbid the tags too.

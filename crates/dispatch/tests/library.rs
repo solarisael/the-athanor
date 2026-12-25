@@ -319,6 +319,18 @@ async fn spellbook_page_is_judged_over_the_house_page(pool: PgPool) -> Result<()
         .map(|f| f.name.as_str())
         .collect();
     assert_eq!(names, ["Herring gull", "Crab"]);
+    let status = json!({"action":"familiar_status"});
+    assert_eq!(
+        ask(&north, status.clone()).await?,
+        Reply::FamiliarStatus { effective }
+    );
+    let south = open(&pool, "south", "rival")?;
+    assert_eq!(
+        ask(&south, status.clone()).await?,
+        Reply::FamiliarStatus {
+            effective: serde_json::from_value(shared.clone())?,
+        }
+    );
 
     let mut route = familiar("tern", "Tern");
     route["ompAgent"] = json!("scout");
@@ -363,6 +375,10 @@ async fn spellbook_page_is_judged_over_the_house_page(pool: PgPool) -> Result<()
         bail!("missing spellbook")
     };
     assert_eq!(effective.familiars, Some(Vec::new()));
+    assert_eq!(
+        ask(&north, status).await?,
+        Reply::FamiliarStatus { effective }
+    );
     Ok(())
 }
 
@@ -426,6 +442,7 @@ async fn wrong_operator_and_retired_room_are_refused_everywhere(pool: PgPool) ->
         json!({"action":"design_doc_read","system":"coast"}),
         draft("Lantern glow", None),
         page("north", json!({"version":1})),
+        json!({"action":"familiar_status"}),
         json!({"action":"room_state_read"}),
         json!({"action":"room_state_set","embodied_spirit":"Intruder","operator_name":"Intruder"}),
         json!({"action":"recall_policy_read"}),

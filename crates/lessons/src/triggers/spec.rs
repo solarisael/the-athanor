@@ -78,15 +78,15 @@ impl TriggerSpec {
     }
 
     /// Compile once per policy snapshot. Invalid or unreachable conditions are refused.
-    pub fn compile(&self) -> Result<CompiledTrigger<'_>, String> {
+    pub fn compile(&self) -> Result<CompiledTrigger<'_>, &'static str> {
         validate_patterns(&self.condition)?;
         validate_patterns(&self.ast_condition)?;
 
         if self.is_empty() {
-            return Err("trigger requires a regex or AST condition".into());
+            return Err("trigger requires a regex or AST condition");
         }
         if self.trigger_scope.len() > 32 {
-            return Err("expected at most 32 trigger scopes".into());
+            return Err("expected at most 32 trigger scopes");
         }
 
         if self.language_keys.iter().any(|key| {
@@ -94,7 +94,7 @@ impl TriggerSpec {
                 .iter()
                 .any(|entry| entry.1 == key.as_str())
         }) {
-            return Err("trigger language has no known file extension".into());
+            return Err("trigger language has no known file extension");
         }
 
         let prose_only = !self.trigger_scope.is_empty()
@@ -104,7 +104,7 @@ impl TriggerSpec {
                 .all(|scope| *scope == TriggerScope::Text);
 
         if prose_only && (!self.ast_condition.is_empty() || !self.language_keys.is_empty()) {
-            return Err("AST conditions and language filters require a tool surface".into());
+            return Err("AST conditions and language filters require a tool surface");
         }
 
         let regexes = self
@@ -112,7 +112,7 @@ impl TriggerSpec {
             .iter()
             .map(|text| Regex::new(text))
             .collect::<Result<_, _>>()
-            .map_err(|error| format!("invalid regex condition: {error}"))?;
+            .map_err(|_| "a regex condition is invalid or too large")?;
         let ast = self
             .ast_condition
             .iter()
@@ -133,7 +133,7 @@ impl TriggerSpec {
                 .any(|key| Some(key.as_str()) == language)
     }
 
-    fn compile_ast(&self, text: &str) -> Result<Vec<(SupportLang, Pattern)>, String> {
+    fn compile_ast(&self, text: &str) -> Result<Vec<(SupportLang, Pattern)>, &'static str> {
         let mut patterns = Vec::new();
         for &(_, slug, grammar) in EXTENSION_LANGUAGES {
             let Some(grammar) = grammar else { continue };
@@ -151,21 +151,19 @@ impl TriggerSpec {
         }
 
         if patterns.is_empty() {
-            return Err(format!(
-                "AST condition does not parse in any admitted grammar: {text}"
-            ));
+            return Err("an AST condition does not parse in any admitted grammar");
         }
         Ok(patterns)
     }
 }
 
-fn validate_patterns(patterns: &[String]) -> Result<(), String> {
+fn validate_patterns(patterns: &[String]) -> Result<(), &'static str> {
     if patterns.len() > 32
         || patterns
             .iter()
             .any(|pattern| pattern.trim().is_empty() || pattern.len() > 16_384)
     {
-        return Err("expected at most 32 nonblank patterns of up to 16384 bytes each".into());
+        return Err("expected at most 32 nonblank patterns of up to 16384 bytes each");
     }
     Ok(())
 }

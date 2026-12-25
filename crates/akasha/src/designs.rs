@@ -1,12 +1,12 @@
 //! The design catalogue: typed documents identified by system, type and name.
-use crate::{Actor, Error, documents};
+use crate::{Actor, Error, documents, spirits};
 use chrono::{DateTime, Utc};
 use hearth::Transition;
 use hearth_ids::{NonEmptyText, PositiveId, Slug};
 use protocol::commands::library::{DesignDocRead, DesignDocType, DesignDocWrite, DesignValue};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, types::Json};
+use sqlx::{PgPool, Postgres, Transaction, types::Json};
 
 /// The stored `body_json`. Imported rows carry extra legacy columns beside these keys.
 #[derive(Debug, Serialize, Deserialize)]
@@ -56,9 +56,10 @@ pub async fn read(
         group_name: request.group.as_ref().map(NonEmptyText::as_str),
     };
 
+    let mut tx = spirits::begin_active(pool, actor).await?;
     // The legacy catalogue was indexed with the Portuguese configuration.
     // enough: unindexed search; add a stored vector when one system holds thousands of rows.
-    Ok(sqlx::query_as(
+    let rows = sqlx::query_as(
         "SELECT id,room,body_json,authority_state,superseded_by,created_at
          FROM akasha_designs($1,$2) d
          CROSS JOIN LATERAL to_tsvector('portuguese', concat_ws(' ', body_json->>'name', body_json->>'body')) words
@@ -71,8 +72,11 @@ pub async fn read(
     .bind(Json(probe))
     .bind(request.query.as_ref().map(NonEmptyText::as_str))
     .bind(i64::from(limit))
-    .fetch_all(pool)
-    .await?)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(rows)
 }
 
 /// Document counts for one whole system, largest type first.
@@ -81,15 +85,19 @@ pub async fn taxonomy(
     actor: &Actor,
     request: &DesignDocRead,
 ) -> Result<Vec<(Json<DesignDocType>, i64)>, Error> {
-    Ok(sqlx::query_as(
+    let mut tx = spirits::begin_active(pool, actor).await?;
+    let counts = sqlx::query_as(
         "SELECT body_json->'doc_type', count(*) FROM akasha_designs($1,$2)
          WHERE body_json->>'system'=$3 GROUP BY 1 ORDER BY 2 DESC, 1",
     )
     .bind(actor.room.as_str())
     .bind(request.include_superseded)
     .bind(request.system.as_str())
-    .fetch_all(pool)
-    .await?)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(counts)
 }
 
 /// A write supersedes, never mutates. The active slug index holds one current
@@ -99,10 +107,12 @@ pub async fn write(
     actor: &Actor,
     request: &DesignDocWrite,
 ) -> Result<(i64, Option<Transition>), Error> {
+    let mut tx = spirits::begin_active(pool, actor).await?;
+
     if let Some(old) = request.supersedes
         && !request.allow_identity_change
     {
-        same_identity(pool, actor, old, request).await?;
+        same_identity(&mut tx, actor, old, request).await?;
     }
 
     let document = Document {
@@ -116,20 +126,24 @@ pub async fn write(
         tags: request.tags.iter().cloned().map(String::from).collect(),
     };
 
-    documents::write_design(
-        pool,
+    let written = documents::insert_design(
+        &mut tx,
         actor,
         &slug(request)?,
         &request.name,
         &document,
         request.supersedes,
     )
-    .await
+    .await?;
+    tx.commit().await?;
+
+    Ok(written)
 }
 
+/// Call only under the spirit lock: the answer reveals whether a document exists.
 /// Stored bodies never change, so this check cannot go stale before the write.
 async fn same_identity(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     old: PositiveId,
     request: &DesignDocWrite,
@@ -144,7 +158,7 @@ async fn same_identity(
                 name: Some(request.name.as_str()),
                 group_name: None,
             }))
-            .fetch_one(pool)
+            .fetch_one(&mut **tx)
             .await?;
 
     same.then_some(())

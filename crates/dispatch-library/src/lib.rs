@@ -26,6 +26,7 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
         Command::DesignDocRead(request) => read_designs(ctx, request).await,
         Command::DesignDocWrite(request) => write_design(ctx, request).await,
         Command::SpellbookWrite { scope, page } => spellbook::write(ctx, scope, page).await,
+        Command::FamiliarStatus {} => spellbook::status(ctx).await,
         Command::RoomStateRead {} => room::read(ctx).await,
         Command::RoomStateSet(request) => room::set(ctx, request).await,
         Command::RecallPolicyRead {} => room::recall_policy(),

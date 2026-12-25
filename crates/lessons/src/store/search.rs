@@ -1,6 +1,7 @@
 //! Read one family across the room and the commons.
 
 use super::{Family, Lesson};
+use crate::Error;
 use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Slug};
 use protocol::commands::commons::LessonsQuery;
 use sqlx::PgPool;
@@ -11,17 +12,13 @@ pub struct Page {
 }
 
 /// Project lessons need a project or exact IDs, so one project never reads as another's rules.
-pub async fn search(
-    pool: &PgPool,
-    room: &RoomKey,
-    request: &LessonsQuery,
-) -> Result<Page, sqlx::Error> {
+pub async fn search(pool: &PgPool, room: &RoomKey, request: &LessonsQuery) -> Result<Page, Error> {
     let family = Family::from(request.family);
     let ids: Vec<_> = request.ids.iter().map(|id| PositiveId::get(*id)).collect();
 
     if family == Family::Project && request.project.is_none() && ids.is_empty() {
-        return Err(sqlx::Error::Protocol(
-            "project lessons require a project or exact ids".into(),
+        return Err(Error::InvalidInput(
+            "project lessons require a project or exact ids",
         ));
     }
 

@@ -179,7 +179,6 @@ async fn room_registry_overrides_the_house_without_writing_it(pool: PgPool) -> R
     assert_eq!(chains[0].chain, ["provider/house"]);
 
     for command in [
-        upsert("Schema", "[1]"),
         tier(&[]),
         json!({"action":"spell_casts_list","limit":501}),
     ] {
@@ -228,10 +227,6 @@ async fn eval_verdict_is_derived_and_bound_to_the_room_registry(pool: PgPool) ->
         FailureClass::NotFound
     );
     ask(&north, upsert("North survey", "{}")).await?;
-    assert_eq!(
-        refused(&north, eval("survey", true, "note")).await?.class(),
-        FailureClass::InvalidInput
-    );
     let Reply::SpellEvalRecord { eval: recorded } =
         ask(&north, eval("survey", false, r#"{"note":"weak quotes"}"#)).await?
     else {

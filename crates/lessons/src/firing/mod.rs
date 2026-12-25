@@ -1,10 +1,11 @@
 //! Match the active project's and universal triggers, then commit one fire per lesson.
 
+use crate::Error;
 use crate::store::Lesson;
 use crate::triggers::{Match, Outcome, Surface, TriggerSpec, Urgency};
 use hearth_ids::{RoomKey, Slug};
 use serde::Serialize;
-use sqlx::{Error, PgPool, types::Json};
+use sqlx::{PgPool, types::Json};
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -48,9 +49,7 @@ pub async fn match_and_record(
     surfaces: &[Surface<'_>],
 ) -> Result<Report, Error> {
     if session.trim().is_empty() || !(1..=16).contains(&surfaces.len()) {
-        return Err(Error::Protocol(
-            "expected a session and 1–16 surfaces".into(),
-        ));
+        return Err(Error::InvalidInput("expected a session and 1–16 surfaces"));
     }
 
     let rules: Vec<(i64, i64, Json<TriggerSpec>)> = sqlx::query_as(
@@ -66,7 +65,10 @@ pub async fn match_and_record(
     let mut report = Report::default();
     let mut hits = Vec::new();
     for (id, revision, spec) in &rules {
-        let matcher = spec.compile().map_err(Error::Protocol)?;
+        // The caller did not send this trigger, so a bad one is a storage fault.
+        let matcher = spec
+            .compile()
+            .map_err(|reason| sqlx::Error::Decode(reason.into()))?;
 
         for (index, &surface) in surfaces.iter().enumerate() {
             match matcher.evaluate(surface) {
@@ -152,9 +154,7 @@ async fn record(
     .await?;
 
     if locked.rows_affected() != hits.len() as u64 {
-        return Err(Error::Protocol(
-            "matched lesson changed during evaluation".into(),
-        ));
+        return Err(Error::Changed);
     }
 
     let fires = sqlx::query_as(

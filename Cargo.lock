@@ -2095,6 +2095,16 @@ version = "0.1.0"
 dependencies = [
  "hearth",
  "hearth-ids",
+ "protocol-json",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "protocol-json"
+version = "0.1.0"
+dependencies = [
+ "hearth-ids",
  "serde",
  "serde_json",
 ]

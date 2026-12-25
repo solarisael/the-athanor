@@ -44,6 +44,24 @@ pub async fn active_spirits(pool: &PgPool) -> Result<Vec<Spirit>, Error> {
     .await?)
 }
 
+/// Open a transaction that holds the actor's active spirit against retirement
+/// and reassignment. Every other caller is refused before any record is read.
+pub(crate) async fn begin_active(
+    pool: &PgPool,
+    actor: &Actor,
+) -> Result<Transaction<'static, Postgres>, Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE")
+        .bind(actor.room.as_str())
+        .bind(actor.operator.as_str())
+        .bind(SpiritLifecycle::Active.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Refused("active spirit required"))?;
+
+    Ok(tx)
+}
+
 pub async fn begin_summon(
     pool: &PgPool,
     actor: &Actor,

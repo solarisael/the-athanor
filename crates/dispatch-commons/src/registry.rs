@@ -34,7 +34,7 @@ pub async fn update(ctx: &Context<'_>, request: &LessonUpdate) -> F<Reply> {
 pub async fn delete(ctx: &Context<'_>, target: &LessonGuard) -> F<Reply> {
     let removed = store::delete(ctx.pool, &own_scope(ctx), target)
         .await
-        .map_err(failure)?;
+        .map_err(delete_failure)?;
 
     if !removed {
         return Err(no_match());
@@ -69,15 +69,18 @@ fn no_match() -> Failure {
     )
 }
 
-fn failure(error: sqlx::Error) -> Failure {
+fn failure(error: lessons::Error) -> Failure {
     match error {
-        // The registry reports a request it cannot honor this way, before any SQL runs.
-        sqlx::Error::Protocol(reason) => Failure::new(
-            FailureClass::InvalidInput,
-            "invalid_lesson_request",
-            "dispatch",
-            reason,
-        ),
+        lessons::Error::InvalidInput(reason) => {
+            refuse(FailureClass::InvalidInput, "invalid_lesson_request", reason)
+        }
+        lessons::Error::Storage(error) => sql(error),
+        other => storage(other),
+    }
+}
+
+fn delete_failure(error: sqlx::Error) -> Failure {
+    match error {
         // PostgreSQL can report RESTRICT (23001) rather than FK violation (23503).
         sqlx::Error::Database(e)
             if e.constraint() == Some("lesson_trigger_events_lesson_id_fkey") =>
@@ -89,5 +92,20 @@ fn failure(error: sqlx::Error) -> Failure {
             )
         }
         other => sql(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_protocol_errors_never_reach_the_wire_as_invalid_input() {
+        let driver = || sqlx::Error::Protocol("unexpected frame from db.internal".into());
+
+        for refused in [failure(driver().into()), delete_failure(driver())] {
+            assert_eq!(refused.class(), FailureClass::Internal);
+            assert!(!refused.message().contains("db.internal"), "{refused}");
+        }
     }
 }

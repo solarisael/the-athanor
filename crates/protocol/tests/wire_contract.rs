@@ -298,6 +298,46 @@ mod server {
     }
 
     #[test]
+    fn organ_commands_and_replies_reject_foreign_fields() -> serde_json::Result<()> {
+        for (command, response, receipt) in [
+            (
+                r#"{"type":"commons","action":"hallway_join","hallway":"shore"}"#,
+                r#"{"type":"commons","action":"hallway_join","hallway":"shore"}"#,
+                Some("hallway_join"),
+            ),
+            (
+                r#"{"type":"continuity","action":"sleep","body":"Tide is turning"}"#,
+                r#"{"type":"continuity","action":"sleep","memory_id":9,"outbox_id":3,"source_path":"db-only/boat"}"#,
+                Some("sleep"),
+            ),
+            (
+                r#"{"type":"library","action":"familiar_status"}"#,
+                r#"{"type":"library","action":"familiar_status","effective":{"version":1,"familiars":[]}}"#,
+                None,
+            ),
+            (
+                r#"{"type":"magic","action":"spell_list","scope":"room"}"#,
+                r#"{"type":"magic","action":"spell_list","spells":[]}"#,
+                None,
+            ),
+            (
+                r#"{"type":"quests","action":"quest_board","limit":5}"#,
+                r#"{"type":"quests","action":"quest_board","quests":[]}"#,
+                None,
+            ),
+            (
+                r#"{"type":"research","action":"orihon_read","mode":"range","start":4}"#,
+                r#"{"type":"research","action":"orihon_read","entries":[],"end":4,"next":null}"#,
+                None,
+            ),
+        ] {
+            assert_eq!(strict::<ClientCommand>(command)?.receipt_operation(), receipt);
+            strict::<ServerResponse>(response)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn responses_preserve_correlation_and_reject_foreign_fields() -> serde_json::Result<()> {
         let mut meta = sample_meta();
         meta.correlation_id = Some(UuidLower::parse(ID).unwrap());

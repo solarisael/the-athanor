@@ -21,7 +21,11 @@ export const organCommands = {
         type: "library", action: "design_doc_write", system: "Harbour", doc_type: "token", name: "Ink",
         values: { color: { ink: "#102030" }, steps: [1, 1.5, null, true] },
     },
-    spellbook_write: { type: "library", action: "spellbook_write", scope: "study", page: { version: 1, collective: "Lamplighters" } },
+    spellbook_write: { type: "library", action: "spellbook_write", scope: "study", page: {
+        version: 1, collective: "Lamplighters",
+        familiars: [{ id: "gull", name: "Gull", aliases: ["Scout"], lane: "smol-scout", description: "Survey the shore." }],
+    } },
+    familiar_status: { type: "library", action: "familiar_status" },
     room_state: { type: "library", action: "room_state_read" },
     set_room_state: { type: "library", action: "room_state_set", embodied_spirit: "Wick" },
     recall_policy: { type: "library", action: "recall_policy_read" },

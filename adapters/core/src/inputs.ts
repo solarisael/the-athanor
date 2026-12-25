@@ -125,8 +125,81 @@ export const evidence = z.strictObject({
     ]),
 });
 
-// Design values are any JSON. z.json() is recursive and would put $ref in tool schemas.
-export const designFields = z.record(z.string(), z.unknown());
+type Json = z.output<z.ZodJSONSchema>;
+
+const jsonLimits = "Expected a JSON object within 8 levels, 256 values, 64 entries per container, 128-byte keys and 4096-byte strings";
+
+function boundedString(value: string, maxBytes: number): string {
+    if (value.length > maxBytes || Buffer.byteLength(value) > maxBytes || /\p{Cs}/u.test(value)) throw new Error(jsonLimits);
+
+    return value;
+}
+
+// The Host enforces the same limits. The depth check also ends cycles, and shared nodes count each time they appear.
+// Copying keeps the caller's later changes out of the issued command.
+function copyJson(value: unknown, budget: { nodes: number }, depth = 0): Json {
+    if (depth > 8 || --budget.nodes < 0) throw new Error(jsonLimits);
+    if (value === null || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) return value;
+    if (typeof value === "string") return boundedString(value, 4_096);
+    if (typeof value !== "object") throw new Error(jsonLimits);
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+
+    if (Array.isArray(value)) {
+        // One own key per item plus length: no holes and no named properties.
+        if (prototype !== Array.prototype || value.length > 64 || Reflect.ownKeys(value).length !== value.length + 1) {
+            throw new Error(jsonLimits);
+        }
+
+        const items: Json[] = [];
+        for (let index = 0; index < value.length; index++) {
+            const item = Object.getOwnPropertyDescriptor(value, index);
+            if (!item?.enumerable || !("value" in item)) throw new Error(jsonLimits);
+            items.push(copyJson(item.value, budget, depth + 1));
+        }
+        return items;
+    }
+
+    const keys = Reflect.ownKeys(value);
+
+    if ((prototype !== Object.prototype && prototype !== null) || keys.length > 64) throw new Error(jsonLimits);
+
+    // fromEntries keeps a "__proto__" key as data.
+    return Object.fromEntries(keys.map(key => {
+        const property = Object.getOwnPropertyDescriptor(value, key);
+
+        if (typeof key !== "string" || key === "" || !property?.enumerable || !("value" in property)) throw new Error(jsonLimits);
+
+        return [boundedString(key, 128), copyJson(property.value, budget, depth + 1)];
+    }));
+}
+
+function copyJsonObject(value: unknown): Record<string, Json> {
+    const copy = copyJson(value, { nodes: 256 });
+
+    if (typeof copy !== "object" || copy === null || Array.isArray(copy)) throw new Error(jsonLimits);
+
+    return copy;
+}
+
+// A recursive schema such as z.json() would put $ref in tool schemas.
+export const designFields = z.unknown().transform((input, ctx) => {
+    try {
+        return copyJsonObject(input);
+    } catch {
+        ctx.issues.push({ code: "custom", input, message: jsonLimits });
+        return z.NEVER;
+    }
+}).meta({ type: "object", maxProperties: 64, propertyNames: { minLength: 1, maxLength: 128 }, additionalProperties: {} });
+
+export const jsonObjectText = text(65_536).refine(value => {
+    try {
+        copyJsonObject(JSON.parse(value));
+        return true;
+    } catch {
+        return false;
+    }
+}, jsonLimits);
 
 export const lessonTrigger = z.strictObject({
     condition: z.string().array().optional(),

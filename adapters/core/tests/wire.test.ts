@@ -76,9 +76,11 @@ test("organ replies are strict within their own action and keep recall neighbors
     };
 
     expect(serverResponse.parse(recall)).toEqual(recall);
-    expect(serverResponse.safeParse({
-        ...recall, hits: [{ ...recall.hits[0], neighbors: [{ ...neighbor, direction: "sideways" }] }],
-    }).success).toBe(false);
+
+    for (const invalid of [{ direction: "sideways" }, { authority_state: "retired" }]) {
+        const hits = [{ ...recall.hits[0], neighbors: [{ ...neighbor, ...invalid }] }];
+        expect(serverResponse.safeParse({ ...recall, hits }).success).toBe(false);
+    }
 });
 
 test("portable chat delivery rejects mixed controls and forged message scope", () => {

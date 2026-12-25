@@ -292,12 +292,14 @@ async fn neighbors_label_history_and_hide_private_rows(pool: PgPool) {
     sqlx::raw_sql(
         "INSERT INTO memories(id,room,operator_key,kind,title,body) VALUES
              (7,'north','writer','paper-boat','boat','b'),
-             (8,'north','guest','memory','hidden successor','s');
+             (8,'north','guest','memory','hidden successor','s'),
+             (9,'north','writer','memory','before the boat','earlier');
          INSERT INTO memory_threads(id,room,thread_key) VALUES (100,'north','tides');
          INSERT INTO memory_thread_members(id,thread_id,memory_id) VALUES
-             (201,100,1),(202,100,2),(203,100,3),(205,100,5),(207,100,7);
+             (201,100,1),(202,100,2),(203,100,3),(205,100,5),(207,100,7),(209,100,9);
          INSERT INTO memory_thread_links(thread_id,previous_member_id,next_member_id) VALUES
-             (100,203,201),(100,201,202),(100,201,205),(100,201,207);
+             (100,203,201),(100,201,202),(100,201,205),(100,201,207),(100,201,209);
+         UPDATE memories SET authority_state='superseded', superseded_by=7 WHERE id=9;
          UPDATE memories SET authority_state='superseded', superseded_by=1 WHERE id=3;
          UPDATE memories SET authority_state='superseded', superseded_by=8 WHERE id=2;",
     )
@@ -325,6 +327,7 @@ async fn neighbors_label_history_and_hide_private_rows(pool: PgPool) {
         [
             (1, "tides", Direction::Previous, 3, "superseded", Some(1)),
             (1, "tides", Direction::Next, 2, "superseded", None),
+            (1, "tides", Direction::Next, 9, "superseded", None),
         ]
     );
 }

@@ -26,7 +26,7 @@ pub(crate) async fn write(
         ));
     }
 
-    let house = house_page(ctx).await?;
+    let house = stored_page(ctx, &CommonsOrRoomKey::Commons).await?;
     let mut errors = repeated_ids(page);
     let effective = over(page.clone(), house);
     errors.extend(problems(&effective));
@@ -50,8 +50,17 @@ pub(crate) async fn write(
     })
 }
 
-async fn house_page(ctx: &Context<'_>) -> F<SpellbookPage> {
-    let stored = documents::spellbook::<Value>(ctx.pool, &CommonsOrRoomKey::Commons)
+pub(crate) async fn status(ctx: &Context<'_>) -> F<Reply> {
+    let scope = CommonsOrRoomKey::Room(ctx.actor.room.clone());
+    let room = stored_page(ctx, &scope).await?;
+    let house = stored_page(ctx, &CommonsOrRoomKey::Commons).await?;
+    Ok(Reply::FamiliarStatus {
+        effective: over(room, house),
+    })
+}
+
+async fn stored_page(ctx: &Context<'_>, scope: &CommonsOrRoomKey) -> F<SpellbookPage> {
+    let stored = documents::spellbook::<Value>(ctx.pool, scope)
         .await
         .map_err(dispatch_context::akasha)?;
 
@@ -59,10 +68,14 @@ async fn house_page(ctx: &Context<'_>) -> F<SpellbookPage> {
         return Ok(SpellbookPage::default());
     };
     serde_json::from_value(stored).map_err(|_| {
+        let code = match scope {
+            CommonsOrRoomKey::Commons => "house_spellbook_invalid",
+            CommonsOrRoomKey::Room(_) => "room_spellbook_invalid",
+        };
         refuse(
             FailureClass::PreconditionFailed,
-            "house_spellbook_invalid",
-            "The stored House spellbook page is not valid",
+            code,
+            "The stored spellbook page is not valid",
         )
     })
 }

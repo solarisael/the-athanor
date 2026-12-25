@@ -5,7 +5,7 @@ use hearth::{
 };
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText, PositiveId, Slug};
 use serde::{Serialize, de::DeserializeOwned};
-use sqlx::{PgPool, types::Json};
+use sqlx::{PgPool, Postgres, Transaction, types::Json};
 
 pub async fn write_design<T: Serialize + Sync>(
     pool: &PgPool,
@@ -16,6 +16,19 @@ pub async fn write_design<T: Serialize + Sync>(
     supersedes: Option<PositiveId>,
 ) -> Result<(i64, Option<Transition>), Error> {
     let mut tx = pool.begin().await?;
+    let written = insert_design(&mut tx, actor, slug, title, body, supersedes).await?;
+    tx.commit().await?;
+    Ok(written)
+}
+
+pub(crate) async fn insert_design<T: Serialize + Sync>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    slug: &Slug,
+    title: &NonEmptyText<240>,
+    body: &T,
+    supersedes: Option<PositiveId>,
+) -> Result<(i64, Option<Transition>), Error> {
     // Stage the slug privately until the active predecessor releases the partial unique index.
     let id = sqlx::query_scalar(
         "INSERT INTO design_documents(room,slug,title,body_json)
@@ -27,19 +40,16 @@ pub async fn write_design<T: Serialize + Sync>(
     .bind(title.as_str())
     .bind(Json(body))
     .bind(SpiritLifecycle::Active.as_str())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
-    let receipt = Record::Design(actor)
-        .supersede(&mut tx, supersedes, id)
-        .await?;
+    let receipt = Record::Design(actor).supersede(tx, supersedes, id).await?;
 
     sqlx::query("UPDATE design_documents SET slug=$2 WHERE id=$1")
         .bind(id)
         .bind(slug.as_str())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
     Ok((id, receipt))
 }
 

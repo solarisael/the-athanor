@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import {
-  castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, designFields, evalScorecard, evidence, lessonTrigger,
+  castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonTrigger,
   operator, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, uuid, verdict,
 } from "./inputs.ts";
 
@@ -47,7 +47,7 @@ const canonEntity = z.strictObject({
 
 const designDoc = z.strictObject({
   id: integer, room: z.string(), system: z.string(), doc_type: designDocType, name: z.string(),
-  group: z.string().nullable(), values: z.unknown(), body: z.string(), provenance: z.unknown(),
+  group: z.string().nullable(), values: z.json(), body: z.string(), provenance: z.json(),
   tags: z.string().array(), authority: canonEntity.shape.authority, superseded_by: integer.nullable(), created_at: timestamp,
 });
 
@@ -142,6 +142,7 @@ function library<Tag extends z.ZodRawShape>(tag: Tag) {
     }),
     z.strictObject({ ...tag, type, action: z.literal("design_doc_write"), id: integer }),
     z.strictObject({ ...tag, type, action: z.literal("spellbook_write"), scope: commonsOrRoom, effective: spellbookPage }),
+    z.strictObject({ ...tag, type, action: z.literal("familiar_status"), effective: spellbookPage }),
     z.strictObject({ ...tag, type, action: z.enum(["room_state_read", "room_state_set"]), state: roomState }),
     z.strictObject({
       ...tag, type, action: z.literal("recall_policy_read"),

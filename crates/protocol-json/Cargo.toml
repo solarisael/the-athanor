@@ -1,0 +1,10 @@
+[package]
+name = "protocol-json"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+hearth-ids = { path = "../hearth-ids" }
+serde.workspace = true
+serde_json.workspace = true

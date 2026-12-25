@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { z } from "zod/v4";
 import { catalog, clientCommand, parseTool, type ClientCommand } from "../src/catalog.ts";
+import { shared, tool } from "../src/tool.ts";
 import { organArgs, organCommands, type OrganTool } from "./organ-commands.ts";
 
 const uuid = "abcde123-0000-0000-0000-000000000001";
@@ -145,6 +147,144 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
 
     for (const [name, change] of refused) {
         expect(() => parseTool(name, { ...organArgs(name), ...change }), `${name} ${JSON.stringify(change)}`).toThrow();
+    }
+});
+
+/** A chain of objects whose innermost value sits at the given depth. */
+function nested(depth: number): unknown {
+    let value: unknown = 1;
+
+    for (let level = 0; level < depth; level++) value = { next: value };
+
+    return value;
+}
+
+const wide = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`key-${index}`, index]));
+// The root, four lists and their items.
+const nodes = (last: number) => ({ a: Array(64).fill(0), b: Array(64).fill(0), c: Array(64).fill(0), d: Array(last).fill(0) });
+
+const withinLimits: Record<string, unknown> = {
+    "an empty object": {},
+    "depth 8": nested(8),
+    "64 entries": wide(64),
+    "256 values": nodes(59),
+    "a 128-byte key": { ["é".repeat(64)]: true },
+    "a 4096-byte string": { note: "é".repeat(2_048) },
+    "a __proto__ key": JSON.parse('{"__proto__":{"ink":1}}'),
+};
+const beyondLimits: Record<string, unknown> = {
+    "a list": [1],
+    "null": null,
+    "depth 9": nested(9),
+    "65 entries": wide(65),
+    "65 items": { list: Array(65).fill(0) },
+    "257 values": nodes(60),
+    "an empty key": { "": 1 },
+    "a 129-byte key": { ["é".repeat(64) + "x"]: true },
+    "a 4097-byte string": { note: "é".repeat(2_048) + "x" },
+    "a lone surrogate": { note: "\ud800" },
+};
+
+for (const [label, values] of Object.entries(withinLimits)) {
+    test(`design values and spell JSON text accept ${label}`, () => {
+        const json = JSON.stringify(values);
+        const args = { ...organArgs("design_doc_write"), values, provenance: values };
+        const design = parseTool("design_doc_write", args) as unknown as Record<"values" | "provenance", unknown>;
+
+        expect(JSON.stringify(design.values)).toBe(json);
+        expect(JSON.stringify(design.provenance)).toBe(json);
+        expect(() => parseSpellJson(json)).not.toThrow();
+    });
+}
+
+for (const [label, values] of Object.entries(beyondLimits)) {
+    test(`design values and spell JSON text refuse ${label}`, () => {
+        expectDesignRefusal(values);
+        expectSpellRefusal(JSON.stringify(values));
+    });
+}
+
+function parseSpellJson(json: string): void {
+    const { definition, scorecard } = { ...organCommands.spell_upsert, ...organCommands.spell_eval_record };
+
+    parseTool("spell_upsert", { definition: { ...definition, inputsSchema: json, reportSchema: json } });
+    parseTool("spell_eval_record", { ...organArgs("spell_eval_record"), scorecard: { ...scorecard, evidence: json } });
+}
+
+function expectSpellRefusal(json: string): void {
+    const { definition } = organCommands.spell_upsert;
+    const { scorecard } = organCommands.spell_eval_record;
+
+    expect(() => parseTool("spell_upsert", { definition: { ...definition, inputsSchema: json } })).toThrow(z.ZodError);
+    expect(() => parseTool("spell_upsert", { definition: { ...definition, reportSchema: json } })).toThrow(z.ZodError);
+    expect(() => parseTool("spell_eval_record", {
+        ...organArgs("spell_eval_record"), scorecard: { ...scorecard, evidence: json },
+    })).toThrow(z.ZodError);
+}
+
+function expectDesignRefusal(value: unknown): void {
+    for (const field of ["values", "provenance"]) {
+        const args = { ...organArgs("design_doc_write"), [field]: value };
+
+        expect(() => parseTool("design_doc_write", args)).toThrow(z.ZodError);
+        expect(clientCommand.safeParse({ type: "library", action: "design_doc_write", ...args }).success).toBeFalse();
+    }
+}
+
+test("design values refuse everything JSON.stringify would drop, change or choke on", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = { list: [circular] };
+
+    for (const value of [
+        NaN, Infinity, -Infinity, undefined, 1n, () => 1, Symbol("ink"), new Date(0), new Map([["ink", 1]]),
+        Array(1), Object.assign([1], { ink: 1 }), { [Symbol("ink")]: 1 }, { get ink() { return 1; } },
+        Object.assign(Array(1), { extra: 1 }),
+        Object.defineProperty([1], 0, { get: () => 1 }),
+        { toJSON: () => "ink" }, circular,
+    ]) {
+        expectDesignRefusal({ value });
+        expectDesignRefusal({ list: [value] });
+    }
+
+    expectDesignRefusal(circular);
+});
+
+test("spell JSON text refuses text that is not finite JSON", () => {
+    for (const json of ["note", "{", '"note"', "7", '{"trials":1e999}', "[".repeat(65_536)]) expectSpellRefusal(json);
+});
+
+test("an issued design command is a frozen copy that leaves the caller's values alone", () => {
+    const color = { ink: "#102030" };
+    const command = parseTool("design_doc_write", { ...organArgs("design_doc_write"), values: { color } });
+    color.ink = "#ffffff";
+
+    expect(command).toMatchObject({ values: { color: { ink: "#102030" } } });
+    expect(Reflect.set((command as unknown as { values: { color: object } }).values.color, "ink", "#ffffff")).toBeFalse();
+});
+
+test("issuing a command ends on cyclic and very deep values", () => {
+    const entry = tool("echo", "Echo", shared, { type: "echo" }, z.strictObject({ value: z.unknown() }));
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    for (const value of [circular, nested(100_000)]) {
+        entry.command(entry.schema.parse({ value }));
+        expect(Object.isFrozen(value)).toBeTrue();
+    }
+});
+
+test("tool schemas carry no references and show design fields as bounded objects", () => {
+    for (const { name, schema } of catalog) {
+        const json = z.toJSONSchema(schema, { target: "draft-7", io: "input" });
+
+        expect(JSON.stringify(json), name).not.toContain('"$ref"');
+
+        if (name !== "design_doc_write") continue;
+
+        for (const field of ["values", "provenance"]) {
+            expect(json.properties?.[field]).toMatchObject({ type: "object", maxProperties: 64 });
+            expect(json.required).not.toContain(field);
+        }
     }
 });
 

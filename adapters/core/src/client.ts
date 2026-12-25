@@ -239,14 +239,14 @@ export class HostClient {
     // Vault rooms have no operator. Postgres must check the configured identity.
     if (this.#connection?.vault) frame.meta.operator = null;
 
-    const text = JSON.stringify(frame);
-
-    if (Buffer.byteLength(text) > 2 * 1024 * 1024) {
-      this.#disconnect(new Error("Host command exceeds 2 MiB"));
-      return;
-    }
-
     try {
+      const text = JSON.stringify(frame);
+
+      if (Buffer.byteLength(text) > 2 * 1024 * 1024) {
+        this.#disconnect(new Error("Host command exceeds 2 MiB"));
+        return;
+      }
+
       socket.send(text);
     } catch {
       this.#disconnect(new Error("Could not send Host command"));

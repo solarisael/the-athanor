@@ -117,6 +117,8 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect(designs.taxonomy).toEqual([{ doc_type: "token", count: 1 }]);
 
         expect((await ask(study, "spellbook_write")).effective).toEqual(organCommands.spellbook_write.page);
+        expect((await ask(study, "familiar_status")).effective).toEqual(organCommands.spellbook_write.page);
+        expect((await ask(garden, "familiar_status")).effective.familiars).toBeUndefined();
 
         const { state } = await ask(study, "set_room_state");
         expect(state).toMatchObject({ room: "study", operator: "reader", embodied_spirit: "Wick", lifecycle: "active" });

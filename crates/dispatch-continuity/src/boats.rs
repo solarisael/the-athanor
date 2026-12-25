@@ -10,8 +10,9 @@ use crate::{date, id};
 
 pub(crate) async fn wake(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let room = room(ctx);
-    let boat = room.wake().await.map_err(storage)?;
-    let tail = room.unboated_tail().await.map_err(storage)?;
+    let operator = &ctx.actor.operator;
+    let boat = room.wake(operator).await.map_err(storage)?;
+    let tail = room.unboated_tail(operator).await.map_err(storage)?;
 
     Ok(Reply::Wake {
         boat: boat.map(letter).transpose()?,

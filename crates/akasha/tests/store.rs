@@ -1,6 +1,7 @@
 use akasha::{
     Actor, Error,
     canon::{self, Authority, Lookup},
+    designs,
     documents::*,
     remember,
     spirits::*,
@@ -8,6 +9,7 @@ use akasha::{
 use hearth::machines::spirits::SpiritEvent;
 use hearth_ids::*;
 use protocol::commands::{
+    library::{DesignDocRead, DesignDocWrite},
     memory::{AmendMemory, CanonWrite, RememberWrite},
     runtime::SpiritStep,
 };
@@ -300,6 +302,91 @@ async fn canon_hides_private_successors(pool: PgPool) -> Result<(), Error> {
             .await?
             .is_empty()
     );
+    Ok(())
+}
+
+fn design_draft(name: &str, supersedes: Option<i64>) -> DesignDocWrite {
+    serde_json::from_value(serde_json::json!({
+        "system":"coast","doc_type":"token","name":name,"supersedes":supersedes
+    }))
+    .unwrap()
+}
+
+async fn assert_catalogue_closed(pool: &PgPool, caller: &Actor, held: i64) {
+    const CLOSED: &str = "active spirit required";
+    let request: DesignDocRead =
+        serde_json::from_value(serde_json::json!({"system":"coast","include_superseded":true}))
+            .unwrap();
+    let read = designs::read(pool, caller, &request, 12).await;
+    assert!(
+        matches!(read, Err(Error::Refused(CLOSED))),
+        "read: {read:?}"
+    );
+    let counts = designs::taxonomy(pool, caller, &request).await;
+    assert!(
+        matches!(counts, Err(Error::Refused(CLOSED))),
+        "taxonomy: {counts:?}"
+    );
+
+    // Same identity, other identity, absent predecessor and no predecessor must look alike.
+    for (name, supersedes) in [
+        ("Lantern", Some(held)),
+        ("Fog horn", Some(held)),
+        ("Lantern", Some(held + 1000)),
+        ("Lantern", None),
+    ] {
+        let written = designs::write(pool, caller, &design_draft(name, supersedes)).await;
+        assert!(
+            matches!(written, Err(Error::Refused(CLOSED))),
+            "write {name} over {supersedes:?}: {written:?}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn design_catalogue_opens_only_for_the_active_operator(pool: PgPool) -> Result<(), Error> {
+    let a = setup(&pool).await?;
+    begin_summon(&pool, &a, &text("North"))
+        .await?
+        .commit()
+        .await?;
+    let held = designs::write(&pool, &a, &design_draft("Lantern", None))
+        .await?
+        .0;
+    let request: DesignDocRead =
+        serde_json::from_value(serde_json::json!({"system":"coast"})).unwrap();
+
+    // The bound operator does get the distinct answers that the others must not.
+    assert_eq!(designs::read(&pool, &a, &request, 12).await?[0].id, held);
+    assert_eq!(designs::taxonomy(&pool, &a, &request).await?[0].1, 1);
+    assert!(matches!(
+        designs::write(&pool, &a, &design_draft("Fog horn", Some(held))).await,
+        Err(Error::Refused("design document identity would change"))
+    ));
+    assert!(matches!(
+        designs::write(&pool, &a, &design_draft("Lantern", Some(held + 1000))).await,
+        Err(Error::Sql(sqlx::Error::RowNotFound))
+    ));
+
+    assert_catalogue_closed(&pool, &actor("reader"), held).await;
+    let nowhere = Actor {
+        room: RoomKey::parse("nowhere").unwrap(),
+        operator: a.operator.clone(),
+    };
+    assert_catalogue_closed(&pool, &nowhere, held).await;
+
+    let retire = SpiritStep {
+        target_room: a.room.clone(),
+        event: SpiritEvent::Retire,
+    };
+    begin_step(&pool, &a, &retire).await?.commit().await?;
+    assert_catalogue_closed(&pool, &a, held).await;
+
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id,authority_state FROM design_documents")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(rows, [(held, "active".to_owned())]);
     Ok(())
 }
 

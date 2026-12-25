@@ -7,7 +7,7 @@ use hearth::machines::spells::EvalDecisionInput;
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText, Slug, UuidLower};
 use protocol::{
     Failure, FailureClass,
-    commands::magic::{Command, EvalScorecard, JsonText, Reply, Scope, SpellDefinition},
+    commands::magic::{Command, EvalScorecard, JsonObjectText, Reply, Scope, SpellDefinition},
 };
 
 type F<T> = Result<T, Failure>;
@@ -100,11 +100,13 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
 async fn upsert(
     ctx: &Context<'_>,
     scope: Scope,
-    definition: &SpellDefinition<JsonText>,
+    definition: &SpellDefinition<JsonObjectText>,
     enabled: bool,
 ) -> F<Reply> {
     let scope = writable(ctx, scope)?;
-    let definition = definition.clone().try_map_schemas(|text| object(&text))?;
+    let definition = definition
+        .clone()
+        .try_map_schemas(|schema| Ok::<_, Failure>(schema.into_object()))?;
 
     let row = spells::upsert_spell(ctx.pool, &scope, &definition, enabled)
         .await
@@ -120,9 +122,8 @@ async fn record_eval(
     id: UuidLower,
     spell: &Slug,
     git_sha: &NonEmptyText<40>,
-    card: &EvalScorecard<JsonText>,
+    card: &EvalScorecard<JsonObjectText>,
 ) -> F<Reply> {
-    let evidence = object(&card.evidence)?;
     let run = spells::EvalRun {
         id,
         spell,
@@ -138,7 +139,7 @@ async fn record_eval(
             fp_bps: card.fp_bps,
             base_fp_bps: card.base_fp_bps,
         },
-        evidence: &evidence,
+        evidence: card.evidence.object(),
     };
 
     let row = spells::record_eval_run(ctx.pool, scope, &run)
@@ -166,16 +167,6 @@ fn writable(ctx: &Context<'_>, scope: Scope) -> F<CommonsOrRoomKey> {
             "A room can write only its own spells, tiers and evals.",
         )),
     }
-}
-
-fn object(text: &JsonText) -> F<serde_json::Map<String, serde_json::Value>> {
-    serde_json::from_str(text.as_str()).map_err(|_| {
-        refuse(
-            FailureClass::InvalidInput,
-            "json_object_required",
-            "Schemas and eval evidence must be the text of a JSON object.",
-        )
-    })
 }
 
 fn failure(error: spells::Error) -> Failure {

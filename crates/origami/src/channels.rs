@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 #[derive(Debug)]
 pub enum Error {
-    /// The room has not joined, or was not invited to join.
+    /// The room has no active spirit, has not joined, or was not invited to join.
     AccessDenied,
     /// The Hallway exists with other rooms or without this one.
     NameTaken,
@@ -20,7 +20,10 @@ pub enum Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "hallway request refused: {self:?}")
+        match self {
+            Self::Storage(_) => f.write_str("hallway storage operation failed"),
+            other => write!(f, "hallway request refused: {other:?}"),
+        }
     }
 }
 
@@ -30,6 +33,16 @@ impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
         Self::Storage(error)
     }
+}
+
+// The share lock keeps a retirement from committing while the caller's transaction is open.
+async fn hold_active_spirit(tx: &mut PgConnection, room: &Room<'_>) -> Result<(), Error> {
+    sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND status='active' FOR SHARE")
+        .bind(room.key.as_str())
+        .fetch_optional(tx)
+        .await?
+        .ok_or(Error::AccessDenied)?;
+    Ok(())
 }
 
 /// Open a Hallway with the caller inside. An exact retry succeeds; a different room list does not.
@@ -42,6 +55,8 @@ pub async fn create(room: &Room<'_>, request: &HallwayCreate) -> Result<(), Erro
     let caller = room.key.as_str();
     let invited: Vec<_> = request.allowed_rooms.iter().map(RoomKey::as_str).collect();
     let mut tx = room.pool.begin().await?;
+
+    hold_active_spirit(&mut tx, room).await?;
 
     let opened =
         sqlx::query("INSERT INTO hallway_channels (hallway) VALUES ($1) ON CONFLICT DO NOTHING")
@@ -85,6 +100,8 @@ pub async fn create(room: &Room<'_>, request: &HallwayCreate) -> Result<(), Erro
 /// Accept a standing invitation. A room already inside may join again.
 pub async fn join(room: &Room<'_>, hallway: &Slug) -> Result<(), Error> {
     let mut tx = room.pool.begin().await?;
+
+    hold_active_spirit(&mut tx, room).await?;
 
     sqlx::query_scalar::<_, String>(
         "SELECT room FROM hallway_invitations WHERE hallway=$1 AND room=$2
@@ -202,6 +219,10 @@ pub struct Summary {
 
 /// Every Hallway this room is in or invited to. Looking acknowledges nothing.
 pub async fn inbox(room: &Room<'_>) -> Result<Vec<Summary>, Error> {
+    let mut tx = room.pool.begin().await?;
+
+    hold_active_spirit(&mut tx, room).await?;
+
     let summaries = sqlx::query_as(
         "SELECT h.hallway, h.joined,
                 count(m.sequence) FILTER
@@ -217,8 +238,10 @@ pub async fn inbox(room: &Room<'_>) -> Result<Vec<Summary>, Error> {
          GROUP BY h.hallway, h.joined ORDER BY h.hallway",
     )
     .bind(room.key.as_str())
-    .fetch_all(room.pool)
+    .fetch_all(&mut *tx)
     .await?;
+
+    tx.commit().await?;
     Ok(summaries)
 }
 

@@ -60,14 +60,18 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
     const boat = { body: "The OMP lamp is trimmed." };
 
     if (SANDBOX_MODE === "vault") {
+      await expect(invoke("familiar_status", {})).rejects.toThrow("postgres_required");
       await expect(invoke("sleep", boat)).rejects.toThrow("postgres_required");
     } else {
+      expect((await invoke("familiar_status", {})).details).toMatchObject({
+        type: "library", action: "familiar_status", effective: expect.any(Object),
+      });
       await invoke("sleep", boat);
       expect((await invoke("wake", {})).details).toMatchObject({ type: "continuity", action: "wake", boat });
     }
     await runner.emit({ type: "agent_end", messages: [] });
     expect(session.getEntries().at(-1)).toMatchObject({
-      type: "custom", customType: "athanor.turn", data: { context: "Live", calls: SANDBOX_MODE === "vault" ? 5 : 6, orihon: "log" },
+      type: "custom", customType: "athanor.turn", data: { context: "Live", calls: SANDBOX_MODE === "vault" ? 6 : 7, orihon: "log" },
     });
   } finally {
     await runner.emit({ type: "session_shutdown" });

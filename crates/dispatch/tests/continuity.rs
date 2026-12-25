@@ -136,6 +136,66 @@ async fn boats_carry_one_letter_and_the_memories_after_it(pool: PgPool) -> Resul
     Ok(())
 }
 
+async fn reassign(pool: &PgPool, room: &str, operator: &str) -> Result<()> {
+    sqlx::query("UPDATE spirits SET operator_key=$2 WHERE room=$1")
+        .bind(room)
+        .bind(operator)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn wake_summary(house: &HouseBackend) -> Result<(Option<String>, Vec<String>)> {
+    let Reply::Wake { boat, unboated, .. } = ask(house, json!({"action": "wake"})).await? else {
+        bail!("missing wake");
+    };
+    let titles = unboated.into_iter().map(|memory| memory.title).collect();
+    Ok((boat.map(|boat| boat.body), titles))
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_reassigned_room_keeps_each_operators_wake_private(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    sqlx::query("INSERT INTO operators(operator_key,display_name) VALUES ('rival','Rival')")
+        .execute(&pool)
+        .await?;
+    let reader = open(&pool, "north", "reader")?;
+    let rival = open(&pool, "north", "rival")?;
+
+    sqlx::query("INSERT INTO memories(room,title,body) VALUES ('north','Unowned','body')")
+        .execute(&pool)
+        .await?;
+    ask(
+        &reader,
+        json!({"action": "sleep", "body": "reader's letter"}),
+    )
+    .await?;
+    memory(&pool, "north", "Reader's memory", "2026-01-02").await?;
+
+    reassign(&pool, "north", "rival").await?;
+    // The hidden boat must not swallow the older memory the rival may read.
+    assert_eq!(
+        wake_summary(&rival).await?,
+        (None, vec!["Unowned".to_owned()])
+    );
+    ask(&rival, json!({"action": "sleep", "body": "rival's letter"})).await?;
+    assert_eq!(
+        wake_summary(&rival).await?,
+        (Some("rival's letter".to_owned()), vec![])
+    );
+
+    // The rival's newer boat neither replaces the reader's letter nor moves its cutoff.
+    reassign(&pool, "north", "reader").await?;
+    assert_eq!(
+        wake_summary(&reader).await?,
+        (
+            Some("reader's letter".to_owned()),
+            vec!["Reader's memory".to_owned()]
+        )
+    );
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 async fn cabinet_round_trips_drawers_and_repetitions(pool: PgPool) -> Result<()> {
     setup(&pool).await?;

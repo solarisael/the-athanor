@@ -3,7 +3,7 @@ use hearth::machines::hallway_knock::KnockEvent;
 use hearth_ids::{NonEmptyText, RoomKey, Slug, UuidLower};
 use origami::{
     Room,
-    channels::{create, inbox, join, read, set_knock_admission},
+    channels::{self, create, inbox, join, read, set_knock_admission},
     hallways::*,
 };
 use protocol::commands::{
@@ -95,6 +95,133 @@ async fn invitations_admit_once_and_threads_are_acknowledged_apart(pool: PgPool)
         (summary.unread, summary.latest_sequence),
         (1, Some(last.sequence))
     );
+    Ok(())
+}
+
+#[test]
+fn storage_errors_display_without_driver_text() {
+    let secret = "postgresql://owner:hunter2@db/house SELECT body FROM memories";
+    let error = channels::Error::Storage(sqlx::Error::Protocol(secret.into()));
+
+    assert_eq!(error.to_string(), "hallway storage operation failed");
+}
+
+fn denied<T>(outcome: Result<T, channels::Error>) -> bool {
+    matches!(outcome, Err(channels::Error::AccessDenied))
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_active_spirits_open_join_or_list_hallways(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    let keys = [
+        RoomKey::parse("sender")?,
+        RoomKey::parse("recipient")?,
+        RoomKey::parse("ghost")?,
+    ];
+    let [sender, recipient, ghost] =
+        [&keys[0], &keys[1], &keys[2]].map(|key| Room { pool: &pool, key });
+
+    let bridge = HallwayCreate {
+        hallway: Slug::parse("bridge")?,
+        allowed_rooms: vec![recipient.key.clone()],
+    };
+    let attic = HallwayCreate {
+        hallway: Slug::parse("attic")?,
+        allowed_rooms: vec![sender.key.clone()],
+    };
+    create(&sender, &bridge).await?;
+
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='recipient'")
+        .execute(&pool)
+        .await?;
+
+    // The retired room still holds its invitation; the ghost was never a room.
+    for room in [&recipient, &ghost] {
+        assert!(denied(create(room, &attic).await), "{}", room.key.as_str());
+        assert!(
+            denied(join(room, &bridge.hallway).await),
+            "{}",
+            room.key.as_str()
+        );
+        assert!(denied(inbox(room).await), "{}", room.key.as_str());
+    }
+
+    let doors: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM hallway_channels), (SELECT count(*) FROM hallway_members)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(doors, (1, 1));
+
+    // Reactivation restores the standing invitation.
+    sqlx::query("UPDATE spirits SET status='active', retired_at=NULL WHERE room='recipient'")
+        .execute(&pool)
+        .await?;
+    join(&recipient, &bridge.hallway).await?;
+    assert!(inbox(&recipient).await?[0].joined);
+
+    // A member's exact create retry and repeat join are refused after retirement too.
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now()")
+        .execute(&pool)
+        .await?;
+    assert!(denied(create(&sender, &bridge).await));
+    assert!(denied(join(&recipient, &bridge.hallway).await));
+    Ok(())
+}
+
+/// Commit the recipient's retirement only once `request` is waiting on it.
+async fn refused_by_concurrent_retirement<T>(
+    pool: &PgPool,
+    request: impl Future<Output = Result<T, channels::Error>>,
+) -> Result<bool> {
+    let mut retirement = pool.begin().await?;
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='recipient'")
+        .execute(&mut *retirement)
+        .await?;
+
+    let retire = async {
+        let mut waited = false;
+        for _ in 0..500 {
+            waited = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock')",
+            )
+            .fetch_one(pool)
+            .await?;
+            if waited {
+                break;
+            }
+            sqlx::query("SELECT pg_sleep(0.01)").execute(pool).await?;
+        }
+        retirement.commit().await?;
+        anyhow::Ok(waited)
+    };
+    let (outcome, waited) = tokio::join!(request, retire);
+
+    sqlx::query("UPDATE spirits SET status='active', retired_at=NULL WHERE room='recipient'")
+        .execute(pool)
+        .await?;
+    Ok(waited? && denied(outcome))
+}
+
+#[sqlx::test(migrations = false)]
+async fn hallway_doors_wait_for_a_concurrent_retirement(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    let keys = [RoomKey::parse("sender")?, RoomKey::parse("recipient")?];
+    let [sender, recipient] = [&keys[0], &keys[1]].map(|key| Room { pool: &pool, key });
+    let bridge = HallwayCreate {
+        hallway: Slug::parse("bridge")?,
+        allowed_rooms: vec![recipient.key.clone()],
+    };
+    let attic = HallwayCreate {
+        hallway: Slug::parse("attic")?,
+        allowed_rooms: vec![sender.key.clone()],
+    };
+    create(&sender, &bridge).await?;
+
+    assert!(refused_by_concurrent_retirement(&pool, create(&recipient, &attic)).await?);
+    assert!(refused_by_concurrent_retirement(&pool, join(&recipient, &bridge.hallway)).await?);
+    assert!(refused_by_concurrent_retirement(&pool, inbox(&recipient)).await?);
     Ok(())
 }
 

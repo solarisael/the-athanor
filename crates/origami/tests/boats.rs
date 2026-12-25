@@ -12,8 +12,12 @@ async fn setup(pool: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
         .execute(pool)
         .await?;
+    // Origami installs before Akasha here, so its own SQL must not need Akasha's.
     install(pool).await?;
     install(pool).await?;
+    sqlx::raw_sql(include_str!("../../akasha/sql/install.sql"))
+        .execute(pool)
+        .await?;
     sqlx::raw_sql("INSERT INTO operators(operator_key,display_name) VALUES('owner','Owner'),('other','Other');
         INSERT INTO spirits(room,spirit_name,operator_key) VALUES('north','North','owner'),('south','South','other');").execute(pool).await?;
     Ok(())
@@ -30,6 +34,8 @@ async fn signed_pointer_never_replays_or_crosses_rooms(pool: PgPool) -> Result<(
         pool: &pool,
         key: &RoomKey::parse("south")?,
     };
+    let owner = OperatorKey::parse("owner")?;
+    let other = OperatorKey::parse("other")?;
     let key = [3; 32];
     let text = "private letter '); --";
     assert!(north.sleep(" ", None).await.is_err());
@@ -41,10 +47,10 @@ async fn signed_pointer_never_replays_or_crosses_rooms(pool: PgPool) -> Result<(
     );
     let (one, two) = tokio::try_join!(north.sleep(text, None), north.sleep(text, None))?;
     assert_eq!(one, two);
-    let boat = north.wake().await?.context("missing boat")?;
+    let boat = north.wake(&owner).await?.context("missing boat")?;
     assert_eq!(boat.body, text);
     assert_eq!(&boat.room, north.key);
-    assert!(south.wake().await?.is_none());
+    assert!(south.wake(&other).await?.is_none());
     let mut changes = Vec::new();
     let LeaseOutcome::Ready(first) = north.lease(&mut changes).await? else {
         anyhow::bail!("missing lease")
@@ -95,11 +101,14 @@ async fn signed_pointer_never_replays_or_crosses_rooms(pool: PgPool) -> Result<(
         .execute(&pool)
         .await?;
     assert!(north.accept(&payload, &key).await.is_err());
-    assert!(north.wake().await.is_err());
+    assert!(north.wake(&owner).await.is_err());
+    // The owner's damaged letter is not the other operator's to open; the unsigned one is.
+    let unsigned = north.wake(&other).await?.context("missing unsigned boat")?;
+    assert_eq!(unsigned.body, text);
     sqlx::query("INSERT INTO memories(room,title,body) VALUES('north','visible','x'),('south','hidden','y')").execute(&pool).await?;
     assert_eq!(
         north
-            .unboated_tail()
+            .unboated_tail(&owner)
             .await?
             .records
             .iter()
@@ -255,9 +264,10 @@ async fn archived_paths_reopen_without_rewriting_receipts(pool: PgPool) -> Resul
         pool: &pool,
         key: &RoomKey::parse("north")?,
     };
+    let owner = OperatorKey::parse("owner")?;
     let body = "é".repeat(PAPER_BOAT_MAX_BODY_BYTES / 2);
     let old = room.sleep(&body, None).await?;
-    assert_eq!(room.wake().await?.context("missing boat")?.body, body);
+    assert_eq!(room.wake(&owner).await?.context("missing boat")?.body, body);
     for mutation in [
         "UPDATE paper_boats SET source_path='changed'",
         "DELETE FROM paper_boats",
@@ -271,7 +281,7 @@ async fn archived_paths_reopen_without_rewriting_receipts(pool: PgPool) -> Resul
     sqlx::query("UPDATE memories SET authority_state='archived',archived_at=now()")
         .execute(&pool)
         .await?;
-    assert!(room.wake().await?.is_none());
+    assert!(room.wake(&owner).await?.is_none());
     let new = room.sleep(&body, None).await?;
     assert_eq!(old.source_path, new.source_path);
     assert_ne!(old.memory_id, new.memory_id);
@@ -279,9 +289,12 @@ async fn archived_paths_reopen_without_rewriting_receipts(pool: PgPool) -> Resul
         .bind(new.memory_id)
         .execute(&pool)
         .await?;
-    assert_eq!(room.wake().await.unwrap_err().to_string(), "oversize boat");
+    assert_eq!(
+        room.wake(&owner).await.unwrap_err().to_string(),
+        "oversize boat"
+    );
     sqlx::query("INSERT INTO memories(room,title,body) SELECT 'north',n::text,'x' FROM generate_series(1,$1::bigint) n").bind(PAPER_BOAT_MAX_UNBOATED+1).execute(&pool).await?;
-    let tail = room.unboated_tail().await?;
+    let tail = room.unboated_tail(&owner).await?;
     assert!(tail.truncated);
     assert_eq!(tail.records.len(), PAPER_BOAT_MAX_UNBOATED as usize);
     assert_eq!(tail.records.last().context("empty tail")?.title, "2");

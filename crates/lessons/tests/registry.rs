@@ -36,7 +36,7 @@ async fn schema(pool: &PgPool) {
 #[sqlx::test(migrations = false)]
 async fn firing_is_project_bound_and_serializes_same_session(
     pool: PgPool,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), lessons::Error> {
     use lessons::firing::match_and_record;
     schema(&pool).await;
     lessons::install(&pool).await?;
@@ -162,11 +162,30 @@ async fn firing_is_project_bound_and_serializes_same_session(
     .fetch_one(&pool)
     .await?;
     assert_eq!(remaining, 4);
+
+    assert!(matches!(
+        match_and_record(&pool, &alpha, " ", None, &surfaces).await,
+        Err(lessons::Error::InvalidInput(_))
+    ));
+    // A trigger that rotted in storage is not the caller's bad input.
+    sqlx::query(
+        "UPDATE lessons SET trigger_spec = jsonb_set(trigger_spec, '{trigger,condition}', '[\"[\"]')
+         WHERE id = $1",
+    )
+    .bind(id.get())
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+        match_and_record(&pool, &alpha, "rotten", None, &surfaces).await,
+        Err(lessons::Error::Storage(_))
+    ));
     Ok(())
 }
 
 #[sqlx::test(migrations = false)]
-async fn typed_write_preserves_family_identity_and_scope(pool: PgPool) -> Result<(), sqlx::Error> {
+async fn typed_write_preserves_family_identity_and_scope(
+    pool: PgPool,
+) -> Result<(), lessons::Error> {
     schema(&pool).await;
     let scope = CommonsOrRoomKey::parse("alpha").unwrap();
     let other = CommonsOrRoomKey::parse("beta").unwrap();
@@ -222,7 +241,7 @@ async fn typed_write_preserves_family_identity_and_scope(pool: PgPool) -> Result
     );
     assert!(matches!(
         store::search(&pool, &alpha, &query(json!({"family":"project"}))).await,
-        Err(sqlx::Error::Protocol(_))
+        Err(lessons::Error::InvalidInput(_))
     ));
     let id = PositiveId::parse(first[0].id).unwrap();
     let target = guard(LessonFamily::Project, id);
@@ -236,7 +255,7 @@ async fn typed_write_preserves_family_identity_and_scope(pool: PgPool) -> Result
 #[sqlx::test(migrations = false)]
 async fn search_ranks_and_pages_and_updates_keep_the_other_metadata(
     pool: PgPool,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), lessons::Error> {
     schema(&pool).await;
     let alpha = hearth_ids::RoomKey::parse("alpha").unwrap();
     let scope = CommonsOrRoomKey::Room(alpha.clone());
@@ -271,7 +290,7 @@ async fn search_ranks_and_pages_and_updates_keep_the_other_metadata(
     };
     assert!(matches!(
         store::update(&pool, &scope, &request).await,
-        Err(sqlx::Error::Protocol(_))
+        Err(lessons::Error::InvalidInput(_))
     ));
     request.patch = serde_json::from_value(json!({"trigger":{"condition":["wick"]}})).unwrap();
     assert!(store::update(&pool, &other, &request).await?.is_none());
@@ -289,7 +308,9 @@ async fn search_ranks_and_pages_and_updates_keep_the_other_metadata(
 }
 
 #[sqlx::test(migrations = false)]
-async fn trigger_survives_rewrite_and_cannot_cross_scope(pool: PgPool) -> Result<(), sqlx::Error> {
+async fn trigger_survives_rewrite_and_cannot_cross_scope(
+    pool: PgPool,
+) -> Result<(), lessons::Error> {
     schema(&pool).await;
     let scope = CommonsOrRoomKey::parse("alpha").unwrap();
     let other = CommonsOrRoomKey::parse("beta").unwrap();
@@ -318,7 +339,7 @@ async fn trigger_survives_rewrite_and_cannot_cross_scope(pool: PgPool) -> Result
     };
     assert!(matches!(
         store::set_trigger(&pool, &scope, id, Some(&bad)).await,
-        Err(sqlx::Error::Protocol(_))
+        Err(lessons::Error::InvalidInput(_))
     ));
     for unreachable in [
         TriggerSpec {
@@ -338,7 +359,7 @@ async fn trigger_survives_rewrite_and_cannot_cross_scope(pool: PgPool) -> Result
     ] {
         assert!(matches!(
             store::set_trigger(&pool, &scope, id, Some(&unreachable)).await,
-            Err(sqlx::Error::Protocol(_))
+            Err(lessons::Error::InvalidInput(_))
         ));
     }
     let metadata = store::get(&pool, &scope, id)

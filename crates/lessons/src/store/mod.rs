@@ -4,7 +4,7 @@ mod search;
 
 pub use search::{Page, search};
 
-use crate::triggers::TriggerSpec;
+use crate::{Error, triggers::TriggerSpec};
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText, PositiveId, Slug};
 use protocol::commands::commons::{LessonFamily, LessonGuard, LessonUpdate};
 use protocol::commands::memory::LessonWrite;
@@ -136,12 +136,12 @@ pub async fn set_trigger<'db>(
     scope: &CommonsOrRoomKey,
     id: PositiveId,
     trigger: Option<&TriggerSpec>,
-) -> Result<Option<Lesson>, sqlx::Error> {
+) -> Result<Option<Lesson>, Error> {
     if let Some(spec) = trigger {
-        spec.compile().map_err(sqlx::Error::Protocol)?;
+        spec.compile().map_err(Error::InvalidInput)?;
     }
 
-    sqlx::query_as(
+    let lesson = sqlx::query_as(
         "UPDATE lessons SET trigger_spec = NULLIF(
              (coalesce(trigger_spec, '{}'::jsonb) - 'trigger') ||
              CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('trigger', $3::jsonb) END,
@@ -149,7 +149,8 @@ pub async fn set_trigger<'db>(
          WHERE scope = $1 AND id = $2 RETURNING *",
     )
     .bind(scope.as_str()).bind(id.get()).bind(trigger.map(Json))
-    .fetch_optional(db).await
+    .fetch_optional(db).await?;
+    Ok(lesson)
 }
 
 /// Change one lesson in place. `None` means the scope, family, ID or title did not match.
@@ -157,18 +158,18 @@ pub async fn update<'db>(
     db: impl PgExecutor<'db>,
     scope: &CommonsOrRoomKey,
     request: &LessonUpdate,
-) -> Result<Option<Lesson>, sqlx::Error> {
+) -> Result<Option<Lesson>, Error> {
     let LessonUpdate { target, patch } = request;
 
     if *patch == Default::default() {
-        return Err(sqlx::Error::Protocol("the patch changes nothing".into()));
+        return Err(Error::InvalidInput("the patch changes nothing"));
     }
 
     let trigger = patch.trigger.clone().map(TriggerSpec::from);
     let armed = trigger.as_ref().filter(|spec| !spec.is_empty());
 
     if let Some(spec) = armed {
-        spec.compile().map_err(sqlx::Error::Protocol)?;
+        spec.compile().map_err(Error::InvalidInput)?;
     }
 
     let metadata = WriteMetadata {
@@ -177,7 +178,7 @@ pub async fn update<'db>(
         ..WriteMetadata::default()
     };
 
-    sqlx::query_as(
+    let lesson = sqlx::query_as(
         "UPDATE lessons SET title = coalesce($5, title), body = coalesce($6, body),
              trigger_spec = NULLIF(
                  (CASE WHEN $7 THEN coalesce(trigger_spec, '{}'::jsonb) - 'trigger'
@@ -194,7 +195,8 @@ pub async fn update<'db>(
     .bind(trigger.is_some())
     .bind(Json(metadata))
     .fetch_optional(db)
-    .await
+    .await?;
+    Ok(lesson)
 }
 
 /// Permanently remove one lesson. Firing history prevents deletion.

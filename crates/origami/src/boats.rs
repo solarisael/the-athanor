@@ -130,15 +130,19 @@ impl Room<'_> {
         Ok(receipt)
     }
 
-    pub async fn wake(&self) -> Result<Option<Boat>> {
+    /// The latest boat this operator may read. A reassigned room keeps its former
+    /// operator's letters, so the room key alone never opens one.
+    pub async fn wake(&self, operator: &OperatorKey) -> Result<Option<Boat>> {
         // Bound the transfer without skipping a damaged latest boat for an older one.
         let boat = sqlx::query_as::<_, Boat>(
             "SELECT room,id,outbox_id,title,event_date,memory_created_at,
             operator_key,digest,source_path,left(body,$2) AS body FROM active_boats
-            WHERE room=$1 ORDER BY id DESC LIMIT 1",
+            WHERE room=$1 AND (operator_key IS NULL OR operator_key=$3)
+            ORDER BY id DESC LIMIT 1",
         )
         .bind(self.key.as_str())
         .bind(PAPER_BOAT_MAX_BODY_BYTES as i32 + 1)
+        .bind(operator.as_str())
         .fetch_optional(self.pool)
         .await?;
 
@@ -148,10 +152,21 @@ impl Room<'_> {
         Ok(boat)
     }
 
-    pub async fn unboated_tail(&self) -> Result<Tail> {
-        let mut records=sqlx::query_as("SELECT id,title,event_date,created_at FROM memories WHERE room=$1 AND authority_state='active' AND kind<>$2
-           AND id>coalesce((SELECT max(id) FROM active_boats WHERE room=$1),0) ORDER BY id DESC LIMIT $3")
-            .bind(self.key.as_str()).bind(MEMORY_KIND).bind(PAPER_BOAT_MAX_UNBOATED+1).fetch_all(self.pool).await?;
+    /// Memories this operator may recall that are newer than the boat `wake` returns.
+    /// Needs Akasha's `akasha_recallable` in the database; installing Origami does not.
+    pub async fn unboated_tail(&self, operator: &OperatorKey) -> Result<Tail> {
+        // The cutoff must match wake's filter: a boat this operator cannot read hides nothing.
+        let mut records = sqlx::query_as(
+            "SELECT id,title,event_date,created_at FROM akasha_recallable($1,$2)
+            WHERE id>coalesce((SELECT max(id) FROM active_boats
+                WHERE room=$1 AND (operator_key IS NULL OR operator_key=$2)),0)
+            ORDER BY id DESC LIMIT $3",
+        )
+        .bind(self.key.as_str())
+        .bind(operator.as_str())
+        .bind(PAPER_BOAT_MAX_UNBOATED + 1)
+        .fetch_all(self.pool)
+        .await?;
         let truncated = records.len() > PAPER_BOAT_MAX_UNBOATED as usize;
         records.truncate(PAPER_BOAT_MAX_UNBOATED as usize);
         Ok(Tail { records, truncated })

@@ -1,15 +1,13 @@
 //! Spell registry, tier bindings, cast receipts, and eval ratchet wire types.
-//! Open-ended JSON objects (schemas, eval evidence) cross the wire as JSON text.
+//! Open-ended JSON objects (schemas, eval evidence) cross the wire as bounded JSON text.
 use super::CastEvidence;
 use hearth::machines::spells::{CastDecision, CastPhase, EvalVerdict, ModelHonesty};
 use hearth_ids::{
     CommonsOrRoomKey, NonEmptyText, Rfc3339Timestamp, RoomKey, Sha256Hex, Slug, UuidLower,
 };
+pub use protocol_json::JsonObjectText;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU16};
-
-/// Text of one JSON object supplied by the caller.
-pub type JsonText = NonEmptyText<65_536>;
 
 /// `Room` is the authenticated room, so a caller can never name another one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +30,7 @@ pub enum Command {
     SpellUpsert {
         #[serde(default)]
         scope: Scope,
-        definition: SpellDefinition<JsonText>,
+        definition: SpellDefinition<JsonObjectText>,
         enabled: bool,
     },
     /// House scope covers every room bound to the caller's operator.
@@ -60,7 +58,7 @@ pub enum Command {
         eval_id: UuidLower,
         spell_id: Slug,
         git_sha: NonEmptyText<40>,
-        scorecard: EvalScorecard<JsonText>,
+        scorecard: EvalScorecard<JsonObjectText>,
     },
     /// Reads the exact registry scope; a room never inherits a House verdict.
     SpellEvalLatest {

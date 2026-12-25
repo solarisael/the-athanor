@@ -7,5 +7,6 @@ version.workspace = true
 [dependencies]
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
+protocol-json = { path = "../protocol-json" }
 serde.workspace = true
 serde_json.workspace = true

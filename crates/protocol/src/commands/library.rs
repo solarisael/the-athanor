@@ -18,6 +18,7 @@ pub enum Command {
         scope: CommonsOrRoomKey,
         page: SpellbookPage,
     },
+    FamiliarStatus {},
     RoomStateRead {},
     RoomStateSet(RoomStateSet),
     RecallPolicyRead {},
@@ -28,6 +29,7 @@ impl Command {
         match self {
             Self::CanonRead(_)
             | Self::DesignDocRead(_)
+            | Self::FamiliarStatus {}
             | Self::RoomStateRead {}
             | Self::RecallPolicyRead {} => None,
             Self::DesignDocWrite(_) => Some("design_doc_write"),
@@ -60,6 +62,9 @@ pub enum Reply {
     SpellbookWrite {
         scope: CommonsOrRoomKey,
         /// The written page; a room page is laid over the House page.
+        effective: SpellbookPage,
+    },
+    FamiliarStatus {
         effective: SpellbookPage,
     },
     RoomStateRead {
@@ -122,18 +127,7 @@ pub enum DesignDocType {
     Guideline,
 }
 
-/// An authored design value. Token groups nest, so the tree is recursive.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DesignValue {
-    Empty,
-    Flag(bool),
-    Integer(i64),
-    Number(f64),
-    Text(String),
-    List(Vec<DesignValue>),
-    Fields(BTreeMap<String, DesignValue>),
-}
+pub use protocol_json::DesignValue;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,11 +157,11 @@ pub struct DesignDocWrite {
     pub name: NonEmptyText<240>,
     #[serde(default)]
     pub group: Option<NonEmptyText<160>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "protocol_json::bounded_fields")]
     pub values: BTreeMap<String, DesignValue>,
     #[serde(default)]
     pub body: Option<NonEmptyText<65_536>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "protocol_json::bounded_fields")]
     pub provenance: BTreeMap<String, DesignValue>,
     #[serde(default)]
     pub tags: Vec<NonEmptyText<160>>,

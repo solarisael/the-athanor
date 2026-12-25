@@ -34,6 +34,7 @@ SELECT ranked.memory_id, ranked.thread_key AS thread, ranked.direction, ranked.n
        -- Never name a successor the reader cannot open.
        (SELECT successor.id FROM memories successor
         WHERE successor.id = ranked.superseded_by AND successor.room = $1
+          AND successor.kind <> 'paper-boat'
           AND (successor.operator_key IS NULL
                OR akasha_visible($2, successor.operator_key, successor.scope,
                                  successor.min_elevation))) AS superseded_by

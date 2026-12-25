@@ -81,6 +81,12 @@ test("the SDK lists the MCP catalog, rejects extra fields and reads live House r
     const state = await call("room_state", {});
     expect(state.content).toEqual([{ type: "text", text: expect.stringContaining('"lifecycle":"active"') }]);
 
+    const status = await call("familiar_status", {});
+    expect(Boolean(status.isError)).toBe(mode === "vault");
+    expect(status.content).toEqual([{ type: "text", text: expect.stringContaining(
+      mode === "vault" ? "postgres_required" : '"effective"',
+    ) }]);
+
     const body = "The MCP lamp is trimmed.";
     const slept = await call("sleep", { body });
     const woke = await call("wake", {});

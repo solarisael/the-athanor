@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import {
-    calendarDate, designDocType, designFields, evalScorecard, lessonFamily, lessonTrigger, nonnegative,
+    calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonTrigger, nonnegative,
     nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, uuid, verdict,
 } from "./inputs.ts";
 import { shared, tool } from "./tool.ts";
@@ -105,6 +105,8 @@ export const organTools = [
         })),
     tool("spellbook_write", "Replace this room's spellbook page whole. scope names this room. An omitted key inherits the House value.", shared,
         { type: "library", action: "spellbook_write" }, z.strictObject({ scope: room, page: spellbookPage })),
+    tool("familiar_status", "Read this room's effective spellbook and familiars, including inherited House defaults.", shared,
+        { type: "library", action: "familiar_status" }, z.strictObject({})),
     tool("room_state", "Read this room's operator, embodied spirit and lifecycle.", shared,
         { type: "library", action: "room_state_read" }, z.strictObject({})),
     tool("set_room_state", "Change the display name of this room's operator or embodied spirit.", shared,
@@ -204,9 +206,9 @@ export const organTools = [
 
     tool("spell_list", "List spells. Room scope is the default and resolves room entries over House entries.", shared,
         { type: "magic", action: "spell_list" }, z.strictObject(readScope)),
-    tool("spell_upsert", "Register or update a spell for this room. inputsSchema and reportSchema are JSON text.", shared,
+    tool("spell_upsert", "Register or update a spell for this room. inputsSchema and reportSchema are the text of a JSON object.", shared,
         { type: "magic", action: "spell_upsert" }, z.strictObject({
-            definition: spellDefinition(text(65_536)), enabled: z.boolean().default(true),
+            definition: spellDefinition(jsonObjectText), enabled: z.boolean().default(true),
         })),
     tool("spell_casts", "List recent spell casts for this room, or for all of the operator's rooms with house scope.", shared,
         { type: "magic", action: "spell_casts_list" }, z.strictObject({
@@ -218,9 +220,9 @@ export const organTools = [
         { type: "magic", action: "spell_tier_chain_upsert" }, z.strictObject({
             tier: slug, chain: z.string().min(1).array().min(1), strict_models: z.boolean(),
         })),
-    tool("spell_eval_record", "Record a spell eval in basis points. The House derives the verdict. evidence is JSON text.", shared,
+    tool("spell_eval_record", "Record a spell eval in basis points. The House derives the verdict. evidence is the text of a JSON object.", shared,
         { type: "magic", action: "spell_eval_record" }, z.strictObject({
-            eval_id: uuid, spell_id: slug, git_sha: gitSha, scorecard: evalScorecard(text(65_536)),
+            eval_id: uuid, spell_id: slug, git_sha: gitSha, scorecard: evalScorecard(jsonObjectText),
         })),
     tool("spell_eval_latest", "Read the latest eval for a spell in exactly one scope, optionally at one Git revision.", shared,
         { type: "magic", action: "spell_eval_latest" }, z.strictObject({

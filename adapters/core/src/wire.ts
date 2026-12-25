@@ -37,7 +37,7 @@ const hits = z.strictObject({
     neighbor_id: positiveId,
     title: z.string(),
     excerpt: z.string(),
-    authority_state: z.string(),
+    authority_state: z.enum(["active", "superseded", "archived"]),
     superseded_by: positiveId.nullable(),
   }).array().optional(),
 }).array();

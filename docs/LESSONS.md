@@ -250,6 +250,15 @@ Mode filtering follows these exact rules (`delivery.rs:107-166`):
 Workers stop after planning and receive native guards for the resolved mode; their role lessons remain separate.
 When a parent resolves `Auto` mode differently during preparation, `LessonPlan::corrected_rules` updates the active rules for that turn.
 
+### Tool scopes in clean-core
+
+`update_lesson` accepts `text`, `tool`, `{"named_tool":"familiar_dispatch"}` and
+`{"named_tool_path":{"tool":"edit","glob":"**/*.{ts,tsx,wgsl}"}}` in `trigger_scope`.
+A path scope requires both the exact tool name and a matching path. A missing
+path never matches it. Windows separators are normalized to `/` for matching.
+If `language_keys` is set, the file must also match one of those keys.
+A new extension filter does not install an AST grammar.
+
 ### Native guards
 
 Trigger fields are reviewed TTSR authoring data. A lesson enters native OMP enforcement only when its tags include `ttsr-approved`.

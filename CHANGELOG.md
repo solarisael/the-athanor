@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Fixed
+- Lesson imports preserve space-separated tool scopes, underscored tool names and path globs. Language filters now recognize 27 keys, including both `tsx` and `typescript` for `.tsx` and both `shell` and `bash` for `.sh`.
+
 ## [0.7.2.1] - 2026-12-24
 
 ### Added

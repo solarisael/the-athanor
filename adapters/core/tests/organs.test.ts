@@ -157,8 +157,16 @@ describe.if(mode === "postgres")("a Postgres House", () => {
 
         expect((await ask(study, "lessons")).lessons).toMatchObject([{ id, scope: "study", title: "Moor", tags: ["tide"] }]);
         expect((await ask(study, "update_lesson", { target, patch })).lesson).toMatchObject({ id, title: "Moor early", trigger });
+
+        const renamed = { ...target, expected_title: "Moor early" };
+        const broken = { ...trigger, trigger_scope: [{ named_tool_path: { tool: "edit", glob: "**/*.{ts" } }] };
+        await expect(ask(study, "update_lesson", { target: renamed, patch: { trigger: broken } })).rejects.toMatchObject({
+            failure: { class: "invalid_input", code: "invalid_lesson_request" },
+        });
+        expect((await ask(study, "lessons", { family: "coding", ids: [id] })).lessons).toMatchObject([{ id, trigger }]);
+
         await expect(study.request(parseTool("delete_lesson", target))).rejects.toThrow();
-        await ask(study, "delete_lesson", { ...target, expected_title: "Moor early" });
+        await ask(study, "delete_lesson", renamed);
         expect((await ask(study, "lessons", { family: "coding", ids: [id] })).lessons).toEqual([]);
     });
 

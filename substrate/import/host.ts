@@ -23,6 +23,17 @@ try {
     const recall = await client.request({ type: 'recall_query', query: 'lighthouse' });
     assert(recall.type === 'recall' && recall.hits.some(hit => hit.id === '401'));
 
+    const registry = await client.request({ type: 'commons', action: 'lessons_query',
+        family: 'coding', ids: [3003], trigger_only: true });
+    assert(registry.type === 'commons' && registry.action === 'lessons_query');
+    const trigger = registry.lessons[0]?.trigger;
+    assert.deepEqual(trigger?.language_keys, ['typescript', 'tsx', 'wgsl', 'powershell', 'nix']);
+    assert.deepEqual(trigger?.trigger_scope, [
+        { named_tool_path: { tool: 'edit', glob: '**/*.{ts,tsx,wgsl}' } },
+        { named_tool: 'familiar_dispatch' }, { named_tool: 'edit' },
+        { named_tool: 'write' }, { named_tool: 'read' },
+    ]);
+
     const cabinet = await client.request({ type: 'continuity', action: 'anamnesis_read',
         mode: 'consult', query: 'fog watch' });
     assert(cabinet.type === 'continuity' && cabinet.action === 'anamnesis_read');
@@ -45,7 +56,7 @@ try {
         title: 'First fresh entry', body: 'Daybreak over the harbour.', scope });
     assert(write.type === 'remember_write' && BigInt(write.id) > previous);
     assert.equal(scalar("SELECT id FROM memories WHERE title='First fresh entry'"), write.id);
-    console.log(`Imported Host: Health, RecallQuery, Cabinet, Threads, CanonWrite, RememberWrite (${previous} -> ${write.id}) passed`);
+    console.log(`Imported Host: Health, RecallQuery, LessonsQuery, Cabinet, Threads, CanonWrite, RememberWrite (${previous} -> ${write.id}) passed`);
 } finally {
     client.close();
 }

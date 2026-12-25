@@ -1,5 +1,6 @@
 use ast_grep_core::Pattern;
 use ast_grep_language::SupportLang::{self, JavaScript, Python, Rust, Tsx, TypeScript};
+use globset::{Glob, GlobMatcher};
 use hearth_ids::Slug;
 use protocol::commands::commons::LessonTrigger;
 pub use protocol::commands::commons::{TriggerScope, Urgency};
@@ -7,26 +8,59 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
-pub(super) const EXTENSION_LANGUAGES: &[(&str, &str, Option<SupportLang>)] = &[
-    ("rs", "rust", Some(Rust)),
-    ("ts", "typescript", Some(TypeScript)),
-    ("tsx", "typescript", Some(Tsx)),
-    ("js", "javascript", Some(JavaScript)),
-    ("jsx", "javascript", Some(JavaScript)),
-    ("py", "python", Some(Python)),
-    ("sql", "sql", None),
-    ("go", "go", None),
-    ("css", "css", None),
-    ("scss", "css", None),
-    ("html", "html", None),
-    ("htm", "html", None),
-    ("jinja", "html", None),
-    ("j2", "html", None),
-    ("gd", "gdscript", None),
-    ("glsl", "glsl", None),
-    ("md", "markdown", None),
-    ("php", "php", None),
-    ("lean", "lean", None),
+/// One grammar per row. The first key is canonical; other keys also admit
+/// these extensions, but do not widen the reverse mapping.
+pub(super) struct Language {
+    pub extensions: &'static [&'static str],
+    pub keys: &'static [&'static str],
+    pub grammar: Option<SupportLang>,
+}
+
+const fn language(
+    extensions: &'static [&'static str],
+    keys: &'static [&'static str],
+    grammar: Option<SupportLang>,
+) -> Language {
+    Language {
+        extensions,
+        keys,
+        grammar,
+    }
+}
+
+pub(super) const EXTENSION_LANGUAGES: &[Language] = &[
+    language(&["rs"], &["rust"], Some(Rust)),
+    language(&["ts", "mts", "cts"], &["typescript"], Some(TypeScript)),
+    language(&["tsx"], &["tsx", "typescript"], Some(Tsx)),
+    language(
+        &["js", "jsx", "mjs", "cjs"],
+        &["javascript"],
+        Some(JavaScript),
+    ),
+    language(&["py"], &["python"], Some(Python)),
+    language(&["sql"], &["sql"], None),
+    language(&["go"], &["go"], None),
+    language(&["css", "scss"], &["css"], None),
+    language(&["html", "htm", "jinja", "j2"], &["html"], None),
+    language(&["gd"], &["gdscript"], None),
+    language(&["glsl"], &["glsl"], None),
+    language(&["wgsl"], &["wgsl"], None),
+    language(&["md"], &["markdown"], None),
+    language(&["php"], &["php"], None),
+    language(&["lean"], &["lean"], None),
+    language(&["bash"], &["bash"], None),
+    language(&["sh"], &["shell", "bash"], None),
+    language(&["zsh", "fish"], &["shell"], None),
+    language(&["ps1", "psm1", "psd1"], &["powershell"], None),
+    language(&["bend"], &["bend"], None),
+    language(&["nix"], &["nix"], None),
+    language(&["c", "h"], &["c"], None),
+    language(&["cpp", "cc", "cxx", "hpp"], &["cpp"], None),
+    language(&["cs"], &["csharp"], None),
+    language(&["java"], &["java"], None),
+    language(&["lua"], &["lua"], None),
+    language(&["rb"], &["ruby"], None),
+    language(&["zig"], &["zig"], None),
 ];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,8 +100,33 @@ impl From<TriggerSpec> for LessonTrigger {
     }
 }
 
+pub(super) enum Scope<'a> {
+    Text,
+    Tool,
+    Named(&'a str),
+    Path(&'a str, GlobMatcher),
+}
+
+impl<'a> Scope<'a> {
+    fn compile(scope: &'a TriggerScope) -> Result<Self, &'static str> {
+        use TriggerScope::*;
+        Ok(match scope {
+            Text => Self::Text,
+            Tool => Self::Tool,
+            NamedTool(tool) => Self::Named(TriggerScope::checked_tool_name(tool)?),
+            NamedToolPath { tool, glob } => Self::Path(
+                TriggerScope::checked_tool_name(tool)?,
+                Glob::new(glob.as_str())
+                    .map_err(|_| "invalid trigger path glob")?
+                    .compile_matcher(),
+            ),
+        })
+    }
+}
+
 pub struct CompiledTrigger<'a> {
     pub(super) spec: &'a TriggerSpec,
+    pub(super) scopes: Vec<Scope<'a>>,
     pub(super) regexes: Vec<Regex>,
     pub(super) ast: Vec<Vec<(SupportLang, Pattern)>>,
 }
@@ -92,7 +151,7 @@ impl TriggerSpec {
         if self.language_keys.iter().any(|key| {
             !EXTENSION_LANGUAGES
                 .iter()
-                .any(|entry| entry.1 == key.as_str())
+                .any(|entry| entry.keys.contains(&key.as_str()))
         }) {
             return Err("trigger language has no known file extension");
         }
@@ -107,6 +166,11 @@ impl TriggerSpec {
             return Err("AST conditions and language filters require a tool surface");
         }
 
+        let scopes = self
+            .trigger_scope
+            .iter()
+            .map(Scope::compile)
+            .collect::<Result<_, _>>()?;
         let regexes = self
             .condition
             .iter()
@@ -120,27 +184,28 @@ impl TriggerSpec {
             .collect::<Result<_, _>>()?;
         Ok(CompiledTrigger {
             spec: self,
+            scopes,
             regexes,
             ast,
         })
     }
 
-    pub(super) fn admits_language(&self, language: Option<&str>) -> bool {
+    pub(super) fn admits_language(&self, keys: &[&str]) -> bool {
         self.language_keys.is_empty()
             || self
                 .language_keys
                 .iter()
-                .any(|key| Some(key.as_str()) == language)
+                .any(|key| keys.contains(&key.as_str()))
     }
 
     fn compile_ast(&self, text: &str) -> Result<Vec<(SupportLang, Pattern)>, &'static str> {
         let mut patterns = Vec::new();
-        for &(_, slug, grammar) in EXTENSION_LANGUAGES {
-            let Some(grammar) = grammar else { continue };
+        for language in EXTENSION_LANGUAGES {
+            let Some(grammar) = language.grammar else {
+                continue;
+            };
 
-            if !self.admits_language(Some(slug))
-                || patterns.iter().any(|(lang, _)| *lang == grammar)
-            {
+            if !self.admits_language(language.keys) {
                 continue;
             }
             if let Ok(pattern) = Pattern::try_new(text, grammar)

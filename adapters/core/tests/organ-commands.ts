@@ -38,7 +38,12 @@ export const organCommands = {
     lessons: { type: "commons", action: "lessons_query", family: "coding", tag: "tide", limit: 5 },
     update_lesson: {
         type: "commons", action: "lesson_update", target: { family: "coding", id: 1, expected_title: "Moor" },
-        patch: { trigger: { condition: ["tide"], trigger_scope: ["text", { named_tool: "recall" }], urgency: "remind" } },
+        patch: { trigger: {
+            condition: ["tide"], urgency: "remind",
+            trigger_scope: [
+                "text", { named_tool: "familiar_dispatch" }, { named_tool_path: { tool: "edit", glob: "**/*.{ts,tsx,wgsl}" } },
+            ],
+        } },
     },
     delete_lesson: { type: "commons", action: "lesson_delete", family: "coding", id: 1, expected_title: "Moor" },
 

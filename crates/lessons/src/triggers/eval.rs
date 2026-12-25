@@ -1,6 +1,8 @@
-use super::spec::{CompiledTrigger, EXTENSION_LANGUAGES, TriggerScope};
+use super::spec::{CompiledTrigger, EXTENSION_LANGUAGES, Language, Scope};
 use ast_grep_core::tree_sitter::LanguageExt;
 use ast_grep_language::SupportLang;
+use std::borrow::Cow;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Surface<'a> {
     Prose(&'a str),
@@ -31,7 +33,9 @@ impl<'a> CompiledTrigger<'a> {
             Surface::Tool { path, text, .. } => (text, path.and_then(extension_language)),
         };
 
-        if !self.spec.admits_language(language.map(|entry| entry.1))
+        if !self
+            .spec
+            .admits_language(language.map_or(&[], |entry| entry.keys))
             || !self.admits_surface(surface)
         {
             return Outcome::NoMatch;
@@ -45,23 +49,28 @@ impl<'a> CompiledTrigger<'a> {
             }
         }
 
-        self.evaluate_ast(surface, language.and_then(|entry| entry.2), text)
+        self.evaluate_ast(surface, language.and_then(|entry| entry.grammar), text)
     }
 
     fn admits_surface(&self, surface: Surface<'_>) -> bool {
-        self.spec.trigger_scope.is_empty()
-            || self
-                .spec
-                .trigger_scope
-                .iter()
-                .any(|scope| match (scope, surface) {
-                    (TriggerScope::Text, Surface::Prose(_))
-                    | (TriggerScope::Tool, Surface::Tool { .. }) => true,
-                    (TriggerScope::NamedTool(tool), Surface::Tool { name, .. }) => {
-                        tool.as_str() == name
-                    }
-                    _ => false,
-                })
+        let mut normalized = None;
+        self.scopes.is_empty()
+            || self.scopes.iter().any(|scope| match (scope, surface) {
+                (Scope::Text, Surface::Prose(_)) | (Scope::Tool, Surface::Tool { .. }) => true,
+                (Scope::Named(tool), Surface::Tool { name, .. }) => *tool == name,
+                (
+                    Scope::Path(tool, matcher),
+                    Surface::Tool {
+                        name,
+                        path: Some(path),
+                        ..
+                    },
+                ) if *tool == name => {
+                    let candidate: &str = normalized.get_or_insert_with(|| slash_path(path));
+                    matcher.is_match(candidate)
+                }
+                _ => false,
+            })
     }
 
     fn evaluate_ast(
@@ -98,16 +107,25 @@ impl<'a> CompiledTrigger<'a> {
     }
 }
 
-pub fn language_slug(path: &str) -> Option<&'static str> {
-    extension_language(path).map(|entry| entry.1)
+fn slash_path(path: &str) -> Cow<'_, str> {
+    if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    }
 }
 
-fn extension_language(
-    path: &str,
-) -> Option<&'static (&'static str, &'static str, Option<SupportLang>)> {
+pub fn language_slug(path: &str) -> Option<&'static str> {
+    extension_language(path).and_then(|entry| entry.keys.first().copied())
+}
+
+fn extension_language(path: &str) -> Option<&'static Language> {
     let name = path.trim().rsplit(['/', '\\']).next()?;
     let (_, extension) = name.rsplit_once('.')?;
-    EXTENSION_LANGUAGES
-        .iter()
-        .find(|entry| entry.0.eq_ignore_ascii_case(extension))
+    EXTENSION_LANGUAGES.iter().find(|entry| {
+        entry
+            .extensions
+            .iter()
+            .any(|ext| ext.eq_ignore_ascii_case(extension))
+    })
 }

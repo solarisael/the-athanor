@@ -129,7 +129,27 @@ pub struct LessonPatch {
 pub enum TriggerScope {
     Text,
     Tool,
-    NamedTool(Slug),
+    NamedTool(NonEmptyText<64>),
+    NamedToolPath {
+        tool: NonEmptyText<64>,
+        glob: NonEmptyText<256>,
+    },
+}
+
+impl TriggerScope {
+    /// Tool identifiers allow underscores, unlike registry slugs. Check the
+    /// wire spelling before compiling either kind of named scope.
+    pub fn checked_tool_name(name: &NonEmptyText<64>) -> Result<&str, &'static str> {
+        let bytes = name.as_str().as_bytes();
+        if !bytes[0].is_ascii_lowercase()
+            || !bytes
+                .iter()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+        {
+            return Err("invalid trigger tool name");
+        }
+        Ok(name.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -71,6 +71,12 @@ while IFS=. read -r schema table; do
     refuse_incomplete "$expected"
     incomplete_db -c "ALTER TABLE $schema.absent RENAME TO $table"
 done <"$work/legacy_tables"
+
+# A malformed scope aborts the import. It never widens a lesson or silently disarms it.
+for scope in NULL "'tool:'" "'tool:Edit(**/*.ts)'" "'tool:edit([)'"; do
+    incomplete_db -c "UPDATE lessons SET trigger_scope=ARRAY[$scope]::text[] WHERE lesson_key='coding' AND id=3003"
+    refuse_incomplete 'invalid imported lesson'
+done
 incomplete_db -c 'DROP TABLE thread_event_archive'
 refuse_incomplete 'missing legacy table thread_event_archive;'
 

@@ -31,6 +31,8 @@ LANGUAGE sql IMMUTABLE STRICT AS $$
     SELECT length(value) <= 128 AND value COLLATE "C" ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
 $$;
 
+-- One legacy scope element can hold several tokens. A NULL element becomes a blank
+-- token that validation refuses; dropping it could leave [], which watches every surface.
 INSERT INTO lessons(id, family, scope, project, slug, title, body, trigger_spec, created_at, updated_at)
 SELECT id, family,
        CASE WHEN doc->>'scope' = 'house' THEN 'house'
@@ -51,11 +53,19 @@ SELECT id, family,
                    'urgency', coalesce(doc->>'interrupt_mode', 'block'),
                    'repeat_cooldown_secs', doc->'repeat_cooldown_secs',
                    'trigger_scope', ARRAY(
-                       SELECT CASE WHEN btrim(token) LIKE 'tool:%'
-                                   THEN jsonb_build_object('named_tool', btrim(substr(btrim(token), 6)))
-                                   ELSE to_jsonb(btrim(token)) END
-                       FROM jsonb_array_elements_text(doc->'trigger_scope') WITH ORDINALITY AS scopes(token, n)
-                       ORDER BY n
+                       SELECT CASE WHEN path IS NOT NULL
+                                   THEN jsonb_build_object('named_tool_path',
+                                            jsonb_build_object('tool', path[1], 'glob', path[2]))
+                                   WHEN token LIKE 'tool:_%'
+                                   THEN jsonb_build_object('named_tool', substr(token, 6))
+                                   ELSE to_jsonb(token) END
+                       FROM jsonb_array_elements_text(doc->'trigger_scope') WITH ORDINALITY AS scopes(scope, n),
+                            -- v0.7 also read 'tool: write' as one token.
+                            regexp_replace(btrim(coalesce(scope, ''), E' \t\n\r\f\x0B') COLLATE "C",
+                                           '\mtool:\s+', 'tool:', 'g') AS joined(tokens),
+                            regexp_split_to_table(tokens, '\s+') WITH ORDINALITY AS split(token, part),
+                            regexp_match(token, '^tool:([a-z][a-z0-9_-]*)\((.+)\)$') AS matched(path)
+                       ORDER BY n, part
                    )
                ) END
        )), '{}'::jsonb),

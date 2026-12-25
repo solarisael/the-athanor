@@ -320,7 +320,9 @@ async fn trigger_survives_rewrite_and_cannot_cross_scope(
     let spec = TriggerSpec {
         condition: vec!["do-not-copy".into()],
         ast_condition: vec!["danger($A)".into()],
-        trigger_scope: vec![TriggerScope::NamedTool(Slug::parse("edit").unwrap())],
+        trigger_scope: vec![TriggerScope::NamedTool(
+            hearth_ids::NonEmptyText::parse("edit").unwrap(),
+        )],
         ..TriggerSpec::default()
     };
     assert!(

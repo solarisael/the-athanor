@@ -201,10 +201,20 @@ export const jsonObjectText = text(65_536).refine(value => {
     }
 }, jsonLimits);
 
+// Unlike slugs, tool names may contain underscores.
+const toolName = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+
+// The Host compiles the glob and refuses invalid syntax.
+const triggerScope = z.union([
+    z.enum(["text", "tool"]),
+    z.strictObject({ named_tool: toolName }),
+    z.strictObject({ named_tool_path: z.strictObject({ tool: toolName, glob: text(256) }) }),
+]);
+
 export const lessonTrigger = z.strictObject({
     condition: z.string().array().optional(),
     ast_condition: z.string().array().optional(),
-    trigger_scope: z.union([z.enum(["text", "tool"]), z.strictObject({ named_tool: slug })]).array().optional(),
+    trigger_scope: triggerScope.array().optional(),
     language_keys: slug.array().optional(),
     urgency: z.enum(["block", "remind"]).optional(),
     repeat_cooldown_secs: z.uint32().positive().nullish(),

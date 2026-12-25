@@ -150,6 +150,34 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
     }
 });
 
+function parseScope(scope: unknown) {
+    const patch = { trigger: { condition: ["tide"], trigger_scope: [scope] } };
+
+    return parseTool("update_lesson", { ...organArgs("update_lesson"), patch });
+}
+
+test("trigger scopes admit a 64-character name mixing _ and -, and a glob of 256 characters, not bytes", () => {
+    const tool = `a${"_-9".repeat(21)}`;
+
+    for (const scope of [{ named_tool: tool }, { named_tool_path: { tool, glob: "é".repeat(256) } }]) {
+        expect(parseScope(scope)).toMatchObject({ patch: { trigger: { trigger_scope: [scope] } } });
+    }
+});
+
+test("trigger scopes refuse malformed tool names, globs and shapes", () => {
+    const glob = "**/*.wgsl";
+    const names = ["", "Edit", "edit write", "../../bad", "_edit", "1edit", "édit", "edit\n", "tool:edit", "a".repeat(65)];
+    const globs = ["", " \t", "a\0b", "x".repeat(257), null, [glob]];
+
+    for (const scope of [
+        ...names.flatMap(name => [{ named_tool: name }, { named_tool_path: { tool: name, glob } }]),
+        ...globs.map(glob => ({ named_tool_path: { tool: "edit", glob } })),
+        "edit", "tool:edit", null, {}, { named_tool: { tool: "edit", glob } }, { named_tool_path: "edit" },
+        { named_tool_path: { tool: "edit" } }, { named_tool_path: { glob } }, { named_tool_path: { tool: "edit", glob, path: "a.wgsl" } },
+        { named_tool: "edit", named_tool_path: { tool: "edit", glob } },
+    ]) expect(() => parseScope(scope), JSON.stringify(scope)).toThrow(z.ZodError);
+});
+
 /** A chain of objects whose innermost value sits at the given depth. */
 function nested(depth: number): unknown {
     let value: unknown = 1;

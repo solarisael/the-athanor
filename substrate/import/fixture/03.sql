@@ -6,7 +6,10 @@ VALUES ('coding', 3001, 'study', NULL, 'Watch the tide', 'Check the tide before 
        ('project', 3001, 'project', 'tidebook', 'Watch the tide', 'Use the tidebook.',
         '{chart}', '{text}', '{}', NULL, NULL, '{}', '{}'),
        ('audio', 3002, 'house', NULL, 'Check the level', 'Listen before mixing.',
-        '{}', '{}', '{}', NULL, NULL, '{}', '{mixing}');
+        '{}', '{}', '{}', NULL, NULL, '{}', '{mixing}'),
+       ('coding', 3003, 'house', NULL, 'Mark the shoals', 'Chart the shoals before dispatch.',
+        '{shoal}', '{"tool:edit(**/*.{ts,tsx,wgsl})",tool:familiar_dispatch,"tool:edit tool:write"," tool: read "}',
+        '{typescript,tsx,wgsl,powershell,nix}', NULL, NULL, '{}', '{}');
 
 INSERT INTO lesson_trigger_events(id, lesson_key, lesson_id, room, session_id, surface, tool_name,
                                   path, pattern_kind, matched_pattern, urgency, fired_at)

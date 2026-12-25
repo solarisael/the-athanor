@@ -15,7 +15,7 @@ BEGIN
 
     IF NOT EXISTS (
         SELECT FROM lessons l JOIN lesson_trigger_events e ON e.lesson_id = l.id
-        WHERE l.family = 'project' AND l.id > 3002 AND l.scope = 'house' AND l.project = 'tidebook'
+        WHERE l.family = 'project' AND l.id > 3003 AND l.scope = 'house' AND l.project = 'tidebook'
           AND l.body = 'Use the tidebook.' AND l.trigger_spec #>> '{trigger,urgency}' = 'block'
           AND l.trigger_spec #> '{trigger,trigger_scope}' = '["text"]'::jsonb
           AND e.id = 3011 AND e.surface = 'prose' AND e.matched_pattern = 'chart'
@@ -23,6 +23,17 @@ BEGIN
     ) OR NOT EXISTS (
         SELECT FROM lessons WHERE id = 3002 AND family = 'audio' AND trigger_spec = '{"stage":"mixing"}'::jsonb
     ) THEN RAISE EXCEPTION 'lesson ID collision crossed families or lost audio stage'; END IF;
+
+    IF NOT EXISTS (
+        SELECT FROM lessons WHERE id = 3003 AND family = 'coding' AND scope = 'house'
+          AND trigger_spec = '{"trigger":{
+              "condition":["shoal"],"ast_condition":[],
+              "language_keys":["typescript","tsx","wgsl","powershell","nix"],
+              "trigger_scope":[{"named_tool_path":{"tool":"edit","glob":"**/*.{ts,tsx,wgsl}"}},
+                               {"named_tool":"familiar_dispatch"},
+                               {"named_tool":"edit"},{"named_tool":"write"},{"named_tool":"read"}],
+              "urgency":"block"}}'::jsonb
+    ) THEN RAISE EXCEPTION 'path, underscored or space-separated tool scopes changed or lost their order'; END IF;
 
     IF EXISTS (SELECT FROM lesson_trigger_events WHERE id = 3012) OR NOT EXISTS (
         SELECT FROM import_archive WHERE rel = 'lesson_trigger_events' AND doc->>'id' = '3012'

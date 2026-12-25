@@ -10,6 +10,7 @@ protocol = { path = "../protocol" }
 serde.workspace = true
 sqlx.workspace = true
 regex = "1"
+globset = "0.4"
 ast-grep-core = "=0.45.1"
 ast-grep-language = { version = "=0.45.1", default-features = false, features = [
     "tree-sitter-rust",

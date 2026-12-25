@@ -2,6 +2,14 @@
 
 Status: `modeled` (2026-12-23; Bend2 reducer and formal laws proved in `laws/spell_gate/`, wrapped at the adapter edge, and mirrored in Hearth and SQL CHECKs).
 
+## Clean-core M2
+
+`crates/spells` resolves each spell and tier independently, room before House. A disabled room spell still wins. Only explicit non-strict bindings for all roles let an unverifiable cast degrade; a missing binding keeps strict pinning on.
+
+`record_cast` takes the terminal `SpellCastRecord` plus runner evidence. Hearth decides the phase from coverage, quotes, verifier samples, honesty and the effective bounce cap. A clean report needs a clean sample. Retry is not a terminal receipt. PostgreSQL checks the policy at insert and preserves the policy, evidence and decision, including the reason for refusal. Evaluations use the exact registry scope and Hearth's ratchet. Apply `crates/spells/sql/install.sql` after schema v1; v1 protects both ledgers against mutation and truncation.
+
+The following census describes the legacy stack, not the M2 storage API.
+
 ## What it is
 
 A spell is a portable multi-worker workflow declared in Git and registered in PostgreSQL.

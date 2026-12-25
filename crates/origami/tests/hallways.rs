@@ -65,6 +65,25 @@ async fn hallways_keep_ordered_thread_history_without_granting_outsiders_access(
     assert!(post(&outsider, id(2)?, &command).await.is_err());
     assert!(read(&outsider, &command.hallway, None, 0).await.is_err());
 
+    let mut changed = command.clone();
+    changed.body = NonEmptyText::parse("replacement")?;
+    assert!(post(&sender, id(1)?, &changed).await.is_err());
+    changed = command.clone();
+    changed.hallway = Slug::parse("private")?;
+    assert!(post(&sender, id(1)?, &changed).await.is_err());
+    assert!(read(&outsider, &changed.hallway, None, 0).await?.is_empty());
+
+    for mutation in [
+        "UPDATE hallway_messages SET body='replacement'",
+        "DELETE FROM hallway_messages",
+        "TRUNCATE hallway_messages",
+    ] {
+        assert!(
+            sqlx::query(mutation).execute(&pool).await.is_err(),
+            "{mutation}"
+        );
+    }
+
     command.thread = Some(Slug::parse("second")?);
     assert!(post(&sender, id(1)?, &command).await.is_err());
     let second = post(&sender, id(2)?, &command).await?;
@@ -86,6 +105,103 @@ async fn hallways_keep_ordered_thread_history_without_granting_outsiders_access(
             .collect::<Vec<_>>(),
         vec![(first.sequence, "quote '); -- remains prose")]
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn revocation_blocks_replay_and_start_but_not_finishing_an_open_turn(
+    pool: PgPool,
+) -> Result<()> {
+    setup(&pool).await?;
+    let sender = Room {
+        pool: &pool,
+        key: &RoomKey::parse("sender")?,
+    };
+    let recipient = Room {
+        pool: &pool,
+        key: &RoomKey::parse("recipient")?,
+    };
+    let mut command = HallwayKnockCreate {
+        target_room: recipient.key.clone(),
+        prompt: NonEmptyText::parse("Review this change")?,
+        ttl_secs: NonZeroU32::new(300).context("fixture TTL")?,
+    };
+    set_knock_admission(&recipient, sender.key, true).await?;
+    let knock_id = create_knock(&sender, id(1)?, &command).await?;
+    let lease = claim_knock(&recipient, Some(knock_id))
+        .await?
+        .context("claim")?;
+    let mut step = HallwayKnockStep {
+        knock_id,
+        event: KnockEvent::SettleStarted,
+    };
+
+    set_knock_admission(&recipient, sender.key, false).await?;
+    let replay = create_knock(&sender, knock_id, &command).await;
+    let start = settle_knock(&recipient, lease.claim_token, &step).await;
+    assert_eq!((replay.is_ok(), start.is_ok()), (false, false));
+
+    set_knock_admission(&recipient, sender.key, true).await?;
+    assert_eq!(create_knock(&sender, knock_id, &command).await?, knock_id);
+    command.ttl_secs = NonZeroU32::new(301).context("changed TTL")?;
+    assert!(create_knock(&sender, knock_id, &command).await.is_err());
+
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='sender'")
+        .execute(&pool)
+        .await?;
+    assert!(
+        settle_knock(&recipient, lease.claim_token, &step)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE spirits SET status='active', retired_at=NULL WHERE room='sender'")
+        .execute(&pool)
+        .await?;
+    settle_knock(&recipient, lease.claim_token, &step).await?;
+    assert!(
+        settle_knock(&recipient, lease.claim_token, &step)
+            .await
+            .is_err()
+    );
+
+    set_knock_admission(&recipient, sender.key, false).await?;
+    step.event = KnockEvent::SettleCompleted;
+    settle_knock(&recipient, lease.claim_token, &step).await?;
+    assert!(
+        settle_knock(&recipient, lease.claim_token, &step)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_refused_request_still_sweeps_every_overdue_knock(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    sqlx::query(
+        "INSERT INTO hallway_knocks (knock_id,from_room,to_room,prompt,created_at,expires_at)
+         SELECT gen_random_uuid(),'sender','recipient','late',now()-interval '2 minutes',
+                now()-interval '1 minute' FROM generate_series(1,101)",
+    )
+    .execute(&pool)
+    .await?;
+
+    let outsider = Room {
+        pool: &pool,
+        key: &RoomKey::parse("outsider")?,
+    };
+    let command = HallwayKnockCreate {
+        target_room: RoomKey::parse("recipient")?,
+        prompt: NonEmptyText::parse("not admitted")?,
+        ttl_secs: NonZeroU32::new(60).context("fixture TTL")?,
+    };
+    assert!(create_knock(&outsider, id(2)?, &command).await.is_err());
+    let expired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM hallway_knocks WHERE status='expired' AND claim_token IS NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(expired, 101);
     Ok(())
 }
 
@@ -133,6 +249,20 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
     };
     assert_eq!(first.prompt, "Can you review?");
     assert_eq!(first.from_room, "sender");
+
+    for mutation in [
+        "UPDATE hallway_knocks SET prompt='replacement'",
+        "UPDATE hallway_knocks SET expires_at=expires_at+interval '1 minute'",
+        "UPDATE hallway_knocks SET claim_token=gen_random_uuid()",
+        "UPDATE hallway_knocks SET claim_until=claim_until+interval '1 minute'",
+        "UPDATE hallway_knocks SET claim_token=NULL",
+    ] {
+        assert!(
+            sqlx::query(mutation).execute(&pool).await.is_err(),
+            "{mutation}"
+        );
+    }
+
     sqlx::query("UPDATE hallway_knocks SET claim_until=clock_timestamp()-interval '1 second' WHERE knock_id=$1")
         .bind(knock.into_inner())
         .execute(&pool)
@@ -179,7 +309,8 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
             .is_err()
     );
 
-    let pending = create_knock(&sender, id(2)?, &command).await?;
+    command.ttl_secs = NonZeroU32::new(1).context("short exchange")?;
+    create_knock(&sender, id(2)?, &command).await?;
     let started = create_knock(&sender, id(3)?, &command).await?;
     let lease = claim_knock(&recipient, Some(started))
         .await?
@@ -189,8 +320,8 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
         event: KnockEvent::SettleStarted,
     };
     settle_knock(&recipient, lease.claim_token, &advance).await?;
-    sqlx::query("UPDATE hallway_knocks SET created_at=now()-interval '2 seconds', expires_at=now()-interval '1 second' WHERE knock_id=ANY($1)")
-        .bind(vec![pending.into_inner(),started.into_inner()])
+    sqlx::query("SELECT pg_sleep_until(expires_at) FROM hallway_knocks WHERE knock_id=$1")
+        .bind(started.into_inner())
         .execute(&pool)
         .await?;
     assert_eq!(expire_overdue(&pool).await?.len(), 2);

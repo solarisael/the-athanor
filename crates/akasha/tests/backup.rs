@@ -10,6 +10,14 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
         .execute(&pool)
         .await?;
+    akasha::install(&pool).await?;
+    sqlx::raw_sql(
+        "INSERT INTO operators(operator_key,display_name) VALUES ('owner','Owner');
+         INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('study','Study','owner');
+         INSERT INTO memories(room,operator_key,title,body) VALUES ('study','owner','test','private');",
+    )
+    .execute(&pool)
+    .await?;
     sqlx::raw_sql("CREATE TABLE backup_probe (body text NOT NULL, path ltree NOT NULL); INSERT INTO backup_probe VALUES ('before backup', 'house.room');")
         .execute(&pool).await?;
 
@@ -24,8 +32,25 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     url.set_path(&name);
     let dir = tempfile::tempdir()?;
     let old = backup(url.as_str(), dir.path(), NonZeroUsize::MIN)?;
+    let old_bundle = old.parent().unwrap();
+    let saved = dir.path().join(format!(
+        "{}.saved",
+        old_bundle.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir(&saved)?;
+    fs::copy(&old, saved.join("manifest.json"))?;
+    fs::copy(
+        old.with_file_name("database.dump"),
+        saved.join("database.dump"),
+    )?;
+
     let current = backup(url.as_str(), dir.path(), NonZeroUsize::MIN)?;
-    assert!(!old.exists(), "retention must retire the previous backup");
+    assert!(
+        !old_bundle.exists(),
+        "retention must retire the previous backup"
+    );
+    assert!(saved.join("manifest.json").is_file());
+    assert!(saved.join("database.dump").is_file());
 
     sqlx::query("UPDATE backup_probe SET body = 'after backup'")
         .execute(&pool)
@@ -81,6 +106,12 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     sqlx::query("DROP VIEW dependent").execute(&pool).await?;
 
     restore(url.as_str(), &current, &name)?;
+    // Restoring the tables alone would lose the read fence over their row types.
+    let visible: Vec<String> =
+        sqlx::query_scalar("SELECT body FROM akasha_recallable('study','owner')")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(visible, ["private"]);
     let restored: (String, String) = sqlx::query_as("SELECT body, path::text FROM backup_probe")
         .fetch_one(&pool)
         .await?;
@@ -112,6 +143,53 @@ fn restore_rejects_ambiguous_targets_before_reading_a_manifest() {
             ))
         ));
     }
+}
+
+#[test]
+fn restore_requires_a_single_explicit_endpoint() {
+    for target in [
+        "postgresql://one,two/expected",
+        "postgresql://one%2Ctwo/expected",
+        "postgresql://remote/expected?host=/tmp/socket",
+        "postgresql:///expected",
+    ] {
+        assert!(
+            matches!(
+                restore(target, std::path::Path::new("missing"), "expected"),
+                Err(BackupError::Refused(_))
+            ),
+            "{target}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn empty_archive_cannot_retire_a_usable_backup(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await?;
+    let mut url = Url::parse(&std::env::var("DATABASE_URL")?)?;
+    url.set_path(&name);
+    let dir = tempfile::tempdir()?;
+
+    sqlx::query("CREATE TABLE only_table (id int)")
+        .execute(&pool)
+        .await?;
+    let saved = backup(url.as_str(), dir.path(), NonZeroUsize::MIN)?;
+    sqlx::query("DROP TABLE only_table").execute(&pool).await?;
+
+    assert!(matches!(
+        backup(url.as_str(), dir.path(), NonZeroUsize::MIN),
+        Err(BackupError::Refused("archive has no restorable entries"))
+    ));
+    restore(url.as_str(), &saved, &name)?;
+    let restored: bool = sqlx::query_scalar("SELECT to_regclass('only_table') IS NOT NULL")
+        .fetch_one(&pool)
+        .await?;
+    assert!(restored);
+    Ok(())
 }
 
 #[test]

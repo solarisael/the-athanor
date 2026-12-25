@@ -88,7 +88,11 @@ pub enum Move<'a> {
         caller: Session<'a>,
         capability: &'a str,
     },
-    Fail(Lease<'a>),
+    /// Attempt zero covers a claim that has not launched yet.
+    Fail {
+        lease: Lease<'a>,
+        attempt: i32,
+    },
     Expire(Keeper<'a>),
 }
 
@@ -150,7 +154,30 @@ pub async fn request(
     resume: bool,
 ) -> Result<Receipt, Error> {
     let mut tx = pool.begin().await?;
+    // Take the same lock as advance before checking credentials or the clock.
+    // The partial unique index arbitrates concurrent requests for an empty slot.
+    let live: Option<(Uuid, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT intent_id, state, deadline_at FROM restart_intents
+         WHERE workspace=$1 AND state IN ('requested','exiting','claimed','relaunching')
+           AND (intent_id=$2 OR NOT EXISTS (SELECT 1 FROM restart_intents WHERE intent_id=$2))
+         FOR UPDATE",
+    )
+    .bind(caller.workspace.as_str())
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
     require_capability(&mut tx, caller.room.as_str(), "request", capability).await?;
+
+    if let Some((incumbent, state, deadline)) = live {
+        let now = locked_clock(&mut tx).await?;
+
+        if now >= deadline {
+            let state = State::parse(&state).ok_or(Error::InvalidStoredState)?;
+            let expired = step(incumbent, state, Event::Expire)?;
+            persist(&mut tx, incumbent, None, expired, now).await?;
+        }
+    }
     sqlx::query("INSERT INTO restart_intents
         (intent_id, room, reason, workspace, requester_session, requester_instance, resume, deadline_at, created_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(secs => $8::int),clock_timestamp())
@@ -161,7 +188,7 @@ pub async fn request(
     let receipt = sqlx::query_as::<_, Intent>(
         "SELECT state, claim_epoch, relaunch_attempt, deadline_at
         FROM restart_intents WHERE intent_id=$1 AND room=$2 AND reason=$3 AND workspace=$4
-          AND requester_session=$5 AND requester_instance=$6 AND resume=$7",
+           AND requester_session=$5 AND requester_instance=$6 AND resume=$7 FOR UPDATE",
     )
     .bind(id)
     .bind(caller.room.as_str())
@@ -211,19 +238,28 @@ pub async fn advance(pool: &PgPool, id: Uuid, action: Move<'_>) -> Result<Outcom
     .ok_or(Error::Missing)?;
     authorize(&mut tx, id, action).await?;
 
-    // A transaction timestamp, or a timestamp sampled inside the locking
-    // SELECT, could admit a proof that spent its entire lifetime waiting.
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut *tx)
-        .await?;
+    let now = locked_clock(&mut tx).await?;
     let receipt = row.receipt()?;
     let next = next_state(id, &receipt, action, now)?;
     if next == State::Exiting {
         refuse_storm(&mut tx, action.workspace(), now).await?;
     }
-    let outcome = persist(&mut tx, id, action, next, now).await?;
+
+    let successor = match action {
+        Move::Verify { caller, .. } => Some(caller),
+        _ => None,
+    };
+    let outcome = persist(&mut tx, id, successor, next, now).await?;
     tx.commit().await?;
     Ok(outcome)
+}
+
+// Transaction time and a clock sampled inside the locking SELECT can both
+// precede a wait that outlasts the entire verification window.
+async fn locked_clock(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(conn)
+        .await
 }
 
 impl Move<'_> {
@@ -233,7 +269,9 @@ impl Move<'_> {
             | Self::Cancel { caller, .. }
             | Self::Verify { caller, .. } => caller.workspace.as_str(),
             Self::Claim(keeper) | Self::Expire(keeper) => keeper.workspace.as_str(),
-            Self::Relaunch { lease, .. } | Self::Fail(lease) => lease.keeper.workspace.as_str(),
+            Self::Relaunch { lease, .. } | Self::Fail { lease, .. } => {
+                lease.keeper.workspace.as_str()
+            }
         }
     }
 }
@@ -249,7 +287,8 @@ fn next_state(
         Move::Expire(_) if lapsed => Event::Expire,
         Move::Expire(_) => return Err(Error::Deadline),
         _ if lapsed => return Err(Error::Deadline),
-        Move::Fail(_) | Move::Cancel { .. } => Event::Fail,
+        Move::Fail { attempt, .. } if attempt != row.attempt => return Err(Error::StaleAttempt),
+        Move::Fail { .. } | Move::Cancel { .. } => Event::Fail,
         Move::Arm { .. } => Event::ArmExit,
         Move::Claim(_) => Event::KeeperClaim,
         Move::Verify { .. } => Event::VerifySuccessor,
@@ -307,7 +346,7 @@ async fn authorize(conn: &mut PgConnection, id: Uuid, action: Move<'_>) -> Resul
         Move::Claim(keeper) | Move::Expire(keeper) => {
             require_capability(conn, keeper.workspace.as_str(), "keeper", keeper.capability).await
         }
-        Move::Relaunch { lease, .. } | Move::Fail(lease) => {
+        Move::Relaunch { lease, .. } | Move::Fail { lease, .. } => {
             require_capability(
                 conn,
                 lease.keeper.workspace.as_str(),
@@ -368,6 +407,10 @@ async fn require_capability(
     operation: &str,
     token: &str,
 ) -> Result<(), Error> {
+    if token.trim().is_empty() || token.chars().count() > 256 {
+        return Err(Error::Unauthorized);
+    }
+
     // Keep retirement or a rename from racing a checked room capability.
     if operation != "keeper" {
         let active: bool = sqlx::query_scalar(
@@ -402,7 +445,7 @@ fn authorized(valid: bool) -> Result<(), Error> {
 async fn persist(
     conn: &mut PgConnection,
     id: Uuid,
-    action: Move<'_>,
+    successor: Option<Session<'_>>,
     next: State,
     now: DateTime<Utc>,
 ) -> Result<Outcome, Error> {
@@ -415,10 +458,6 @@ async fn persist(
         )
     } else {
         None
-    };
-    let verified_session = match action {
-        Move::Verify { caller, .. } => Some(caller.session.as_str()),
-        _ => None,
     };
     let seconds = match next {
         State::Exiting => Some(EXIT_SECONDS),
@@ -433,7 +472,8 @@ async fn persist(
         lease_hash=CASE $2 WHEN 'claimed' THEN sha256(convert_to($5,'UTF8'))
                             WHEN 'relaunching' THEN lease_hash END,
         successor_proof_hash=CASE WHEN $2='relaunching' THEN sha256(convert_to($5,'UTF8')) END,
-        successor_session=$6 WHERE intent_id=$1
+           successor_session=$6, successor_instance=$7
+         WHERE intent_id=$1 AND ($2='expired')=(deadline_at <= clock_timestamp())
         RETURNING state, claim_epoch, relaunch_attempt, deadline_at",
     )
     .bind(id)
@@ -441,9 +481,11 @@ async fn persist(
     .bind(now)
     .bind(seconds)
     .bind(token.as_deref())
-    .bind(verified_session)
-    .fetch_one(conn)
-    .await?;
+    .bind(successor.map(|caller| caller.session.as_str()))
+    .bind(successor.map(|caller| caller.instance.as_str()))
+    .fetch_optional(conn)
+    .await?
+    .ok_or(Error::Deadline)?;
     let issued = match (next, token) {
         (State::Claimed, Some(token)) => Issued::Lease(token),
         (State::Relaunching, Some(token)) => Issued::SuccessorProof(token),

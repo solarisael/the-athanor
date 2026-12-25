@@ -80,9 +80,11 @@ impl RoomWorker {
         if self.state != GigaWorkerState::Running {
             return Err(Error::InvalidState);
         }
-        let Some(lease) = store.claim(&self.room).await? else {
+
+        let Some(lease) = queue_io(store.claim(&self.room)).await? else {
             return Ok(RunOutcome::NoClaim);
         };
+
         let event_id = lease.event_id();
 
         let result = tokio::time::timeout(CLASSIFICATION_DEADLINE, async {
@@ -95,13 +97,21 @@ impl RoomWorker {
         })
         .await;
         let (settlement, failure) = disposition(result.unwrap_or(Err(ClassifierFailure::Timeout)));
-        let state = store.settle(&self.room, lease, settlement).await?;
+        let state = queue_io(store.settle(&self.room, lease, settlement)).await?;
         Ok(RunOutcome::Settled {
             event_id,
             state,
             failure,
         })
     }
+}
+
+// A blocked database must not hold the worker through shutdown. A lost
+// commit acknowledgement is a storage error, not permission to classify twice.
+async fn queue_io<T>(operation: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(Duration::from_secs(30), operation)
+        .await
+        .map_err(|_| sqlx::Error::Io(std::io::ErrorKind::TimedOut.into()))?
 }
 
 fn disposition(

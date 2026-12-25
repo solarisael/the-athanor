@@ -98,6 +98,15 @@ impl TriggerSpec {
         if self.trigger_scope.len() > 32 {
             return Err("expected at most 32 trigger scopes".into());
         }
+
+        if self.language_keys.iter().any(|key| {
+            !EXTENSION_LANGUAGES
+                .iter()
+                .any(|entry| entry.1 == key.as_str())
+        }) {
+            return Err("trigger language has no known file extension".into());
+        }
+
         let prose_only = !self.trigger_scope.is_empty()
             && self
                 .trigger_scope

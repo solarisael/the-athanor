@@ -6,7 +6,7 @@ mod plan;
 mod review;
 mod view;
 
-pub use view::{AttemptEvidence, ItemEvidence, ProgressEvidence, QuestEntry};
+pub use view::{AttemptEvidence, ItemEvidence, ProgressEvidence, QuestEntry, QuestEventEntry};
 
 use hearth::machines::{StateAtom, Transition, docket::*};
 use hearth_ids::{NonEmptyText, PositiveId, RoomKey};
@@ -129,7 +129,7 @@ impl<'a> Docket<'a> {
                 goal_id,
                 slug,
                 title,
-            } => Receipt::Posted(plan::post(&mut tx, &req.actor, *goal_id, slug, title).await?),
+            } => Receipt::Posted(plan::post(&mut tx, req, *goal_id, slug, title).await?),
             DocketAction::Claim { quest_id } => {
                 Receipt::Claimed(lease::claim(&mut tx, req, *quest_id).await?)
             }
@@ -190,12 +190,26 @@ impl Quest {
     async fn step(&mut self, tx: &mut Tx<'_>, event: QuestEvent) -> Result<Transition, Error> {
         let (state, transition) = step_quest(self.quest_id.to_string(), self.state()?, event)
             .map_err(|_| Error::InvalidTransition)?;
-        self.claim_epoch = sqlx::query_scalar("UPDATE docket_quests SET state=$2, claim_epoch=claim_epoch+$3 WHERE quest_id=$1 RETURNING claim_epoch")
-            .bind(self.quest_id).bind(state.as_str()).bind(i64::from(event == QuestEvent::Claim))
-            .fetch_one(&mut **tx).await?;
+        self.claim_epoch = sqlx::query_scalar(
+            "UPDATE docket_quests SET state=$2, claim_epoch=claim_epoch+$3,
+                acceptance_digest=CASE WHEN $4 THEN docket_policy_digest(quest_id) ELSE acceptance_digest END
+             WHERE quest_id=$1 RETURNING claim_epoch",
+        )
+        .bind(self.quest_id)
+        .bind(state.as_str())
+        .bind(i64::from(event == QuestEvent::Claim))
+        .bind(event == QuestEvent::Offer)
+        .fetch_one(&mut **tx)
+        .await?;
         self.state = state.as_str().to_owned();
         Ok(transition)
     }
+}
+
+fn replay(id: i64, from: QuestState, event: QuestEvent) -> Result<Transition, Error> {
+    step_quest(id.to_string(), from, event)
+        .map(|(_, transition)| transition)
+        .map_err(|_| Error::InvalidState)
 }
 
 fn atom<S: StateAtom>(value: &str) -> Result<S, Error> {

@@ -1,7 +1,35 @@
 use crate::{Actor, Error, recall::Embedding};
-use hearth_ids::{Elevation, PositiveId};
+use hearth_ids::{CalendarDate, Elevation, NonEmptyText, PositiveId, VisibilityScope};
 use protocol::commands::memory::{AmendMemory, RememberWrite};
-use sqlx::{Acquire, PgPool, Postgres, Transaction};
+use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
+
+/// Insert one memory on the caller's connection, without a nested transaction.
+/// A promotion can thus prove that the new row belongs to its audit transaction.
+pub async fn insert(
+    db: &mut PgConnection,
+    actor: &Actor,
+    title: &NonEmptyText<240>,
+    body: &NonEmptyText<65536>,
+    scope: VisibilityScope,
+    event_date: Option<CalendarDate>,
+) -> Result<PositiveId, Error> {
+    let id = sqlx::query_scalar(
+        "INSERT INTO memories(room,operator_key,title,body,scope,min_elevation,event_date)
+         SELECT room,$2,$3,$4,$5,$6,$7 FROM spirits
+         WHERE room=$1 AND status='active' FOR SHARE RETURNING id",
+    )
+    .bind(actor.room.as_str())
+    .bind(actor.operator.as_str())
+    .bind(title.as_str())
+    .bind(body.as_str())
+    .bind(scope.sql_scope())
+    .bind(scope.min_elevation().map(Elevation::get))
+    .bind(event_date.map(CalendarDate::as_naive))
+    .fetch_one(db)
+    .await?;
+
+    PositiveId::parse(id).map_err(|_| Error::Refused("invalid memory identity"))
+}
 
 /// Uses a savepoint so a rejected replacement cannot leak a new memory into the caller's commit.
 pub async fn write(
@@ -21,9 +49,9 @@ pub async fn write(
         return Err(Error::Refused("lesson writes belong to lessons"));
     };
     let mut save = tx.begin().await?;
-    let id:i64=sqlx::query_scalar("INSERT INTO memories(room,operator_key,title,body,scope,min_elevation,event_date)
- SELECT room,$2,$3,$4,$5,$6,$7 FROM spirits WHERE room=$1 AND status='active' FOR SHARE RETURNING id")
- .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(title.as_str()).bind(body.as_str()).bind(scope.sql_scope()).bind(scope.min_elevation().map(Elevation::get)).bind(event_date.map(|date|date.as_naive())).fetch_one(&mut *save).await?;
+    let id = insert(&mut save, actor, title, body, *scope, *event_date)
+        .await?
+        .get();
 
     if let Some(old) = supersedes {
         transition(&mut save, actor, *old, Some(id)).await?;

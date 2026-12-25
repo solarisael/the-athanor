@@ -24,6 +24,101 @@ async fn schema(pool: &PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn firing_is_project_bound_and_serializes_same_session(
+    pool: PgPool,
+) -> Result<(), sqlx::Error> {
+    use lessons::firing::match_and_record;
+    schema(&pool).await;
+    lessons::install(&pool).await?;
+    sqlx::raw_sql("INSERT INTO operators(operator_key,display_name) VALUES ('op','Operator');
+        INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('alpha','Alpha','op'),('beta','Beta','op')")
+        .execute(&pool).await?;
+    let alpha = hearth_ids::RoomKey::parse("alpha").unwrap();
+    let beta = hearth_ids::RoomKey::parse("beta").unwrap();
+    let project = Slug::parse("demo").unwrap();
+    let house = CommonsOrRoomKey::Commons;
+    let spec = TriggerSpec {
+        condition: vec!["forbidden".into()],
+        ast_condition: vec!["danger($A)".into()],
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for (scope, input) in [
+        (house.clone(), command("coding", json!({}))),
+        (house.clone(), command("project", json!({"project":"demo"}))),
+        (
+            CommonsOrRoomKey::Room(beta.clone()),
+            command("coding", json!({})),
+        ),
+    ] {
+        let id = store::write(&pool, &scope, &input).await?.id;
+        store::set_trigger(&pool, &scope, PositiveId::parse(id).unwrap(), Some(&spec)).await?;
+        ids.push(id);
+    }
+    let surfaces = [
+        Surface::Tool {
+            name: "edit",
+            path: Some("a.ts"),
+            text: "danger(resource);",
+        },
+        Surface::Prose("forbidden"),
+    ];
+    let (one, two) = tokio::try_join!(
+        match_and_record(&pool, &alpha, "shared", None, &surfaces),
+        match_and_record(&pool, &alpha, "shared", None, &surfaces)
+    )?;
+    let fired: Vec<_> = one.fired.into_iter().chain(two.fired).collect();
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].lesson.id, ids[0]);
+    assert_eq!(fired[0].pattern_kind, "ast");
+    assert_eq!(fired[0].surface_index, 0);
+
+    lessons::install(&pool).await?;
+    let specific = match_and_record(&pool, &alpha, "shared", Some(&project), &surfaces).await?;
+    assert_eq!(specific.fired.len(), 1);
+    assert_eq!(specific.fired[0].lesson.id, ids[1]);
+    let next = match_and_record(&pool, &alpha, "new", None, &surfaces[1..]).await?;
+    assert_eq!(next.fired[0].fires, 2);
+    let other = match_and_record(&pool, &beta, "shared", None, &surfaces).await?;
+    assert_eq!(
+        other
+            .fired
+            .iter()
+            .map(|f| (f.lesson.id, f.fires))
+            .collect::<Vec<_>>(),
+        [(ids[0], 1), (ids[2], 1)]
+    );
+
+    let id = PositiveId::parse(ids[0]).unwrap();
+    let timed = TriggerSpec {
+        repeat_cooldown_secs: std::num::NonZeroU32::new(60),
+        ..spec
+    };
+    store::set_trigger(&pool, &house, id, Some(&timed)).await?;
+    assert!(
+        match_and_record(&pool, &alpha, "new", None, &surfaces)
+            .await?
+            .fired
+            .is_empty()
+    );
+    sqlx::query("UPDATE lesson_trigger_events SET fired_at = fired_at - interval '2 minutes' WHERE session_id = 'new'").execute(&pool).await?;
+    assert_eq!(
+        match_and_record(&pool, &alpha, "new", None, &surfaces)
+            .await?
+            .fired[0]
+            .fires,
+        3
+    );
+    store::delete(&pool, &house, id).await?;
+    let remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT lesson_id FROM lesson_trigger_events ORDER BY lesson_id")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(remaining, ids[1..]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn typed_write_preserves_family_identity_and_scope(pool: PgPool) -> Result<(), sqlx::Error> {
     schema(&pool).await;
     let scope = CommonsOrRoomKey::parse("alpha").unwrap();
@@ -72,10 +167,14 @@ async fn typed_write_preserves_family_identity_and_scope(pool: PgPool) -> Result
     assert_eq!(first[0].project.as_deref(), Some("demo"));
     let id = PositiveId::parse(first[0].id).unwrap();
     assert!(
-        store::list(&pool, &scope, Family::Project, None, Some(id), limit)
+        store::list(&pool, &scope, Family::Project, Some(&demo), Some(id), limit)
             .await?
             .is_empty()
     );
+    assert!(matches!(
+        store::list(&pool, &scope, Family::Project, None, None, limit).await,
+        Err(sqlx::Error::Protocol(_))
+    ));
     assert!(store::delete(&pool, &other, id).await?.is_none());
     assert!(store::delete(&pool, &scope, id).await?.is_some());
     assert!(store::get(&pool, &scope, id).await?.is_none());

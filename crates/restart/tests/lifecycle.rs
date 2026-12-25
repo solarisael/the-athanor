@@ -135,10 +135,13 @@ async fn only_current_keeper_child_can_verify_and_audit_is_atomic(pool: PgPool) 
         advance(
             &pool,
             id,
-            Move::Fail(Lease {
-                epoch: epoch - 1,
-                ..lease
-            })
+            Move::Fail {
+                lease: Lease {
+                    epoch: epoch - 1,
+                    ..lease
+                },
+                attempt: 0,
+            }
         )
         .await,
         Err(Error::Unauthorized)
@@ -148,10 +151,13 @@ async fn only_current_keeper_child_can_verify_and_audit_is_atomic(pool: PgPool) 
         advance(
             &pool,
             id,
-            Move::Fail(Lease {
-                token: "wrong",
-                ..lease
-            })
+            Move::Fail {
+                lease: Lease {
+                    token: "wrong",
+                    ..lease
+                },
+                attempt: 0,
+            }
         )
         .await,
         Err(Error::Unauthorized)
@@ -180,6 +186,35 @@ async fn only_current_keeper_child_can_verify_and_audit_is_atomic(pool: PgPool) 
     let Issued::SuccessorProof(current) = second.issued else {
         panic!("retry must issue a proof")
     };
+    // A failed first child can report after its replacement is running.
+    assert!(matches!(
+        advance(
+            &pool,
+            id,
+            Move::Fail {
+                lease,
+                attempt: first.receipt.attempt
+            }
+        )
+        .await,
+        Err(Error::StaleAttempt)
+    ));
+
+    for sql in [
+        "UPDATE restart_intents SET claim_epoch=claim_epoch+1 WHERE intent_id=$1",
+        "UPDATE restart_intents SET requester_instance='other' WHERE intent_id=$1",
+        "UPDATE restart_intents SET lease_hash=gen_random_bytes(32) WHERE intent_id=$1",
+        "UPDATE restart_intents SET successor_proof_hash=gen_random_bytes(32) WHERE intent_id=$1",
+        "UPDATE restart_intents SET relaunch_attempt=1 WHERE intent_id=$1",
+    ] {
+        let err = sqlx::query(sql).bind(id).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("P0001"),
+            "{sql}"
+        );
+    }
+
     let verify = |who, proof| Move::Verify {
         caller: who,
         capability: "verify-key",
@@ -232,6 +267,16 @@ async fn only_current_keeper_child_can_verify_and_audit_is_atomic(pool: PgPool) 
         status(&pool, id, &NonEmptyText::parse("other")?).await,
         Err(Error::Missing)
     ));
+
+    let verified: (String, bool) = sqlx::query_as(
+        "SELECT successor_instance, lease_hash IS NULL AND successor_proof_hash IS NULL
+         FROM restart_intents WHERE intent_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(verified.0, new_instance.as_str());
+    assert!(verified.1);
 
     let events: Vec<(String, i32)> = sqlx::query_as("SELECT state,relaunch_attempt FROM restart_intent_events WHERE intent_id=$1 ORDER BY sequence").bind(id).fetch_all(&pool).await?;
     let events: Vec<_> = events
@@ -355,6 +400,103 @@ async fn expiry_releases_workspace_and_storm_refuses_fourth_exit(pool: PgPool) -
         .await,
         Err(Error::Unauthorized)
     ));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn replay_expires_once_and_lost_keeper_cannot_block_the_workspace(
+    pool: PgPool,
+) -> TestResult {
+    setup(&pool).await?;
+    let identity = Identity::new();
+    let caller = identity.caller();
+    let keeper = identity.keeper();
+    let reason = NonEmptyText::parse("restart")?;
+    let submit = |id| request(&pool, id, caller, "request-key", &reason, false);
+    let lapse = |id: Uuid| {
+        sqlx::query("UPDATE restart_intents SET deadline_at=clock_timestamp() WHERE intent_id=$1")
+            .bind(id)
+            .execute(&pool)
+    };
+
+    let original = Uuid::new_v4();
+    submit(original).await?;
+    lapse(original).await?;
+    let (a, b) = tokio::join!(submit(original), submit(original));
+    assert_eq!(a?.state, State::Expired);
+    assert_eq!(b?.state, State::Expired);
+    let history: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM restart_intent_events WHERE intent_id=$1 ORDER BY sequence",
+    )
+    .bind(original)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(history, ["requested", "expired"]);
+
+    let lost = Uuid::new_v4();
+    submit(lost).await?;
+    advance(
+        &pool,
+        lost,
+        Move::Arm {
+            caller,
+            capability: "exit-key",
+        },
+    )
+    .await?;
+    let claim = advance(&pool, lost, Move::Claim(keeper)).await?;
+    let Issued::Lease(token) = claim.issued else {
+        panic!("missing lease")
+    };
+    let lease = Lease {
+        keeper,
+        epoch: claim.receipt.claim_epoch,
+        token: &token,
+    };
+    let launch = advance(
+        &pool,
+        lost,
+        Move::Relaunch {
+            lease,
+            previous_attempt: 0,
+        },
+    )
+    .await?;
+    let Issued::SuccessorProof(proof) = launch.issued else {
+        panic!("missing proof")
+    };
+
+    let next = Uuid::new_v4();
+    assert!(matches!(submit(next).await, Err(Error::WorkspaceBusy)));
+    lapse(lost).await?;
+    assert_eq!(submit(next).await?.state, State::Requested);
+    assert_eq!(
+        status(&pool, lost, caller.workspace).await?.state,
+        State::Expired
+    );
+
+    let session = NonEmptyText::parse("fresh session")?;
+    let instance = NonEmptyText::parse("new process")?;
+    let child = Session {
+        session: &session,
+        instance: &instance,
+        ..caller
+    };
+    let verify = Move::Verify {
+        caller: child,
+        capability: "verify-key",
+        epoch: lease.epoch,
+        attempt: launch.receipt.attempt,
+        proof: &proof,
+    };
+    assert!(matches!(
+        advance(&pool, lost, verify).await,
+        Err(Error::Unauthorized)
+    ));
+    assert_eq!(
+        status(&pool, next, caller.workspace).await?.state,
+        State::Requested
+    );
     Ok(())
 }
 

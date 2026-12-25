@@ -8,53 +8,91 @@ pub(super) async fn settle(
     verdict: AcceptanceVerdict,
 ) -> Result<Receipt, Error> {
     let mut quest = Quest::lock(tx, id).await?;
+    let attempt_id = req.review_attempt.ok_or(Error::Conflict)?.get();
+    let reviewer = req.actor.room.as_str();
 
-    if quest.state()? != QuestState::Submitted || verdict == AcceptanceVerdict::Pending {
+    if verdict == AcceptanceVerdict::Pending {
+        return Err(Error::InvalidTransition);
+    }
+
+    sqlx::query("SELECT FROM docket_visible_quests($1) WHERE quest_id=$2")
+        .bind(reviewer)
+        .bind(id.get())
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Error::Unauthorized)?;
+
+    let event = match verdict {
+        AcceptanceVerdict::Rejected => QuestEvent::RejectSubmission,
+        _ => QuestEvent::SettleAccepted,
+    };
+    let prior: Option<(bool, Option<i64>)> = sqlx::query_as(
+        "SELECT v.closes_attempt,s.quest_id FROM docket_verdicts v
+         JOIN docket_attempts a USING (attempt_id)
+         LEFT JOIN docket_quests s ON s.predecessor_id=a.quest_id
+         WHERE a.quest_id=$1 AND a.claim_epoch=$2 AND a.attempt_id=$3 AND v.item_id=$4
+           AND v.reviewer=$5 AND v.session_id=$6 AND v.retry_key=$7 AND v.verdict=$8",
+    )
+    .bind(id.get())
+    .bind(quest.claim_epoch)
+    .bind(attempt_id)
+    .bind(item.get())
+    .bind(reviewer)
+    .bind(req.actor.session.as_str())
+    .bind(req.retry_key.as_str())
+    .bind(verdict.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    if let Some((closed, successor)) = prior {
+        let transition = closed
+            .then(|| replay(id.get(), QuestState::Submitted, event))
+            .transpose()?;
+
+        return Ok(Receipt::Reviewed {
+            transition,
+            successor: successor.filter(|_| closed),
+        });
+    }
+    if quest.state()? != QuestState::Submitted {
         return Err(Error::InvalidTransition);
     }
 
     let attempt = lease::Attempt::current(tx, &quest).await?;
-    if Some(attempt.attempt_id) != req.review_attempt.map(PositiveId::get) {
+
+    if attempt.attempt_id != attempt_id {
         return Err(Error::Conflict);
     }
-    let reviewer = req.actor.room.as_str();
     if attempt.room == reviewer {
         return Err(Error::Unauthorized);
     }
 
-    let written = sqlx::query("INSERT INTO docket_verdicts (attempt_id,item_id,reviewer,verdict)
-        SELECT $1,item_id,$4,$5 FROM docket_items WHERE quest_id=$2 AND item_id=$3 ON CONFLICT DO NOTHING")
-        .bind(attempt.attempt_id).bind(id.get()).bind(item.get()).bind(reviewer).bind(verdict.as_str())
-        .execute(&mut **tx).await?;
+    let closed: bool = sqlx::query_scalar(
+        "INSERT INTO docket_verdicts (attempt_id,item_id,reviewer,session_id,retry_key,verdict,closes_attempt)
+         SELECT $1,i.item_id,$4,$5,$6,$7,$8 OR NOT EXISTS (
+             SELECT FROM docket_items other
+             WHERE other.quest_id=i.quest_id AND other.item_id<>i.item_id AND NOT EXISTS (
+                 SELECT FROM docket_verdicts v WHERE v.attempt_id=$1 AND v.item_id=other.item_id
+             )
+         ) FROM docket_items i WHERE i.quest_id=$2 AND i.item_id=$3
+         ON CONFLICT DO NOTHING RETURNING closes_attempt",
+    )
+    .bind(attempt_id).bind(id.get()).bind(item.get()).bind(reviewer)
+    .bind(req.actor.session.as_str()).bind(req.retry_key.as_str()).bind(verdict.as_str())
+    .bind(verdict == AcceptanceVerdict::Rejected)
+    .fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
 
-    if written.rows_affected() == 0 {
-        return Err(Error::Conflict);
+    if !closed {
+        return Ok(Receipt::Reviewed {
+            transition: None,
+            successor: None,
+        });
     }
-
-    let event = if verdict == AcceptanceVerdict::Rejected {
-        QuestEvent::RejectSubmission
-    } else {
-        let outstanding: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM docket_items i WHERE i.quest_id=$1
-            AND NOT EXISTS (SELECT 1 FROM docket_verdicts v WHERE v.attempt_id=$2 AND v.item_id=i.item_id))")
-            .bind(id.get()).bind(attempt.attempt_id).fetch_one(&mut **tx).await?;
-
-        if outstanding {
-            return Ok(Receipt::Reviewed {
-                transition: None,
-                successor: None,
-            });
-        }
-
-        QuestEvent::SettleAccepted
-    };
 
     let transition = quest.step(tx, event).await?;
     attempt.step(tx, AttemptEvent::Settle).await?;
-    let successor = if event == QuestEvent::SettleAccepted {
-        rearm(tx, &quest).await?
-    } else {
-        None
-    };
+    let successor = rearm(tx, &quest).await?;
+
     Ok(Receipt::Reviewed {
         transition: Some(transition),
         successor,

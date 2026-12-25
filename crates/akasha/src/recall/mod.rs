@@ -1,6 +1,8 @@
 //! Scope-filtered lexical and semantic retrieval. Ranking does not confer authority.
+mod content_lane;
 mod embedding;
 mod profile;
+mod trgm;
 
 pub use embedding::{EmbedClient, Embedding};
 pub use profile::RankingProfile;
@@ -82,12 +84,21 @@ async fn find(
 ) -> Result<Recall, Error> {
     let limit = i64::from(request.limit.map_or(12, |limit| limit.get().min(100)));
     let query = request.query.as_str();
+    let bias = profile.bias();
     let room = actor.room.as_str();
     let operator = actor.operator.as_str();
     let (model, vector, minimum) = match semantic {
         Some((model, vector, minimum)) => (Some(model), Some(vector), Some(minimum)),
         None => (None, None, None),
     };
+
+    // Candidate scan, exact recheck and canon must see the same authority snapshot.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let shortlist = content_lane::shortlist(&mut tx, actor, query).await?;
+
     let memories = sqlx::query_as(include_str!("memories.sql"))
         .bind(room)
         .bind(operator)
@@ -95,19 +106,21 @@ async fn find(
         .bind(limit)
         .bind(model)
         .bind(vector)
-        .bind(profile.memory_kinds())
-        .bind(profile.recency())
+        .bind(bias.memory_kinds)
+        .bind(bias.recency)
         .bind(minimum)
-        .fetch_all(pool)
+        .bind(shortlist.as_deref())
+        .fetch_all(&mut *tx)
         .await?;
     let canon = sqlx::query_as(include_str!("canon.sql"))
         .bind(room)
         .bind(operator)
         .bind(query)
         .bind(limit)
-        .bind(profile.canon_kinds())
-        .fetch_all(pool)
+        .bind(bias.canon_kinds)
+        .fetch_all(&mut *tx)
         .await?;
+    tx.commit().await?;
 
     Ok(Recall { memories, canon })
 }

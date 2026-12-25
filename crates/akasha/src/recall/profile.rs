@@ -7,27 +7,30 @@ pub enum RankingProfile {
     Work,
 }
 
+pub(super) struct Bias {
+    pub memory_kinds: &'static [&'static str],
+    pub canon_kinds: &'static [&'static str],
+    pub recency: f64,
+}
+
 impl RankingProfile {
-    pub(super) fn memory_kinds(self) -> &'static [&'static str] {
+    pub(super) fn bias(self) -> Bias {
         match self {
-            Self::Flat => &[],
-            Self::Conversation => &["narrative", "relationship"],
-            Self::Work => &["decision", "technical"],
-        }
-    }
-
-    pub(super) fn canon_kinds(self) -> &'static [&'static str] {
-        match self {
-            Self::Flat => &[],
-            Self::Conversation => &["person", "ritual", "mythology", "alter"],
-            Self::Work => &["project", "role", "preference"],
-        }
-    }
-
-    pub(super) fn recency(self) -> f64 {
-        match self {
-            Self::Conversation => 1.1,
-            Self::Flat | Self::Work => 1.0,
+            Self::Flat => Bias {
+                memory_kinds: &[],
+                canon_kinds: &[],
+                recency: 1.0,
+            },
+            Self::Conversation => Bias {
+                memory_kinds: &["narrative", "relationship"],
+                canon_kinds: &["person", "ritual", "mythology", "alter"],
+                recency: 1.1,
+            },
+            Self::Work => Bias {
+                memory_kinds: &["decision", "technical"],
+                canon_kinds: &["project", "role", "preference"],
+                recency: 1.0,
+            },
         }
     }
 }

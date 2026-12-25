@@ -1,6 +1,16 @@
 # Docket lifecycle
 
-Status: `census` (2026-11-06).
+## Clean-core M2
+
+`crates/docket` applies `hearth::machines::docket` under PostgreSQL locks. Run `docket::install` after `schema_v1.sql`. The following rules supersede the legacy census.
+
+- The goal owner drafts, activates, completes or archives a goal. Only active goals admit new offers, reoffers and claims. Completion or archival does not invalidate an existing submission.
+- Offering seals the ordered acceptance criteria. A claim mints a one-time token. Progress, yield and submit bind that token to the current epoch, room and session. Expiry returns work to `offered` on a steward release or a new claim.
+- Submission ends work authority. The attempt stays `active` without a live lease until independent review settles it. The reviewer names the attempt, must see the evidence and hold a write capability, and cannot be its claimant. A targeted quest therefore requires a distinct goal owner.
+- `rejected` refuses the quest immediately. Otherwise every item must be `met` or `not_applicable`. Only a settled quest under an active recurrent goal creates a successor, with its own draft and offer history.
+- Exact retries recover receipts, never a second lease secret. Progress still requires a live lease. A new epoch fences old reports and reviews. A retry key identifies one request per session, operation and subject; use a new key for new work.
+
+## Legacy census (2026-11-06)
 
 ## What it is
 

@@ -72,6 +72,8 @@ pub enum Settlement {
 }
 
 impl Store {
+    /// An exact retry returns the original id, even after retention removed the text.
+    /// Changing the key cannot enqueue a previously captured turn again.
     pub async fn capture(&self, room: &RoomKey, capture: &Capture) -> Result<i64, Error> {
         validate_sources(&capture.sources)?;
         let mut tx = self.pool.begin().await?;
@@ -87,24 +89,34 @@ impl Store {
         .bind(capture.session.as_str())
         .bind(capture.key.as_str())
         .fetch_optional(&mut *tx)
-        .await?;
+        .await;
 
-        let id = match inserted {
-            Some(id) => id,
-            None => sqlx::query_scalar(
-                "SELECT event_id FROM giga_events WHERE room = $1 AND payload = $2
-                 AND capture_session = $3 AND capture_key = $4",
-            )
-            .bind(room.as_str())
-            .bind(Json(&capture.sources))
-            .bind(capture.session.as_str())
-            .bind(capture.key.as_str())
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Error::CaptureConflict)?,
-        };
-        tx.commit().await?;
-        Ok(id)
+        match inserted {
+            Ok(Some(id)) => {
+                tx.commit().await?;
+                return Ok(id);
+            }
+            Ok(None) => tx.rollback().await?,
+            Err(sqlx::Error::Database(error))
+                if error.table() == Some("giga_turn_identities") && error.is_unique_violation() =>
+            {
+                tx.rollback().await?
+            }
+            Err(error) => return Err(error.into()),
+        }
+
+        sqlx::query_scalar(
+            "SELECT event_id FROM giga_turn_identities
+             WHERE room = $1 AND capture_session = $2 AND capture_key = $3 AND ordinal = 1
+               AND capture_digest = sha256(convert_to($4::jsonb::text, 'UTF8'))",
+        )
+        .bind(room.as_str())
+        .bind(capture.session.as_str())
+        .bind(capture.key.as_str())
+        .bind(Json(&capture.sources))
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::CaptureConflict)
     }
 
     /// Select one pending or expired event without waiting for another claimer.
@@ -134,20 +146,31 @@ impl Store {
             } else {
                 Event::LeaseExpired
             };
-            state = move_event(&mut tx, event_id, state, event).await?;
+            state = move_event(&mut tx, event_id, state, event, None).await?;
         }
         if state == State::DeadLetter {
             tx.commit().await?;
             return Ok(None);
         }
 
-        move_event(&mut tx, event_id, state, Event::Lease).await?;
-        let (attempt, nonce, Json(sources)) = sqlx::query_as(
+        move_event(&mut tx, event_id, state, Event::Lease, None).await?;
+        let record = sqlx::query_as(
             "SELECT attempts, lease_nonce::text, payload FROM giga_events WHERE event_id = $1",
         )
         .bind(event_id)
         .fetch_one(&mut *tx)
-        .await?;
+        .await;
+
+        // A malformed stored payload must not starve every subsequent job in this room.
+        let (attempt, nonce, Json(sources)) = match record {
+            Ok(row) => row,
+            Err(sqlx::Error::ColumnDecode { .. }) => {
+                move_event(&mut tx, event_id, State::Leased, Event::Exhaust, None).await?;
+                tx.commit().await?;
+                return Err(Error::InvalidState);
+            }
+            Err(error) => return Err(error.into()),
+        };
         tx.commit().await?;
         Ok(Some(Lease {
             room: room.clone(),
@@ -180,7 +203,16 @@ impl Store {
             Settlement::Retry if lease.attempt < MAX_ATTEMPTS => Event::Retry,
             Settlement::Retry | Settlement::Exhaust => Event::Exhaust,
         };
-        let state = move_event(&mut tx, lease.event_id, State::Leased, event).await?;
+
+        // Candidate inserts can block after the initial lock and expiry check.
+        let state = move_event(
+            &mut tx,
+            lease.event_id,
+            State::Leased,
+            event,
+            Some(&lease.nonce),
+        )
+        .await?;
         tx.commit().await?;
         Ok(state)
     }
@@ -200,7 +232,8 @@ impl Store {
         })
     }
 
-    /// Purge only terminal rows with no candidate. This removes their capture retry keys too.
+    /// Purge terminal events without candidates and their attempt histories.
+    /// Turn identities survive without private text.
     pub async fn purge(&self, room: &RoomKey, ids: &[i64]) -> Result<u64, Error> {
         let terminal: Vec<_> = State::NAMES
             .iter()
@@ -280,14 +313,29 @@ async fn move_event(
     id: i64,
     from: State,
     event: Event,
+    holder: Option<&str>,
 ) -> Result<State, Error> {
     let (to, _) = step_queue(id.to_string(), from, event)?;
     let leasing = event == Event::Lease;
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE giga_events SET queue_state = $2, attempts = attempts + $3,
          lease_nonce = CASE WHEN $3 = 1 THEN gen_random_uuid() END,
          lease_until = CASE WHEN $3 = 1 THEN clock_timestamp() + make_interval(secs => $4::integer) END
-         WHERE event_id = $1",
-    ).bind(id).bind(to.as_str()).bind(i32::from(leasing)).bind(LEASE_SECONDS).execute(db).await?;
+         WHERE event_id = $1 AND queue_state = $5
+           AND ($6::text IS NULL OR (lease_nonce = $6::text::uuid AND lease_until > clock_timestamp()))",
+    )
+    .bind(id)
+    .bind(to.as_str())
+    .bind(i32::from(leasing))
+    .bind(LEASE_SECONDS)
+    .bind(from.as_str())
+    .bind(holder)
+    .execute(db)
+    .await?;
+
+    if updated.rows_affected() != 1 {
+        return Err(Error::StaleLease);
+    }
+
     Ok(to)
 }

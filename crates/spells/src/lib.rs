@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use hearth::machines::{
     StateAtom,
-    spells::{EvalDecisionInput, evaluate_ratchet},
+    spells::{
+        CastDecision, CastDecisionInput, CastPhase, EvalDecisionInput, VerifierStatus,
+        decision_to_event, evaluate_cast, evaluate_ratchet, step_cast,
+    },
 };
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText, RoomKey, Slug, UuidLower};
 use protocol::commands::runtime::SpellCastRecord;
@@ -120,6 +123,7 @@ pub struct StoredCast {
     pub phase: String,
     pub bounces: i32,
     pub target_digest: String,
+    pub receipt: Json<CastReceipt>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -155,11 +159,22 @@ pub async fn upsert_spell(
             "spell requires worker roles and deterministic proof checkers",
         ));
     }
+    if !valid_version(definition.version.as_str()) {
+        return Err(Error::Invalid(
+            "spell version must be a positive integer or SemVer",
+        ));
+    }
     if !unique(&definition.proof_checkers) {
         return Err(Error::Invalid("duplicate proof checker"));
     }
     if let Some(sha) = &definition.git_sha {
         validate_git_sha(sha)?;
+    }
+    if let Some(suite) = &definition.eval_suite {
+        validate_relative_path(suite.as_str())?;
+    }
+    for role in definition.roles.values() {
+        validate_relative_path(role.prompt_file.as_str())?;
     }
 
     Ok(sqlx::query_as("INSERT INTO spells (spell_id, scope, definition, enabled) VALUES ($1,$2,$3,$4)
@@ -174,14 +189,12 @@ pub async fn list_effective_spells(
     pool: &PgPool,
     scope: &CommonsOrRoomKey,
 ) -> Result<Vec<StoredSpell>, Error> {
-    Ok(sqlx::query_as(
-        "SELECT DISTINCT ON (spell_id) scope, definition, enabled, updated_at FROM spells
-        WHERE scope IN ($1,$2) ORDER BY spell_id, (scope = $1) DESC",
+    Ok(
+        sqlx::query_as("SELECT * FROM effective_spells($1) ORDER BY spell_id")
+            .bind(scope.as_str())
+            .fetch_all(pool)
+            .await?,
     )
-    .bind(scope.as_str())
-    .bind(CommonsOrRoomKey::Commons.as_str())
-    .fetch_all(pool)
-    .await?)
 }
 
 pub async fn upsert_tier_chain(
@@ -214,29 +227,126 @@ pub async fn resolve_tier_chains(
     pool: &PgPool,
     scope: &CommonsOrRoomKey,
 ) -> Result<Vec<StoredTierChain>, Error> {
-    Ok(sqlx::query_as("SELECT DISTINCT ON (tier) scope,tier,chain_json,strict_models,updated_at FROM spell_tier_chains
-        WHERE scope IN ($1,$2) ORDER BY tier, (scope = $1) DESC")
-        .bind(scope.as_str()).bind(CommonsOrRoomKey::Commons.as_str()).fetch_all(pool).await?)
+    Ok(
+        sqlx::query_as("SELECT * FROM effective_spell_tiers($1) ORDER BY tier")
+            .bind(scope.as_str())
+            .fetch_all(pool)
+            .await?,
+    )
 }
 
-/// Persist a validated terminal receipt in the authenticated room, including refused casts.
+/// Observations supplied by the runner, not authority over the delivery policy.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CastEvidence {
+    pub manifest_targets: u32,
+    pub covered: u32,
+    pub not_covered: u32,
+    pub findings: u32,
+    pub bad_quotes: u32,
+    pub verifier: VerifierStatus,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct CastPolicy {
+    pub registry_scope: String,
+    pub spell_version: String,
+    pub git_sha: Option<String>,
+    pub enabled: bool,
+    pub max_bounces: i64,
+    pub strict_models: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CastReceipt {
+    pub policy: CastPolicy,
+    pub evidence: CastEvidence,
+    pub decision: CastDecision,
+}
+
+/// Verify a terminal protocol claim against Hearth before appending it.
+/// The insert guard rejects policy changes between resolution and persistence.
 pub async fn record_cast(
     pool: &PgPool,
     room: &RoomKey,
     cast: &SpellCastRecord,
+    evidence: CastEvidence,
 ) -> Result<StoredCast, Error> {
-    Ok(sqlx::query_as("INSERT INTO spell_casts (cast_id,room,spell_id,honesty,phase,bounces,target_digest,registry_scope)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,
-             (SELECT scope FROM (
-                 SELECT scope, enabled, definition FROM spells
-                 WHERE spell_id=$3 AND scope IN ($2,$8)
-                 ORDER BY (scope=$2) DESC LIMIT 1
-              ) effective
-              WHERE $5='refused' OR (enabled AND $6 <= (definition->>'bounceCap')::bigint)))
-        RETURNING cast_id,room,spell_id,honesty,phase,bounces,target_digest,registry_scope,created_at")
-        .bind(cast.cast_id().into_inner()).bind(room.as_str()).bind(cast.spell_id().as_str())
-        .bind(cast.honesty().as_str()).bind(cast.phase().as_str()).bind(cast.bounces())
-        .bind(cast.target_digest().as_str()).bind(CommonsOrRoomKey::Commons.as_str()).fetch_one(pool).await?)
+    let policy: CastPolicy = sqlx::query_as("SELECT * FROM spell_cast_policy($1, $2)")
+        .bind(room.as_str())
+        .bind(cast.spell_id().as_str())
+        .fetch_optional(pool)
+        .await?
+        .ok_or(Error::Invalid("spell not registered in this room"))?;
+
+    let decision = check_cast(cast, &policy, evidence)?;
+    let receipt = CastReceipt {
+        policy,
+        evidence,
+        decision,
+    };
+
+    Ok(sqlx::query_as(
+        "INSERT INTO spell_casts
+            (cast_id, room, spell_id, honesty, phase, bounces, target_digest, registry_scope, receipt)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         RETURNING *",
+    )
+    .bind(cast.cast_id().into_inner())
+    .bind(room.as_str())
+    .bind(cast.spell_id().as_str())
+    .bind(cast.honesty().as_str())
+    .bind(cast.phase().as_str())
+    .bind(cast.bounces())
+    .bind(cast.target_digest().as_str())
+    .bind(&receipt.policy.registry_scope)
+    .bind(Json(&receipt))
+    .fetch_one(pool)
+    .await?)
+}
+
+fn check_cast(
+    cast: &SpellCastRecord,
+    policy: &CastPolicy,
+    evidence: CastEvidence,
+) -> Result<CastDecision, Error> {
+    if !policy.enabled && cast.phase() != CastPhase::Refused {
+        return Err(Error::Invalid("spell is disabled in this room"));
+    }
+    if u64::from(evidence.covered) + u64::from(evidence.not_covered)
+        > u64::from(evidence.manifest_targets)
+    {
+        return Err(Error::Invalid("cast coverage exceeds the manifest"));
+    }
+
+    let decision = evaluate_cast(&CastDecisionInput {
+        strict_models: policy.strict_models,
+        honesty: cast.honesty(),
+        manifest_targets: evidence.manifest_targets,
+        covered: evidence.covered,
+        not_covered: evidence.not_covered,
+        findings: evidence.findings,
+        bad_quotes: evidence.bad_quotes,
+        clean_sample_required: true,
+        verifier: evidence.verifier,
+        bounces: cast.bounces() as u32,
+        max_bounces: u32::try_from(policy.max_bounces)
+            .map_err(|_| Error::Invalid("invalid registry bounce cap"))?,
+    });
+    let (phase, _) = step_cast(
+        cast.cast_id().into_inner().to_string(),
+        CastPhase::Running,
+        decision_to_event(decision),
+    )
+    .map_err(|_| Error::Invalid("illegal cast transition"))?;
+
+    if phase != cast.phase() {
+        return Err(Error::Invalid(
+            "cast phase disagrees with evidence or effective policy",
+        ));
+    }
+
+    Ok(decision)
 }
 
 /// `None` is an explicitly authorized House-wide read, not a default for room requests.
@@ -250,10 +360,16 @@ pub async fn list_recent_casts(
         return Err(Error::Invalid("cast limit must be between 1 and 500"));
     }
 
-    Ok(sqlx::query_as("SELECT cast_id,room,spell_id,honesty,phase,bounces,target_digest,registry_scope,created_at FROM spell_casts
+    Ok(sqlx::query_as(
+        "SELECT * FROM spell_casts
         WHERE ($1::text IS NULL OR room=$1) AND ($2::text IS NULL OR spell_id=$2)
-        ORDER BY created_at DESC, cast_id DESC LIMIT $3")
-        .bind(room.map(RoomKey::as_str)).bind(spell.map(Slug::as_str)).bind(limit).fetch_all(pool).await?)
+        ORDER BY created_at DESC, cast_id DESC LIMIT $3",
+    )
+    .bind(room.map(RoomKey::as_str))
+    .bind(spell.map(Slug::as_str))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub struct EvalRun<'a> {
@@ -317,6 +433,47 @@ pub async fn latest_eval_run(
     .bind(git_sha)
     .fetch_optional(pool)
     .await?)
+}
+
+fn valid_version(version: &str) -> bool {
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let number = |s: &str| decimal(s) && (s == "0" || !s.starts_with('0'));
+
+    if number(version) {
+        return version != "0";
+    }
+
+    let (release, build) = version.split_once('+').unzip();
+    let release = release.unwrap_or(version);
+    let (core, pre) = release.split_once('-').unzip();
+    let core = core.unwrap_or(release);
+
+    core.split('.').count() == 3
+        && core.split('.').all(number)
+        && build.is_none_or(valid_identifiers)
+        && pre.is_none_or(|value| {
+            valid_identifiers(value) && value.split('.').all(|s| !decimal(s) || number(s))
+        })
+}
+
+fn valid_identifiers(value: &str) -> bool {
+    value.split('.').all(|part| {
+        !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    })
+}
+
+fn validate_relative_path(path: &str) -> Result<(), Error> {
+    if path.contains(':')
+        || path
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(Error::Invalid(
+            "spell paths must stay relative to the spell directory",
+        ));
+    }
+
+    Ok(())
 }
 
 fn validate_git_sha(sha: &str) -> Result<(), Error> {

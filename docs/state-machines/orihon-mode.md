@@ -2,6 +2,17 @@
 
 Status: `census` (2026-12-23).
 
+## Clean-core M2 archive rules
+
+Install `origami::install` after `schema_v1.sql`. Both archives append redacted units from zero without gaps in each room.
+A leaf requires its unit. A branch requires its two ordered sibling nodes. The node digest binds the aligned span, exact source digests and summary.
+An exact retry succeeds; changed evidence, missing sources and stale summaries fail. The file archive checks the room and coordinate on reopen.
+The cache gate releases reservations on cancellation. Only a served call marks its writes fresh.
+
+The census below describes the legacy stack. M2 archive storage covers units and nodes, not Host session policy, compaction jobs or persisted views.
+
+## Legacy census
+
 ## What it is
 
 Orihon records a room's conversation into an append-only book and optionally compacts it into a live view.

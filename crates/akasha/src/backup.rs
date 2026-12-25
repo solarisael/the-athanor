@@ -15,6 +15,8 @@ use tempfile::TempPath;
 const DUMP: &str = "database.dump";
 const MANIFEST: &str = "manifest.json";
 const VERSION: u32 = 1;
+const STAMP: &str = "%Y%m%dT%H%M%S%.9f";
+const RANDOM_CHARS: usize = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
@@ -49,37 +51,47 @@ struct Archive {
 
 /// Publish a custom-format dump and v1 manifest together, then retire older bundles.
 /// The output directory must be trusted and accessible only to authorized operators.
-/// Retention is per database endpoint; serialize backups per endpoint.
+/// Publication and retention share a file lock per database endpoint.
 pub fn backup(
     database_url: &str,
     output: &Path,
     keep: NonZeroUsize,
 ) -> Result<PathBuf, BackupError> {
     let pg = PgResolution::new(database_url)?;
-    let socket = pg.url.query_pairs().filter(|(key, _)| key == "host").last();
-    let host = socket
-        .as_ref()
-        .map_or(pg.url.host_str().unwrap_or_default(), |(_, host)| {
-            host.as_ref()
-        });
-    let endpoint = (host, pg.url.port().unwrap_or(5432), &pg.database);
+    let endpoint = (&pg.host, pg.url.port().unwrap_or(5432), &pg.database);
     let endpoint = serde_json::to_vec(&endpoint)?;
     let prefix = format!("athanor-v1-{:x}-", Sha256::digest(&endpoint));
-    let created = Utc::now();
+
+    // Serialize snapshots too: a slower dump must not retire a newer snapshot.
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(output.join(format!(".{prefix}lock")))?;
+    lock.lock()?;
+
     let stage = tempfile::Builder::new()
         .prefix(".backup-")
+        .rand_bytes(RANDOM_CHARS)
         .tempdir_in(output)?;
     let dump = stage.path().join(DUMP);
 
     pg.run("pg_dump", |cmd| {
-        cmd.args(["--format=custom", "--no-password", "--file"])
-            .arg(&dump)
-            .arg("--dbname")
-            .arg(pg.url.as_str());
+        cmd.args([
+            "--format=custom",
+            "--no-owner",
+            "--no-acl",
+            "--no-password",
+            "--file",
+        ])
+        .arg(&dump)
+        .arg("--dbname")
+        .arg(pg.url.as_str());
     })?;
     pg.toc(&dump)?;
     fs::OpenOptions::new().write(true).open(&dump)?.sync_all()?;
 
+    let created = Utc::now();
     let manifest = Manifest {
         version: VERSION,
         database: pg.database,
@@ -94,15 +106,23 @@ pub fn backup(
     // Keep the private directory's permissions and publish both files in one rename.
     let bundle = output.join(format!(
         "{prefix}{}-{}",
-        created.format("%Y%m%dT%H%M%S%.9f"),
+        created.format(STAMP),
         stage
             .path()
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
     ));
+    #[cfg(unix)]
+    fs::File::open(stage.path())?.sync_all()?;
     fs::rename(stage.path(), &bundle)?;
-    rotate(output, &prefix, &bundle, keep)?;
+    drop(stage.keep());
+
+    // The new directory entry must be durable before an older copy can disappear.
+    #[cfg(unix)]
+    fs::File::open(output)?.sync_all()?;
+    rotate(output, &prefix, &bundle, keep, &manifest.database)?;
+
     Ok(bundle.join(MANIFEST))
 }
 
@@ -160,17 +180,56 @@ fn fingerprint(path: &Path) -> io::Result<Archive> {
     })
 }
 
-fn rotate(output: &Path, prefix: &str, published: &Path, keep: NonZeroUsize) -> io::Result<()> {
+fn rotate(
+    output: &Path,
+    prefix: &str,
+    published: &Path,
+    keep: NonZeroUsize,
+    database: &str,
+) -> Result<(), BackupError> {
     let mut bundles = Vec::new();
+
     for entry in fs::read_dir(output)? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(prefix) && entry.file_type()?.is_dir() {
-            let path = entry.path();
-            if path != published {
-                bundles.push(path);
-            }
+        let path = entry.path();
+
+        if path == published || !entry.file_type()?.is_dir() {
+            continue;
         }
+
+        // A renamed safety copy or an unrelated directory isn't ours to retire.
+        let name = entry.file_name();
+        let Some((stamp, nonce)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(prefix))
+            .and_then(|s| s.split_once("-.backup-"))
+        else {
+            continue;
+        };
+
+        if nonce.len() != RANDOM_CHARS || !nonce.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            continue;
+        }
+
+        let manifest: Manifest = serde_json::from_reader(fs::File::open(path.join(MANIFEST))?)?;
+        let created = chrono::DateTime::parse_from_rfc3339(&manifest.created_at)
+            .map_err(|_| BackupError::Refused("invalid backup timestamp"))?;
+        let expected = created.with_timezone(&Utc).format(STAMP).to_string();
+
+        if (
+            manifest.version,
+            manifest.database.as_str(),
+            expected.as_str(),
+        ) != (VERSION, database, stamp)
+        {
+            return Err(BackupError::Refused(
+                "backup directory and manifest disagree",
+            ));
+        }
+
+        bundles.push(path);
     }
+
     bundles.sort_unstable();
     for path in bundles.into_iter().rev().skip(keep.get() - 1) {
         // Never recursively delete unrelated contents, even if the name matches.
@@ -186,6 +245,7 @@ fn rotate(output: &Path, prefix: &str, published: &Path, keep: NonZeroUsize) -> 
 struct PgResolution {
     bin: PathBuf,
     url: Url,
+    host: String,
     database: String,
     password: Option<String>,
 }
@@ -194,28 +254,13 @@ impl PgResolution {
     fn new(raw: &str) -> Result<Self, BackupError> {
         let mut url =
             Url::parse(raw).map_err(|_| BackupError::Refused("invalid PostgreSQL URL"))?;
-        // libpq treats commas as failover addresses, even in a socket option.
-        let mut socket = None;
-        let supported_options = url.query_pairs().all(|(key, value)| match key.as_ref() {
-            "host" => {
-                value.starts_with('/') && !value.contains(',') && socket.replace(value).is_none()
-            }
-            "sslmode" | "connect_timeout" | "application_name" => true,
-            _ => false,
-        });
-        let postgres_scheme = ["postgres", "postgresql"].contains(&url.scheme());
-        if (supported_options, postgres_scheme, url.fragment()) != (true, true, None) {
-            return Err(BackupError::Refused(
-                "unsupported PostgreSQL URL scheme or options",
-            ));
-        }
-
+        let host = resolve_host(&url)?;
         let path = url.path().strip_prefix('/').unwrap_or_default();
         let database = decode_url_field(path)?;
-        if database.is_empty() {
-            return Err(BackupError::Refused(
-                "PostgreSQL URL requires an explicit database",
-            ));
+
+        // PostgreSQL truncates longer identifiers, invalidating the confirmation.
+        if !(1..=63).contains(&database.len()) || database.contains('\0') {
+            return Err(BackupError::Refused("invalid PostgreSQL database name"));
         }
 
         let password = url.password().map(decode_url_field).transpose()?;
@@ -227,6 +272,7 @@ impl PgResolution {
         Ok(Self {
             bin,
             url,
+            host,
             database,
             password,
         })
@@ -243,6 +289,8 @@ impl PgResolution {
             .env_remove("PGHOSTADDR")
             .env_remove("PGHOST")
             .env_remove("PGPORT")
+            .env_remove("PGDATABASE")
+            .stderr(Stdio::null())
             .env("LC_ALL", "C");
         if let Some(password) = &self.password {
             cmd.env("PGPASSWORD", password);
@@ -264,9 +312,58 @@ impl PgResolution {
         let output = self.run("pg_restore", |cmd| {
             cmd.args(["--list", "--"]).arg(dump);
         })?;
-        String::from_utf8(output.stdout)
-            .map_err(|_| BackupError::Refused("archive TOC is not UTF-8"))
+        let toc = String::from_utf8(output.stdout)
+            .map_err(|_| BackupError::Refused("archive TOC is not UTF-8"))?;
+
+        // pg_restore accepts an empty selection and exits successfully.
+        if !restore_entries(&toc).any(|line| line.starts_with(|c: char| c.is_ascii_digit())) {
+            return Err(BackupError::Refused("archive has no restorable entries"));
+        }
+
+        Ok(toc)
     }
+}
+
+fn resolve_host(url: &Url) -> Result<String, BackupError> {
+    const UNSUPPORTED: BackupError =
+        BackupError::Refused("unsupported PostgreSQL URL scheme or options");
+
+    if !["postgres", "postgresql"].contains(&url.scheme()) || url.fragment().is_some() {
+        return Err(UNSUPPORTED);
+    }
+
+    let authority = decode_url_field(url.host_str().ok_or(UNSUPPORTED)?)?;
+    let mut socket = None;
+
+    // Unlike form-urlencoded query parsing, libpq treats '+' as a literal.
+    for option in url.query().into_iter().flat_map(|q| q.split('&')) {
+        let (key, value) = option.split_once('=').ok_or(UNSUPPORTED)?;
+
+        match (key, socket.as_ref()) {
+            ("sslmode" | "connect_timeout" | "application_name", _) => continue,
+            ("host", None) => {
+                let path = decode_url_field(value)?;
+
+                if !path.starts_with('/')
+                    || !["localhost", "127.0.0.1", "[::1]"].contains(&authority.as_str())
+                {
+                    return Err(UNSUPPORTED);
+                }
+
+                socket = Some(path);
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+    }
+
+    // A failover list cannot name one restore target or retention namespace.
+    let host = socket.unwrap_or(authority);
+
+    if host.contains([',', '\0']) {
+        return Err(UNSUPPORTED);
+    }
+
+    Ok(host)
 }
 
 fn decode_url_field(value: &str) -> Result<String, BackupError> {
@@ -284,11 +381,15 @@ impl TempList {
         use io::Write;
 
         let mut list = tempfile::NamedTempFile::new()?;
-        for line in toc.lines().filter(|line| !is_v1_extension(line)) {
+        for line in restore_entries(toc) {
             writeln!(list, "{line}")?;
         }
         Ok(Self(list.into_temp_path()))
     }
+}
+
+fn restore_entries(toc: &str) -> impl Iterator<Item = &str> {
+    toc.lines().filter(|line| !is_v1_extension(line))
 }
 
 fn is_v1_extension(line: &str) -> bool {

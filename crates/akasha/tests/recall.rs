@@ -128,6 +128,69 @@ async fn scope_and_authority_precede_profile_and_limit(pool: PgPool) -> Result<(
 }
 
 #[sqlx::test(migrations = false)]
+async fn content_scan_matches_postgres_across_batches_and_excludes_handoffs(
+    pool: PgPool,
+) -> Result<(), Error> {
+    seed(&pool).await?;
+    let reader = actor("study", "reader");
+    let text = "investigate recall content lane latency on the tower";
+    sqlx::query(
+        "INSERT INTO memories(room,operator_key,title,body)
+         SELECT 'study','reader',i::text,md5(i::text) FROM generate_series(1,260) AS i",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO memories(room,operator_key,kind,title,body) VALUES
+         ('study','reader','paper-boat','handoff',$1),
+         ('study','writer','memory','private',$1),
+         ('foreign','reader','memory','foreign',$1),
+         ('study','reader','memory','late',repeat('unrelated ',100) || $1),
+         ('study','reader','memory','gapped','investigate latency when the recall content lane scans the tower'),
+         ('study','reader','memory','unicode','ação — recall content lane'),
+         ('study','reader','memory',$1,'title only')",
+    )
+    .bind(text)
+    .execute(&pool)
+    .await?;
+
+    for probe in [
+        text,
+        "ação — recall content lane",
+        "recall CONTENT lane recall content lane",
+        "handoff",
+    ] {
+        let expected: Vec<(i64, f64)> = sqlx::query_as(
+            "SELECT id,greatest(word_similarity($1,title),word_similarity($1,body))::float8 AS score
+             FROM memories WHERE room='study' AND operator_key='reader' AND kind='memory'
+             AND greatest(word_similarity($1,title),word_similarity($1,body)) >= 0.30
+             ORDER BY score DESC,id LIMIT 12",
+        )
+        .bind(probe)
+        .fetch_all(&pool)
+        .await?;
+        let result = search(&pool, &reader, &query(probe), RankingProfile::Flat).await?;
+
+        assert_eq!(
+            result
+                .memories
+                .iter()
+                .map(|m| (m.id, m.score))
+                .collect::<Vec<_>>(),
+            expected,
+            "{probe}"
+        );
+
+        if probe == text {
+            let late = result.memories.iter().find(|m| m.title == "late").unwrap();
+            assert!(late.excerpt.contains(text));
+        }
+    }
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn semantic_search_reads_committed_body_bound_passage_only_in_scope(
     pool: PgPool,
 ) -> Result<(), Error> {
@@ -169,7 +232,8 @@ async fn semantic_search_reads_committed_body_bound_passage_only_in_scope(
     .await?;
     tx.commit().await?;
 
-    let request = query("zqxv");
+    // An empty lexical shortlist must not exclude a semantic-only hit.
+    let request = query("zqxv jklm bcdp vvvv qqqq zzzzz");
     assert!(
         search(&pool, &writer, &request, RankingProfile::Flat)
             .await?
@@ -187,7 +251,7 @@ async fn semantic_search_reads_committed_body_bound_passage_only_in_scope(
         ),
         reply(
             &http.1,
-            "query: zqxv",
+            "query: zqxv jklm bcdp vvvv qqqq zzzzz",
             r#"{"model":"test:latest","embeddings":[[6,8]]}"#
         )
     );

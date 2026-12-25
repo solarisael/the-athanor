@@ -128,7 +128,21 @@ pub async fn set_knock_admission(
     Ok(())
 }
 
-/// The Host supplies a stable request UUID. Exact retry returns the original knock ID.
+async fn require_admission(tx: &mut sqlx::PgConnection, sender: &str, target: &str) -> Result<()> {
+    sqlx::query(
+        "SELECT 1 FROM active_hallway_knock_admission
+         WHERE from_room=$1 AND to_room=$2 FOR SHARE",
+    )
+    .bind(sender)
+    .bind(target)
+    .fetch_optional(tx)
+    .await?
+    .context("knock admission denied")?;
+
+    Ok(())
+}
+
+/// An admitted retry returns the original knock ID without extending its lifetime.
 pub async fn create_knock(
     room: &Room<'_>,
     id: UuidLower,
@@ -141,13 +155,12 @@ pub async fn create_knock(
     let prompt = command.prompt.as_str();
     let ttl = i64::from(command.ttl_secs.get());
 
-    sqlx::query(
-        "INSERT INTO hallway_knocks (knock_id, from_room, to_room, prompt, expires_at)
-         SELECT $1,a.from_room,a.to_room,$4,now() + $5::bigint * interval '1 second'
-         FROM hallway_knock_admission a
-         JOIN spirits sender ON sender.room=a.from_room AND sender.status='active'
-         JOIN spirits recipient ON recipient.room=a.to_room AND recipient.status='active'
-         WHERE a.from_room=$2 AND a.to_room=$3 FOR SHARE OF a,sender,recipient
+    // Lock both rooms and the grant before starting the TTL or looking up a retry.
+    require_admission(&mut tx, sender, target).await?;
+    let inserted = sqlx::query(
+        "INSERT INTO hallway_knocks (knock_id, from_room, to_room, prompt, created_at, expires_at)
+         VALUES ($1,$2,$3,$4,statement_timestamp(),
+                 statement_timestamp() + $5::bigint * interval '1 second')
          ON CONFLICT (knock_id) DO NOTHING",
     )
     .bind(id.into_inner())
@@ -158,18 +171,20 @@ pub async fn create_knock(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT knock_id FROM hallway_knocks WHERE knock_id=$1 AND from_room=$2 AND to_room=$3
-           AND prompt=$4 AND expires_at=created_at + $5::bigint * interval '1 second'",
-    )
-    .bind(id.into_inner())
-    .bind(sender)
-    .bind(target)
-    .bind(prompt)
-    .bind(ttl)
-    .fetch_optional(&mut *tx)
-    .await?
-    .context("knock admission denied or retry identity conflicts")?;
+    if inserted.rows_affected() == 0 {
+        sqlx::query(
+            "SELECT 1 FROM hallway_knocks WHERE knock_id=$1 AND from_room=$2 AND to_room=$3
+               AND prompt=$4 AND expires_at=created_at + $5::bigint * interval '1 second'",
+        )
+        .bind(id.into_inner())
+        .bind(sender)
+        .bind(target)
+        .bind(prompt)
+        .bind(ttl)
+        .fetch_optional(&mut *tx)
+        .await?
+        .context("knock retry identity conflicts")?;
+    }
     tx.commit().await?;
     Ok(id)
 }
@@ -191,15 +206,13 @@ pub async fn claim_knock(room: &Room<'_>, id: Option<UuidLower>) -> Result<Optio
     let mut tx = room.pool.begin().await?;
     let candidate = sqlx::query_as::<_, (Uuid, String, String, String, DateTime<Utc>)>(
         "SELECT k.knock_id,k.status,k.from_room,k.prompt,k.expires_at FROM hallway_knocks k
-         JOIN hallway_knock_admission a USING (to_room, from_room)
-         JOIN spirits sender ON sender.room=k.from_room AND sender.status='active'
-         JOIN spirits recipient ON recipient.room=k.to_room AND recipient.status='active'
+         JOIN active_hallway_knock_admission a USING (to_room, from_room)
          WHERE k.to_room=$1 AND ($2::uuid IS NULL OR k.knock_id=$2)
            AND k.expires_at>clock_timestamp()
            AND (k.status='pending' OR (k.status='claimed'
                 AND coalesce(k.claim_until, k.created_at)<=clock_timestamp()))
          ORDER BY k.created_at,k.knock_id LIMIT 1
-         FOR UPDATE OF k SKIP LOCKED FOR SHARE OF a,sender,recipient",
+         FOR UPDATE OF k SKIP LOCKED FOR SHARE OF a",
     )
     .bind(room.key.as_str())
     .bind(id.map(UuidLower::into_inner))
@@ -233,8 +246,9 @@ pub async fn claim_knock(room: &Room<'_>, id: Option<UuidLower>) -> Result<Optio
     Ok(Some(delivery))
 }
 
-/// Apply a settlement only with the recipient's current claim capability.
-/// Claim and expiry are owned by `claim_knock` and `expire_overdue` respectively.
+/// Only a new move by the current holder returns a transition. Repeated settlements
+/// are refused, not reported as fresh moves. Revocation bars starting a turn but
+/// does not prevent its holder from recording completion or failure.
 pub async fn settle_knock(
     room: &Room<'_>,
     token: UuidLower,
@@ -247,8 +261,8 @@ pub async fn settle_knock(
     expire_overdue(room.pool).await?;
     let mut tx = room.pool.begin().await?;
     let id = command.knock_id.into_inner();
-    let status: String = sqlx::query_scalar(
-        "SELECT k.status FROM hallway_knocks k JOIN spirits recipient ON recipient.room=k.to_room
+    let (status, sender): (String, String) = sqlx::query_as(
+        "SELECT k.status,k.from_room FROM hallway_knocks k JOIN spirits recipient ON recipient.room=k.to_room
          WHERE k.knock_id=$1 AND k.to_room=$2 AND k.claim_token=$3 AND recipient.status='active'
          FOR UPDATE OF k FOR SHARE OF recipient",
     )
@@ -260,6 +274,11 @@ pub async fn settle_knock(
     .context("knock claim not held")?;
 
     let (next, transition) = step(id, &status, command.event)?;
+
+    if next == Status::Started {
+        require_admission(&mut tx, &sender, room.key.as_str()).await?;
+    }
+
     sqlx::query_scalar::<_, Uuid>(
         "UPDATE hallway_knocks SET status=$2 WHERE knock_id=$1 AND expires_at>clock_timestamp()
            AND (status='started' OR claim_until>clock_timestamp()) RETURNING knock_id",
@@ -273,27 +292,41 @@ pub async fn settle_knock(
     Ok(transition)
 }
 
-/// Close a bounded batch, independent of who created or claimed the rows.
+/// Close all unlocked overdue knocks in a separate transaction, even if the caller
+/// later refuses its own request. A holder must check its deadline again after locking.
 pub async fn expire_overdue(pool: &PgPool) -> Result<Vec<Transition>> {
     let mut tx = pool.begin().await?;
     let overdue: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT knock_id,status FROM hallway_knocks WHERE status IN ('pending','claimed','started')
            AND expires_at<=statement_timestamp()
-         ORDER BY expires_at,knock_id LIMIT 100 FOR UPDATE SKIP LOCKED",
+         ORDER BY expires_at,knock_id FOR UPDATE SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;
 
     let mut transitions = Vec::with_capacity(overdue.len());
+    let mut ids = Vec::with_capacity(overdue.len());
+    let mut statuses = Vec::with_capacity(overdue.len());
+
     for (id, status) in overdue {
         let (next, transition) = step(id, &status, Event::Expire)?;
-        sqlx::query("UPDATE hallway_knocks SET status=$2 WHERE knock_id=$1")
-            .bind(id)
-            .bind(next.as_str())
-            .execute(&mut *tx)
-            .await?;
+        ids.push(id);
+        statuses.push(next.as_str());
         transitions.push(transition);
     }
+
+    if !ids.is_empty() {
+        sqlx::query(
+            "UPDATE hallway_knocks k SET status=expired.status
+             FROM unnest($1::uuid[], $2::text[]) AS expired(id,status)
+             WHERE k.knock_id=expired.id",
+        )
+        .bind(ids)
+        .bind(statuses)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     tx.commit().await?;
     Ok(transitions)
 }

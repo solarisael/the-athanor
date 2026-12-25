@@ -4,12 +4,12 @@ mod emitter;
 mod observations;
 mod transitions;
 
-pub use emitter::{DrainError, DrainReport, Emitter, Telemetry, Writer};
+pub use emitter::{DrainError, DrainReport, EmitError, Emitter, Telemetry, Writer};
 pub use observations::{IngestError, Observation, ObservationScope, Outcome, Phase};
 pub use transitions::DailyEdge;
 
 use hearth_ids::Slug;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 #[derive(Clone)]
 pub struct Insula {
@@ -21,6 +21,20 @@ impl Insula {
     /// Bind a PostgreSQL pool to the House authenticated by the caller.
     pub fn new(pool: PgPool, house_id: Slug) -> Self {
         Self { pool, house_id }
+    }
+
+    // A replay check needs a fresh snapshot after waiting for a concurrent insert.
+    // Bound server work too: cancelling a Rust future doesn't cancel a blocked SQL statement.
+    async fn begin_ingest(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL statement_timeout = '5s'")
+            .execute(&mut *tx)
+            .await?;
+
+        Ok(tx)
     }
 }
 

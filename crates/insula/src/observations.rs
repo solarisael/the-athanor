@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText, Slug};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -48,8 +48,17 @@ pub struct Observation {
     pub operation: Slug,
     pub phase: Phase,
     pub outcome: Outcome,
+    #[serde(serialize_with = "serialize_micros")]
     pub observed_at: DateTime<Utc>,
     pub duration_us: Option<i64>,
+}
+
+// PostgreSQL rounds fractional text input but truncates driver-bound timestamps.
+fn serialize_micros<S: serde::Serializer>(
+    time: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&time.to_rfc3339_opts(SecondsFormat::Micros, true))
 }
 
 #[derive(Debug)]
@@ -74,12 +83,7 @@ impl Insula {
             return Ok(0);
         }
 
-        let mut tx = self.pool.begin().await.map_err(IngestError::Database)?;
-        // A new snapshot after ON CONFLICT can see the winner of a concurrent insertion.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await
-            .map_err(IngestError::Database)?;
+        let mut tx = self.begin_ingest().await.map_err(IngestError::Database)?;
         let inserted = sqlx::query(include_str!("../sql/ingest.sql"))
             .bind(self.house_id.as_str())
             .bind(scope.room.as_str())
@@ -88,17 +92,19 @@ impl Insula {
             .execute(&mut *tx)
             .await
             .map_err(IngestError::Database)?;
-        let changed: bool = sqlx::query_scalar(include_str!("../sql/replay_conflict.sql"))
-            .bind(self.house_id.as_str())
-            .bind(scope.session_id.as_str())
-            .bind(Json(events))
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(IngestError::Database)?;
+        if inserted.rows_affected() < events.len() as u64 {
+            let changed: bool = sqlx::query_scalar(include_str!("../sql/replay_conflict.sql"))
+                .bind(self.house_id.as_str())
+                .bind(scope.session_id.as_str())
+                .bind(Json(events))
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(IngestError::Database)?;
 
-        if changed {
-            tx.rollback().await.map_err(IngestError::Database)?;
-            return Err(IngestError::EventConflict);
+            if changed {
+                tx.rollback().await.map_err(IngestError::Database)?;
+                return Err(IngestError::EventConflict);
+            }
         }
 
         tx.commit().await.map_err(IngestError::Database)?;

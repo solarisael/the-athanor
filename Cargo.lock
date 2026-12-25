@@ -16,6 +16,7 @@ name = "akasha"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "hearth",
  "hearth-ids",
  "percent-encoding",

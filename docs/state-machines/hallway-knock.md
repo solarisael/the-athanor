@@ -2,6 +2,22 @@
 
 Status: `ruled` (2026-12-23; store transitions and turn planner hardened in `crates/hearth/src/machines/`; adapter step and SQL trigger remain open).
 
+## Clean-core M2: room-addressed knocks
+
+The M2 protocol addresses a room directly. It does not bind a knock to a
+message, session, or parent knock. The remaining sections describe the legacy
+message-based exchange.
+
+Both rooms must be active. The recipient must admit the sender before
+creation, retry, claim, and start. A retry must match the original sender,
+target, prompt, and TTL. It cannot extend the deadline.
+
+A claim has a 30-second lease. Recovery replaces the token only after lease
+expiry. A started turn cannot change hands. Revocation prevents a new start,
+but the token holder can still settle a started turn. A second settlement
+fails without another transition. Expiry closes pending knocks as `expired`
+and claimed or started knocks as `failed`.
+
 ## What it is
 
 A knock asks a peer room for one bounded turn about one Hallway message.

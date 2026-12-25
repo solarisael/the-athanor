@@ -255,7 +255,24 @@ A publisher leases the row, publishes it to JetStream, and records the result.
 
 ## Insula writer latch
 
-### What it is
+### M2 rules (`crates/insula`)
+
+Each House-bound writer moves from **accepting** to **draining** to **stopped**.
+`try_emit` never waits. The queue holds up to 512 pending items plus one in flight.
+A full queue, a closed writer or an invalid transition returns the unsent item to the caller.
+
+`Writer::shutdown` closes admission across all emitter clones before waiting for the drain.
+The writer continues past a failed write without retrying it. On timeout (at most five seconds),
+shutdown aborts and joins the task. After shutdown, even on error, `Emitter::report` counts
+every admitted item as `processed` (confirmed write or exact replay) or `unaccounted`
+(no confirmation). Dropping the writer without shutdown can lose buffered items.
+
+`TransitionOnce` uses a stable event ID per House. The first delivery commits the raw move,
+House attribution and UTC daily count together. An exact replay adds nothing; changed data
+under that ID is refused. `Transition` records a fresh move on each call. Observation IDs
+are scoped to the House and session.
+
+### Legacy census
 
 The Insula emitter queues telemetry rows (`insula.log` and `insula.transitions`, `0045_insula_transitions.sql`) and drains them to PostgreSQL in one task.
 The `accepting` flag stops new rows at shutdown.

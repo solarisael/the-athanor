@@ -31,44 +31,113 @@ async fn pg_units_and_nodes_are_redacted_immutable_and_room_scoped(
         pool: &pool,
         key: &second,
     });
-    let unit = Key::Unit(0);
-    let node = Key::Node(Span::new(0, 1).unwrap());
-    for key in [unit, node] {
-        let entry = Entry::new(
-            key,
-            "café'; DROP TABLE orihon_units; --\nTOKEN='fixture value'",
-        )?;
-        archive.save(&entry).await?;
-        archive.save(&entry).await?;
-        assert!(other.load(key).await.is_err());
-        assert!(archive.save(&Entry::new(key, "different")?).await.is_err());
+    origami::install(&pool).await?;
+    origami::install(&pool).await?;
+    let root = tempfile::tempdir()?;
+    let file = FileArchive::new(root.path(), &first);
+    let second_file = FileArchive::new(root.path(), &second);
+
+    let entries = archive_tree(&archive, &other).await?;
+    assert_eq!(archive_tree(&file, &second_file).await?, entries);
+    let reopened = FileArchive::new(root.path(), &first);
+
+    for entry in entries {
         assert_eq!(
-            archive.load(key).await?.text(),
-            "café'; DROP TABLE orihon_units; --\nTOKEN=[REDACTED]"
+            reopened.load(entry.key()).await?,
+            archive.load(entry.key()).await?
         );
     }
-    let stored: (String, String) = sqlx::query_as("SELECT u.body,n.summary FROM orihon_units u JOIN orihon_nodes n USING (room) WHERE u.room=$1")
-        .bind(first.as_str()).fetch_one(&pool).await?;
+
+    let stored: (String, String) = sqlx::query_as(
+        "SELECT u.body,n.summary FROM orihon_units u JOIN orihon_nodes n USING (room)
+         WHERE u.room=$1 AND u.unit_seq=0 AND n.level=0 AND n.start_seq=0",
+    )
+    .bind(first.as_str())
+    .fetch_one(&pool)
+    .await?;
     assert_eq!(
         stored.0,
         "café'; DROP TABLE orihon_units; --\nTOKEN=[REDACTED]"
     );
     assert_eq!(stored.0, stored.1);
-    sqlx::query(
-        "INSERT INTO orihon_units(room,unit_seq,body,sha256) VALUES ($1,1,'wrong',repeat('0',64))",
+    let bad = sqlx::query(
+        "INSERT INTO orihon_units(room,unit_seq,body,sha256) VALUES ($1,2,'wrong',repeat('0',64))",
     )
     .bind(first.as_str())
     .execute(&pool)
-    .await?;
+    .await
+    .unwrap_err();
+    assert!(bad.to_string().contains("digest mismatch"));
+
+    let bad_span = sqlx::query(
+        "INSERT INTO orihon_nodes(room,level,start_seq,end_seq,summary,sha256)
+         VALUES ($1,1,1,2,'misaligned',repeat('0',64))",
+    )
+    .bind(first.as_str())
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert!(bad_span.to_string().contains("invalid Orihon span"));
+
+    // Simulate damaged storage after installation, not a supported write path.
+    sqlx::raw_sql("ALTER TABLE orihon_units DISABLE TRIGGER orihon_unit_source;
+        INSERT INTO orihon_units(room,unit_seq,body,sha256) VALUES ('first-room',2,'wrong',repeat('0',64))")
+        .execute(&pool).await?;
     assert!(
         archive
-            .load(Key::Unit(1))
+            .load(Key::Unit(2))
             .await
             .unwrap_err()
             .to_string()
             .contains("digest mismatch")
     );
+
     Ok(())
+}
+
+async fn archive_tree(store: &impl Archive, other: &impl Archive) -> anyhow::Result<[Entry; 5]> {
+    let raw = "café'; DROP TABLE orihon_units; --\nTOKEN='fixture value'";
+    let unit = Entry::new(Key::Unit(0), raw)?;
+    let next = Entry::new(Key::Unit(1), "next")?;
+    let first = Entry::leaf(&unit, raw)?;
+    let second = Entry::leaf(&next, "right")?;
+    let parent = Entry::branch(&first, &second, "both")?;
+    let wrong = Entry::new(unit.key(), "different")?;
+    let stale = Entry::leaf(&wrong, raw)?;
+
+    assert!(store.save(&next).await.is_err());
+    assert!(store.save(&first).await.is_err());
+    store.save(&unit).await?;
+    assert!(store.save(&wrong).await.is_err());
+    assert!(store.save(&stale).await.is_err());
+    store.save(&next).await?;
+    store.save(&first).await?;
+    assert!(store.save(&parent).await.is_err());
+    store.save(&second).await?;
+    assert!(Entry::branch(&second, &first, "reversed").is_err());
+    assert!(
+        store
+            .save(&Entry::branch(&stale, &second, "both")?)
+            .await
+            .is_err()
+    );
+    store.save(&parent).await?;
+    assert!(
+        store
+            .save(&Entry::branch(&first, &second, "changed")?)
+            .await
+            .is_err()
+    );
+
+    let entries = [unit, next, first, second, parent];
+    for entry in &entries {
+        store.save(entry).await?;
+        assert_eq!(store.load(entry.key()).await?, *entry);
+        assert!(other.load(entry.key()).await.is_err());
+    }
+
+    assert!(other.save(&entries[2]).await.is_err());
+    Ok(entries)
 }
 
 #[tokio::test]
@@ -77,7 +146,7 @@ async fn file_reopen_retains_duplicates_but_never_raw_credentials_or_corrupt_con
     let root = tempfile::tempdir()?;
     let room = RoomKey::parse("first-room")?;
     let archive = FileArchive::new(root.path(), &room);
-    let key = Key::Unit(2);
+    let key = Key::Unit(0);
     let raw =
         r#"{ "pass\u0077ord" : "first secret", "dup":2, "dup":3, "password":"second secret" }"#;
     let expected =
@@ -90,12 +159,12 @@ async fn file_reopen_retains_duplicates_but_never_raw_credentials_or_corrupt_con
     let reopened = FileArchive::new(root.path(), &room);
     for (seq, raw, expected) in [
         (
-            3,
+            1,
             r#"{"token":90210,"secret":[1,"private"],"password":{"a":1},"safe":true}"#,
             r#"{"token":"[REDACTED]","secret":"[REDACTED]","password":"[REDACTED]","safe":true}"#,
         ),
         (
-            4,
+            2,
             "password: sensitive Authorization: Bearer private",
             "password: [REDACTED] Authorization: Bearer [REDACTED]",
         ),
@@ -105,14 +174,27 @@ async fn file_reopen_retains_duplicates_but_never_raw_credentials_or_corrupt_con
         assert_eq!(reopened.load(key).await?.text(), expected);
     }
     assert_eq!(reopened.load(key).await?.text(), expected);
-    let path = root.path().join("first-room/unit-2");
+    let path = root.path().join("first-room/unit-0");
     let stored = tokio::fs::read_to_string(&path).await?;
     assert_eq!(stored.split_once('\n').unwrap().1, expected);
+    tokio::fs::copy(&path, root.path().join("first-room/unit-1")).await?;
+    assert!(reopened.load(Key::Unit(1)).await.is_err());
     tokio::fs::write(path, format!("{stored}changed")).await?;
     assert!(reopened.load(key).await.is_err());
     Ok(())
 }
 
+#[test]
+fn damaged_utf16_does_not_hide_credentials_or_change_unrelated_evidence() -> anyhow::Result<()> {
+    let raw = r#"{"bad":"\ud800","text":"\ud83d\ude00 \ud800 \\ud800 DB_PASSWORD=hunter2"}"#;
+    let entry = Entry::new(Key::Unit(0), raw)?;
+    assert_eq!(
+        entry.text(),
+        "{\"bad\":\"\\ud800\",\"text\":\"\u{1f600} \u{fffd} \\\\ud800 DB_PASSWORD=[REDACTED]\"}"
+    );
+    assert_eq!(Entry::new(entry.key(), entry.text())?, entry);
+    Ok(())
+}
 #[test]
 fn fold_order_is_exact_at_large_sequence_numbers() {
     let broad = Span::new(0, 62).unwrap();
@@ -133,8 +215,8 @@ fn fold_order_is_exact_at_large_sequence_numbers() {
 #[tokio::test]
 async fn cancelling_a_writer_releases_overlapping_admission_without_marking_it_fresh() {
     let gate = Gate::default();
-    let first = ["scope".to_owned(), "prefix".to_owned()];
-    let second = ["scope".to_owned(), "prefix".to_owned(), "next".to_owned()];
+    let first = Gate::chain("scope", &["prefix".into()]);
+    let second = Gate::chain("scope", &["prefix".into(), "next".into()]);
     let lifetime = Duration::from_secs(60);
     let writer = gate.admit(&first, lifetime).await;
     let mut follower = Box::pin(gate.admit(&second, lifetime));
@@ -147,7 +229,17 @@ async fn cancelling_a_writer_releases_overlapping_admission_without_marking_it_f
     let follower = tokio::time::timeout(Duration::from_secs(1), follower)
         .await
         .unwrap();
-    assert_eq!(follower.writes(), ["scope", "next"]);
+    assert_eq!(follower.writes(), ["scope", second[2].as_str()]);
     follower.served();
     assert!(gate.admit(&second, lifetime).await.writes().is_empty());
+
+    let changed = Gate::chain("scope", &["other".into(), "next".into()]);
+    assert_eq!(
+        gate.admit(&changed, lifetime).await.writes(),
+        [changed[2].as_str()]
+    );
+    assert_eq!(
+        gate.admit(&second, Duration::ZERO).await.writes(),
+        ["scope", second[2].as_str()]
+    );
 }

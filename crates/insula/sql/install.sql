@@ -4,6 +4,11 @@ CREATE TABLE IF NOT EXISTS insula_transition_houses (
     house_id TEXT NOT NULL
 );
 
+-- No event identity can be inferred for pre-existing attributions.
+ALTER TABLE insula_transition_houses ADD COLUMN IF NOT EXISTS event_id UUID;
+CREATE UNIQUE INDEX IF NOT EXISTS insula_transition_event
+    ON insula_transition_houses (house_id, event_id);
+
 CREATE OR REPLACE TRIGGER insula_transition_houses_append_only
     BEFORE UPDATE OR DELETE ON insula_transition_houses
     FOR EACH ROW EXECUTE FUNCTION athanor_reject_mutation();
@@ -37,3 +42,13 @@ CREATE TABLE IF NOT EXISTS insula_observations (
     duration_us BIGINT CHECK (duration_us >= 0),
     PRIMARY KEY (house_id, session_id, event_id)
 );
+
+ALTER TABLE insula_observations
+    DROP CONSTRAINT IF EXISTS insula_observations_duration_us_check,
+    ADD CONSTRAINT insula_observations_duration_us_check
+        CHECK (duration_us IS NULL OR (phase <> 'start' AND duration_us BETWEEN 0 AND 86400000000))
+        NOT VALID;
+
+CREATE OR REPLACE TRIGGER insula_observations_no_update
+    BEFORE UPDATE ON insula_observations
+    FOR EACH ROW EXECUTE FUNCTION athanor_reject_mutation();

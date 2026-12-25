@@ -1,9 +1,24 @@
+use hearth::machines::spells::{CastDecision, RefuseReason, VerifierStatus};
 use hearth::machines::spells::{CastPhase, EvalDecisionInput, ModelHonesty};
 use hearth_ids::{CommonsOrRoomKey, RoomKey, Sha256Hex, Slug, UuidLower};
 use protocol::commands::runtime::SpellCastRecord;
 use serde_json::{Map, json};
 use spells::*;
 use sqlx::PgPool;
+
+fn verified() -> CastEvidence {
+    CastEvidence {
+        manifest_targets: 2,
+        covered: 2,
+        not_covered: 0,
+        findings: 0,
+        bad_quotes: 0,
+        verifier: VerifierStatus::Passed {
+            findings_sampled: 0,
+            clean_sampled: 1,
+        },
+    }
+}
 
 async fn setup(pool: &PgPool) {
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
@@ -139,14 +154,22 @@ async fn casts_are_terminal_room_bound_and_immutable(pool: PgPool) {
     )
     .unwrap();
     assert_eq!(
-        record_cast(&pool, &forge, &delivered).await.unwrap().phase,
+        record_cast(&pool, &forge, &delivered, verified())
+            .await
+            .unwrap()
+            .phase,
         "delivered"
     );
     assert_eq!(
-        record_cast(&pool, &other, &refused).await.unwrap().phase,
+        record_cast(&pool, &other, &refused, verified())
+            .await
+            .unwrap()
+            .phase,
         "refused"
     );
-    let duplicate = record_cast(&pool, &forge, &delivered).await.unwrap_err();
+    let duplicate = record_cast(&pool, &forge, &delivered, verified())
+        .await
+        .unwrap_err();
     assert_db_code(duplicate, "23505");
     let private = cast(
         3,
@@ -155,10 +178,10 @@ async fn casts_are_terminal_room_bound_and_immutable(pool: PgPool) {
         CastPhase::Delivered,
     )
     .unwrap();
-    assert_db_code(
-        record_cast(&pool, &forge, &private).await.unwrap_err(),
-        "23502",
-    );
+    assert!(matches!(
+        record_cast(&pool, &forge, &private, verified()).await,
+        Err(Error::Invalid(_))
+    ));
     let visible = list_recent_casts(&pool, Some(&forge), Some(&slug), 10)
         .await
         .unwrap();
@@ -215,28 +238,24 @@ async fn cast_cannot_bypass_room_disable_or_bounce_limit(pool: PgPool) {
         .unwrap()
     };
 
-    assert_db_code(
-        record_cast(&pool, &room, &cast(1, CastPhase::Delivered, 0))
-            .await
-            .unwrap_err(),
-        "23502",
-    );
+    assert!(matches!(
+        record_cast(&pool, &room, &cast(1, CastPhase::Delivered, 0), verified()).await,
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(
-        record_cast(&pool, &room, &cast(2, CastPhase::Refused, 2))
+        record_cast(&pool, &room, &cast(2, CastPhase::Refused, 2), verified())
             .await
             .unwrap()
             .registry_scope,
         "forge"
     );
     upsert_spell(&pool, &scope, &def, true).await.unwrap();
-    assert_db_code(
-        record_cast(&pool, &room, &cast(3, CastPhase::Delivered, 2))
-            .await
-            .unwrap_err(),
-        "23502",
-    );
+    assert!(matches!(
+        record_cast(&pool, &room, &cast(3, CastPhase::Delivered, 2), verified()).await,
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(
-        record_cast(&pool, &room, &cast(4, CastPhase::Delivered, 1))
+        record_cast(&pool, &room, &cast(4, CastPhase::Delivered, 1), verified())
             .await
             .unwrap()
             .registry_scope,
@@ -326,6 +345,124 @@ async fn evals_bind_to_scope_and_revision_and_keep_hearth_verdict(pool: PgPool) 
             .unwrap()
             .is_some()
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn receipt_requires_matching_evidence_and_effective_strictness(pool: PgPool) {
+    setup(&pool).await;
+    let room = RoomKey::parse("forge").unwrap();
+    let house = CommonsOrRoomKey::Commons;
+    let def = definition("survey", "Survey");
+    upsert_spell(&pool, &house, &def, true).await.unwrap();
+    let tier = Slug::parse("swarm-cheap").unwrap();
+    let chain = ["provider/model".to_owned()];
+    upsert_tier_chain(&pool, &house, &tier, &chain, true)
+        .await
+        .unwrap();
+
+    let cast = |id, honesty, phase| {
+        SpellCastRecord::new(
+            uuid(id),
+            def.id.clone(),
+            honesty,
+            phase,
+            0,
+            Sha256Hex::parse("a".repeat(64)).unwrap(),
+        )
+        .unwrap()
+    };
+    let clean = cast(1, ModelHonesty::Primary, CastPhase::Delivered);
+    let partial = CastEvidence {
+        covered: 1,
+        not_covered: 1,
+        ..verified()
+    };
+    for evidence in [
+        partial,
+        CastEvidence {
+            covered: 0,
+            ..verified()
+        },
+        CastEvidence {
+            bad_quotes: 1,
+            ..verified()
+        },
+        CastEvidence {
+            verifier: VerifierStatus::Failed {},
+            ..verified()
+        },
+        CastEvidence {
+            findings: 1,
+            ..verified()
+        },
+    ] {
+        assert!(matches!(
+            record_cast(&pool, &room, &clean, evidence).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    let degraded = cast(2, ModelHonesty::Primary, CastPhase::Degraded);
+    assert!(matches!(
+        record_cast(&pool, &room, &degraded, verified()).await,
+        Err(Error::Invalid(_))
+    ));
+    record_cast(&pool, &room, &degraded, partial).await.unwrap();
+    let unknown = cast(3, ModelHonesty::Unverifiable, CastPhase::Degraded);
+    assert!(matches!(
+        record_cast(&pool, &room, &unknown, verified()).await,
+        Err(Error::Invalid(_))
+    ));
+    let rejected = cast(4, ModelHonesty::Unverifiable, CastPhase::Refused);
+    let refusal = record_cast(&pool, &room, &rejected, verified())
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal.receipt.decision,
+        CastDecision::Refused {
+            reason: RefuseReason::Unverifiable
+        }
+    );
+
+    let local = CommonsOrRoomKey::Room(room.clone());
+    upsert_tier_chain(&pool, &local, &tier, &chain, false)
+        .await
+        .unwrap();
+    let accepted = record_cast(&pool, &room, &unknown, verified())
+        .await
+        .unwrap();
+    assert!(!accepted.receipt.policy.strict_models);
+    assert_eq!(accepted.registry_scope, "house");
+    assert_eq!(
+        list_recent_casts(&pool, Some(&room), None, 10)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn invalid_revision_or_escaping_suite_cannot_replace_a_spell(pool: PgPool) {
+    setup(&pool).await;
+    let scope = CommonsOrRoomKey::Commons;
+    let mut def = definition("audit", "Audit");
+    def.version = hearth_ids::NonEmptyText::parse("1.2.3-rc.1+build.01").unwrap();
+    upsert_spell(&pool, &scope, &def, true).await.unwrap();
+    for invalid in ["0", "01", "1.2.3-01", "1.2.3+", "1.2.3-rc..2"] {
+        def.version = hearth_ids::NonEmptyText::parse(invalid).unwrap();
+        assert!(matches!(
+            upsert_spell(&pool, &scope, &def, false).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    def.version = hearth_ids::NonEmptyText::parse("2").unwrap();
+    def.eval_suite = Some(hearth_ids::NonEmptyText::parse("nested/../other").unwrap());
+    assert!(matches!(
+        upsert_spell(&pool, &scope, &def, false).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(list_effective_spells(&pool, &scope).await.unwrap()[0].enabled);
 }
 
 fn assert_db_code(error: Error, expected: &str) {

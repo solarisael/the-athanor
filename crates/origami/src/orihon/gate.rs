@@ -17,6 +17,24 @@ struct Cache {
 }
 
 impl Gate {
+    /// Each mark identifies the entire prefix, not just its final block.
+    pub fn chain(scope: &str, blocks: &[String]) -> Vec<String> {
+        use sha2::{Digest, Sha256};
+
+        let mut keys = Vec::with_capacity(blocks.len() + 1);
+        keys.push(scope.to_owned());
+
+        for (index, block) in blocks.iter().enumerate() {
+            let digest = Sha256::new()
+                .chain_update(&keys[index])
+                .chain_update(block)
+                .finalize();
+            keys.push(format!("{digest:x}"));
+        }
+
+        keys
+    }
+
     /// Dropping the waiting future cancels admission. Supply scoped keys in prefix order.
     pub async fn admit<'a>(&'a self, chain: &'a [String], lifetime: Duration) -> Admission<'a> {
         loop {

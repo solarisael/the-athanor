@@ -3,11 +3,11 @@ use std::{num::NonZeroUsize, time::Duration};
 use chrono::{DateTime, Utc};
 use hearth::machines::Transition;
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText, Slug};
+use insula::EmitError;
 use insula::{
     DrainError, IngestError, Insula, Observation, ObservationScope, Outcome, Phase, Telemetry,
 };
 use sqlx::PgPool;
-use tokio::sync::mpsc::error::TrySendError;
 use uuid::Uuid;
 
 async fn install(pool: &PgPool) {
@@ -29,7 +29,7 @@ fn date(time: &str) -> DateTime<Utc> {
 fn transition() -> Transition {
     Transition {
         machine: "hallway_knock",
-        subject_id: "a'; --".into(),
+        subject_id: "knock:123".into(),
         from: "requested",
         event: "claim",
         to: "claimed",
@@ -97,7 +97,7 @@ async fn utc_rollup_separates_houses_and_commits_with_attribution(pool: PgPool) 
             .collect::<Vec<_>>(),
         ["first", "first", "second", "first"]
     );
-    assert_eq!(rows[0].1, "a'; --");
+    assert_eq!(rows[0].1, "knock:123");
     assert!(
         sqlx::query("UPDATE insula_transition_houses SET house_id = 'forged'")
             .execute(&pool)
@@ -197,7 +197,7 @@ async fn writer_drains_both_kinds_and_refuses_after_shutdown(pool: PgPool) {
         ))
         .unwrap();
     assert!(
-        matches!(emitter.try_emit(Telemetry::Transition(transition(), time)), Err(err) if matches!(*err, TrySendError::Full(_)))
+        matches!(emitter.try_emit(Telemetry::Transition(transition(), time)), Err(err) if matches!(*err, EmitError::Full(_)))
     );
     assert_eq!(
         writer
@@ -208,7 +208,7 @@ async fn writer_drains_both_kinds_and_refuses_after_shutdown(pool: PgPool) {
         2
     );
     assert!(
-        matches!(emitter.try_emit(Telemetry::Transition(transition(), time)), Err(err) if matches!(*err, TrySendError::Closed(_)))
+        matches!(emitter.try_emit(Telemetry::Transition(transition(), time)), Err(err) if matches!(*err, EmitError::Closed(_)))
     );
     assert_eq!(
         insula.daily_edges(time.date_naive()).await.unwrap()[0].transition_count,
@@ -225,11 +225,14 @@ async fn writer_drains_both_kinds_and_refuses_after_shutdown(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn writer_reports_failed_persistence_and_closes_admission(pool: PgPool) {
     install(&pool).await;
-    let (emitter, writer) = store(&pool, "first").spawn_writer(NonZeroUsize::MIN);
+    let (emitter, writer) = store(&pool, "first").spawn_writer(NonZeroUsize::new(2).unwrap());
     let mut bad = observation(1);
     bad.duration_us = Some(-1);
     emitter
         .try_emit(Telemetry::Observation(scope("session"), bad))
+        .unwrap();
+    emitter
+        .try_emit(Telemetry::Observation(scope("session"), observation(2)))
         .unwrap();
 
     assert!(matches!(
@@ -238,8 +241,15 @@ async fn writer_reports_failed_persistence_and_closes_admission(pool: PgPool) {
             insula::IngestError::Database(_)
         ))
     ));
+    let report = emitter.report();
+    assert_eq!((report.processed, report.unaccounted), (1, 1));
+    let stored: Uuid = sqlx::query_scalar("SELECT event_id FROM insula_observations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, Uuid::from_u128(2));
     assert!(
-        matches!(emitter.try_emit(Telemetry::Observation(scope("session"),observation(2))), Err(err) if matches!(*err, TrySendError::Closed(_)))
+        matches!(emitter.try_emit(Telemetry::Observation(scope("session"),observation(2))), Err(err) if matches!(*err, EmitError::Closed(_)))
     );
 }
 
@@ -257,12 +267,135 @@ async fn blocked_sql_cannot_prevent_deadline_shutdown(pool: PgPool) {
         .try_emit(Telemetry::Transition(transition(), time))
         .unwrap();
 
+    let shutdown = writer.shutdown(Duration::from_millis(100));
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        result = &mut shutdown => panic!("SQL should still be blocked: {result:?}"),
+        _ = tokio::task::yield_now() => {}
+    }
     assert!(matches!(
-        writer.shutdown(Duration::from_millis(50)).await,
-        Err(DrainError::Deadline)
+        emitter.clone().try_emit(Telemetry::Observation(scope("session"), observation(2))),
+        Err(err) if matches!(*err, EmitError::Closed(_))
     ));
+    assert!(matches!(shutdown.await, Err(DrainError::Deadline)));
+    assert_eq!(emitter.report().unaccounted, 1);
     assert!(
-        matches!(emitter.try_emit(Telemetry::Transition(transition(), time)), Err(err) if matches!(*err, TrySendError::Closed(_)))
+        matches!(emitter.try_emit(Telemetry::Transition(transition(), time)), Err(err) if matches!(*err, EmitError::Closed(_)))
     );
     lock.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn transition_replay_counts_one_raw_move_per_house(pool: PgPool) {
+    install(&pool).await;
+    let first = store(&pool, "first");
+    let second = store(&pool, "second");
+    let time = date("2026-12-24T23:59:59.999999999Z");
+    let id = Uuid::from_u128(31);
+    let edge = transition();
+    let (left, right) = tokio::join!(
+        first.record_transition_once(id, &edge, time),
+        first.record_transition_once(id, &edge, time),
+    );
+    assert_ne!(left.unwrap(), right.unwrap());
+    let mut other = transition();
+    other.subject_id = "knock:456".into();
+    assert!(matches!(
+        first.record_transition_once(id, &other, time).await,
+        Err(sqlx::Error::InvalidArgument(_))
+    ));
+    assert!(
+        second
+            .record_transition_once(id, &other, time)
+            .await
+            .unwrap()
+    );
+
+    let (emitter, writer) = first.clone().spawn_writer(NonZeroUsize::MIN);
+    emitter
+        .try_emit(Telemetry::TransitionOnce(id, edge, time))
+        .unwrap();
+    assert_eq!(
+        writer
+            .shutdown(Duration::from_secs(3))
+            .await
+            .unwrap()
+            .processed,
+        1
+    );
+    let raw: i64 = sqlx::query_scalar("SELECT count(*) FROM insula_transitions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(raw, 2);
+    for house in [first, second] {
+        assert_eq!(
+            house.daily_edges(time.date_naive()).await.unwrap()[0].transition_count,
+            1
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn enqueue_rejects_oversized_or_nonmechanical_subjects_before_admission(pool: PgPool) {
+    install(&pool).await;
+    let first = store(&pool, "first");
+    let time = date("2026-12-25T00:01:00Z");
+    let (emitter, writer) = first.clone().spawn_writer(NonZeroUsize::MIN);
+    for subject_id in ["a'; --".into(), "x".repeat(257)] {
+        let edge = Transition {
+            subject_id,
+            ..transition()
+        };
+        assert!(matches!(
+            first.record_transition(&edge, time).await,
+            Err(sqlx::Error::InvalidArgument(_))
+        ));
+        assert!(
+            matches!(emitter.try_emit(Telemetry::Transition(edge, time)), Err(err) if matches!(*err, EmitError::InvalidTransition(_)))
+        );
+    }
+    emitter
+        .try_emit(Telemetry::Transition(transition(), time))
+        .unwrap();
+    let report = writer.shutdown(Duration::from_secs(3)).await.unwrap();
+    assert_eq!((report.processed, report.unaccounted), (1, 0));
+}
+
+#[sqlx::test(migrations = false)]
+async fn observation_replay_preserves_utc_day_and_rejects_changed_batch_twins(pool: PgPool) {
+    install(&pool).await;
+    let first = store(&pool, "first");
+    let session = scope("session");
+    let mut event = observation(17);
+    event.observed_at = date("2026-12-24T23:59:59.999999999Z");
+    let mut twin = event.clone();
+    twin.duration_us = None;
+    assert!(matches!(
+        first.ingest(&session, &[event.clone(), twin]).await,
+        Err(IngestError::EventConflict)
+    ));
+    assert_eq!(
+        first
+            .ingest(&session, std::slice::from_ref(&event))
+            .await
+            .unwrap(),
+        1
+    );
+    let stored: DateTime<Utc> = sqlx::query_scalar("SELECT observed_at FROM insula_observations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, date("2026-12-24T23:59:59.999999Z"));
+    event.observed_at = date("2026-12-25T00:00:00Z");
+    assert!(matches!(
+        first.ingest(&session, &[event]).await,
+        Err(IngestError::EventConflict)
+    ));
+    let mut start = observation(18);
+    start.phase = Phase::Start;
+    assert!(
+        matches!(first.ingest(&session, &[start]).await, Err(IngestError::Database(sqlx::Error::Database(err))) if err.code().as_deref() == Some("23514"))
+    );
 }

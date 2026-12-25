@@ -1,5 +1,31 @@
 # Restart lifecycle
 
+## Clean-core M2
+
+`crates/restart` owns the PostgreSQL intent. Run `restart::install` after
+`substrate/schema_v1.sql`. `hearth::machines::restart::step` decides state
+changes. The Host authenticates the workspace, room, session and process;
+it must not accept those identities from the wire or maintain a second state.
+
+- `request` requires the room's request capability. One workspace holds one
+  live intent. Replaying an identical command returns its current state.
+  A different request cannot reuse the ID.
+- The requesting process uses the separate exit capability to arm or cancel.
+  Only an armed exit can be claimed with the workspace keeper capability.
+- The winner receives a lease once. Relaunch checks the lease, epoch and
+  previous attempt. One retry rotates the proof without changing state.
+  A further launch fails the intent. Keeper failure must name the current
+  attempt (zero before launch); late failures cannot cancel a retry.
+- Verification requires the room's verify capability and the current proof,
+  epoch and attempt. The successor must be a new process. Resume keeps the
+  session; fresh changes it. Terminal states clear the lease and proof.
+- Writers lock the intent before checking the database clock. A keeper may
+  expire a lapsed intent. A new request also expires a lapsed occupant, and
+  replay of a lapsed intent returns `expired`. `status` only reads; no timer
+  runs in this crate. Each state change and launch writes one audit event.
+
+## Legacy census (origin/main)
+
 Status: `census` (2026-11-06).
 
 ## What it is

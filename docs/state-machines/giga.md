@@ -1,5 +1,17 @@
 # GIGA queue and review
 
+## Clean core M2
+
+`crates/giga` uses the queue, review and room-worker transitions in `hearth::machines::giga`. Run `Store::install` after `substrate/schema_v1.sql`.
+
+- Capture binds each source ID to one event per room and session. Exact retries return the original ID. Purging a terminal event without candidates removes its text and attempts but retains its source identities and capture digest.
+- A claim moves `pending` to `leased` and opens one attempt. Settlement checks the room, attempt, nonce and expiry under lock and checks the lease again after candidate insertion. Retry or expiry returns work to `pending` until the fifth attempt. `done` and `dead_letter` are terminal; there is no replay edge.
+- Candidates commit with completion and cite only captured sources, never Recall context. Evidence and candidate text cannot be rewritten. A `pending` or `curio` candidate may be dismissed or promoted. Only `Store::promote` commits the review, audit and exact room-scoped memory or lesson together.
+- Use `akasha::remember::insert` or `lessons::store::write` on the supplied connection. A nested savepoint has a different transaction ID. Private memories require an authenticated operator so Recall can return them.
+- Only a `running` worker may claim. The Host owns scheduling, authorization and the classifier binding. Dropping a run leaves any unsettled lease for expiry and recovery.
+
+## Legacy census
+
 Status: `census` (2026-11-06).
 
 ## What it is

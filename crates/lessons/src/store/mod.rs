@@ -114,7 +114,7 @@ pub async fn get(
         .await
 }
 
-/// Page one family in stable ID order; project is an exact filter when supplied.
+/// Page one family in stable ID order. Project lessons require the active project.
 pub async fn list(
     pool: &PgPool,
     scope: &CommonsOrRoomKey,
@@ -123,6 +123,12 @@ pub async fn list(
     after: Option<PositiveId>,
     limit: NonZeroU16,
 ) -> Result<Vec<Lesson>, sqlx::Error> {
+    if family == Family::Project && project.is_none() {
+        return Err(sqlx::Error::Protocol(
+            "project lessons require a project".into(),
+        ));
+    }
+
     sqlx::query_as(
         "SELECT * FROM lessons WHERE scope = $1 AND family = $2
          AND ($3::text IS NULL OR project = $3) AND id > $4 ORDER BY id LIMIT $5",
@@ -158,7 +164,7 @@ pub async fn set_trigger<'db>(
     .fetch_optional(db).await
 }
 
-/// Permanently remove only the lesson in this exact scope.
+/// Permanently remove the exact scoped lesson and its firing history.
 pub async fn delete<'db>(
     db: impl PgExecutor<'db>,
     scope: &CommonsOrRoomKey,

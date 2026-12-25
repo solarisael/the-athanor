@@ -1,16 +1,9 @@
 -- Keep both lanes behind a single room, operator and record-state fence.
-WITH visible AS MATERIALIZED (
-    SELECT m.id, m.title, m.body, m.kind, m.created_at
-    FROM memories m
-    JOIN spirits s ON s.room = m.room AND s.status = 'active'
-    WHERE m.room = $1 AND m.authority_state = 'active'
-      AND EXISTS (SELECT FROM operators WHERE operator_key = $2)
-      AND akasha_visible($2, m.operator_key, m.scope, m.min_elevation)
-), scores AS MATERIALIZED (
+WITH scores AS MATERIALIZED (
     SELECT m.id, m.kind, m.created_at,
            GREATEST(word_similarity($3, m.title), word_similarity($3, m.body))::float8 AS lexical_score,
            cosine.score AS semantic_score
-    FROM visible m
+    FROM akasha_recallable($1, $2) m
     LEFT JOIN akasha_embeddings e ON e.memory_id = m.id AND e.model = $5
          AND cardinality(e.embedding) = cardinality($6::real[])
     LEFT JOIN LATERAL (
@@ -21,6 +14,7 @@ WITH visible AS MATERIALIZED (
         HAVING count(p) = cardinality($6::real[])
            AND bool_and(abs(p) < 'Infinity'::float8)
     ) cosine ON e.memory_id IS NOT NULL
+    WHERE $10::bigint[] IS NULL OR m.id = ANY($10) OR cosine.score >= $9::float8
 ), ranked AS (
     SELECT *, GREATEST(
              CASE WHEN lexical_score >= 0.30 THEN lexical_score END,
@@ -33,7 +27,8 @@ WITH visible AS MATERIALIZED (
     ORDER BY score DESC, id
     LIMIT $4
 )
-SELECT m.id, m.title, left(m.body, 640) AS excerpt, m.kind,
-       r.lexical_score, r.semantic_score, r.score
-FROM ranked r JOIN visible m USING (id)
+SELECT m.id, m.title,
+       substring(m.body FROM greatest(1, strpos(lower(m.body), lower($3)) - 64) FOR 640) AS excerpt,
+       m.kind, r.lexical_score, r.semantic_score, r.score
+FROM ranked r JOIN memories m USING (id)
 ORDER BY r.score DESC, m.id

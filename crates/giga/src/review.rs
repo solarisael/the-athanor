@@ -56,6 +56,9 @@ pub enum PromotionReceipt {
 
 /// Trusted transactional destination. Implementations must write on `db` only,
 /// in the authorized room/scope, without committing or performing external effects.
+/// Write at the top transaction level: a savepoint's subtransaction has a different xmin.
+/// Bind the authenticated operator on private memories. A private row without
+/// an operator has no reader and cannot be a promotion destination.
 pub trait MemoryWriter {
     fn write_memory(
         &self,
@@ -124,30 +127,56 @@ impl Store {
     ) -> Result<(Review, PromotionReceipt), Error> {
         let mut tx = self.pool.begin().await?;
         let review = move_review(&mut tx, room, id, Event::Promote, note).await?;
-        let receipt = match promotion {
+
+        // A returned id alone does not prove this transaction wrote the requested record.
+        let (receipt, target) = match promotion {
             Promotion::Memory { title, body } => {
-                PromotionReceipt::Memory(writer.write_memory(&mut tx, room, title, body).await?)
+                let id = writer.write_memory(&mut tx, room, title, body).await?;
+                let target = sqlx::query(
+                    "INSERT INTO giga_promotion_targets (review_id, memory_id)
+                     SELECT $1, id FROM memories
+                     WHERE id = $2 AND room = $3 AND title = $4 AND body = $5
+                       AND kind = 'memory' AND scope = 'private' AND authority_state = 'active'
+                       AND operator_key IS NOT NULL
+                       AND xmin = pg_current_xact_id()::xid",
+                )
+                .bind(review.audit_id)
+                .bind(id.get())
+                .bind(room.as_str())
+                .bind(title.as_str())
+                .bind(body.as_str())
+                .execute(&mut *tx)
+                .await?;
+
+                (PromotionReceipt::Memory(id), target)
             }
             Promotion::Lesson(lesson) => {
-                PromotionReceipt::Lesson(writer.write_lesson(&mut tx, room, lesson).await?)
+                let id = writer.write_lesson(&mut tx, room, lesson).await?;
+                let target = sqlx::query(
+                    "INSERT INTO giga_promotion_targets (review_id, lesson_id)
+                     SELECT $1, id FROM lessons
+                     WHERE id = $2 AND scope = $3 AND xmin = pg_current_xact_id()::xid
+                       AND family = $4::jsonb->>'family' AND slug = $4->>'slug'
+                       AND title = $4->>'title' AND body = $4->>'body'
+                       AND project IS NOT DISTINCT FROM ($4->>'project')
+                       AND (trigger_spec->>'stage') IS NOT DISTINCT FROM ($4->>'stage')
+                       AND coalesce(trigger_spec->'tags', '[]') = coalesce($4->'tags', '[]')",
+                )
+                .bind(review.audit_id)
+                .bind(id.get())
+                .bind(room.as_str())
+                .bind(Json(lesson))
+                .execute(&mut *tx)
+                .await?;
+
+                (PromotionReceipt::Lesson(id), target)
             }
         };
-        let (memory, lesson) = match receipt {
-            PromotionReceipt::Memory(id) => (Some(id.get()), None),
-            PromotionReceipt::Lesson(id) => (None, Some(id.get())),
-        };
-        sqlx::query_scalar::<_, i64>(
-            "INSERT INTO giga_promotion_targets (review_id, memory_id, lesson_id)
-            SELECT $1, $2, $3 WHERE $2::bigint IS NULL OR EXISTS (
-                SELECT FROM memories WHERE id=$2 AND room=$4 FOR SHARE) RETURNING review_id",
-        )
-        .bind(review.audit_id)
-        .bind(memory)
-        .bind(lesson)
-        .bind(room.as_str())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::InvalidState)?;
+
+        if target.rows_affected() != 1 {
+            return Err(Error::InvalidState);
+        }
+
         tx.commit().await?;
         Ok((review, receipt))
     }
@@ -182,8 +211,11 @@ async fn move_review(
 ) -> Result<Review, Error> {
     let from: String = sqlx::query_scalar(
         "SELECT c.review_state FROM giga_candidates c LEFT JOIN giga_events e USING (room,event_id)
-         WHERE c.room = $1 AND c.candidate_id = $2 AND (NOT $4 OR (e.queue_state = $3
-         AND cardinality(c.proof_ids) > 0 AND c.proof_ids <@ ARRAY(SELECT item->>'id' FROM jsonb_array_elements(e.payload) item))) FOR UPDATE OF c",
+         WHERE c.room = $1 AND c.candidate_id = $2
+           AND (NOT $4 OR (e.queue_state = $3 AND e.capture_key IS NOT NULL
+                AND cardinality(c.proof_ids) > 0
+                AND c.proof_ids <@ ARRAY(SELECT item->>'id' FROM jsonb_array_elements(e.payload) item)))
+         FOR UPDATE OF c",
     )
     .bind(room.as_str())
     .bind(id.get())
@@ -200,14 +232,27 @@ async fn move_review(
         .bind(note.map_or("", NonEmptyText::as_str))
         .execute(&mut *db)
         .await?;
-    sqlx::query("UPDATE giga_candidates SET review_state = $2 WHERE candidate_id = $1")
-        .bind(id.get())
-        .bind(to.as_str())
-        .execute(&mut *db)
-        .await?;
+
+    let updated =
+        sqlx::query("UPDATE giga_candidates SET review_state = $2 WHERE candidate_id = $1")
+            .bind(id.get())
+            .bind(to.as_str())
+            .execute(&mut *db)
+            .await?;
+
+    if updated.rows_affected() != 1 {
+        return Err(Error::InvalidState);
+    }
+
     let audit_id = sqlx::query_scalar(
-        "SELECT review_id FROM giga_reviews WHERE candidate_id = $1 ORDER BY review_id DESC LIMIT 1",
-    ).bind(id.get()).fetch_one(db).await?;
+        "SELECT review_id FROM giga_reviews WHERE candidate_id = $1 AND from_state = $2
+         AND to_state = $3 AND xmin = pg_current_xact_id()::xid",
+    )
+    .bind(id.get())
+    .bind(from.as_str())
+    .bind(to.as_str())
+    .fetch_one(db)
+    .await?;
     Ok(Review {
         transition,
         audit_id,
@@ -238,7 +283,8 @@ pub(crate) async fn insert_candidates(
     event_id: i64,
     drafts: Vec<CandidateDraft>,
 ) -> Result<(), Error> {
-    sqlx::query(
+    let expected = drafts.len() as u64;
+    let inserted = sqlx::query(
         "INSERT INTO giga_candidates (room, event_id, summary, proof_ids)
          SELECT $1, $2, draft.summary, draft.proof_ids
          FROM jsonb_to_recordset($3) AS draft(summary text, proof_ids text[])",
@@ -248,5 +294,10 @@ pub(crate) async fn insert_candidates(
     .bind(Json(drafts))
     .execute(db)
     .await?;
+
+    if inserted.rows_affected() != expected {
+        return Err(Error::InvalidState);
+    }
+
     Ok(())
 }

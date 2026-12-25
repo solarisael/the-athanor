@@ -7,13 +7,14 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 die() { printf 'sandbox-house: %s\n' "$*" >&2; exit 2; }
 usage() {
-    echo 'usage: scripts/sandbox-house.sh --mode postgres|vault [--dir PARENT] [--smoke | --exec COMMAND]'
+    echo 'usage: scripts/sandbox-house.sh --mode postgres|vault [--dir PARENT] [--rehearse-import] [--smoke | --exec COMMAND]'
 }
 
-mode= parent=/tmp action=serve command=
+mode= parent=/tmp action=serve command= rehearse=
 while (( $# )); do
     case $1 in
         --mode) mode=${2:?missing mode}; shift 2 ;;
+        --rehearse-import) rehearse=yes; shift ;;
         --dir) parent=${2:?missing directory}; shift 2 ;;
         --exec|--smoke)
             [[ $action == serve ]] || die 'choose only one of --exec or --smoke'
@@ -24,6 +25,7 @@ while (( $# )); do
     esac
 done
 [[ $mode == postgres || $mode == vault ]] || die '--mode must be postgres or vault'
+[[ ! $rehearse || $mode == postgres ]] || die 'import rehearsal requires postgres'
 
 # Check both the spelling and the resolved location, including symlinked parents.
 refuse_live() {
@@ -75,8 +77,11 @@ trap 'exit 143' TERM
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target}
 refuse_live "$(realpath -m -- "$CARGO_TARGET_DIR")"
 cargo build --locked --quiet -p host --bin athanor-host
+if [[ $rehearse ]]; then
+    cargo build --locked --quiet --bin athanor-import
+fi
 binary=$(realpath -- "$CARGO_TARGET_DIR/debug/athanor-host")
-export SANDBOX_DIR=$work SANDBOX_PG_URL='' SANDBOX_NATS_URL=''
+export SANDBOX_DIR=$work SANDBOX_PG_URL='' SANDBOX_NATS_URL='' SANDBOX_MODE=$mode
 export HOME=$work/home ATHANOR_HOME=$work/home ATHANOR_STATE_DIR=$work/state
 export XDG_STATE_HOME=$work/state XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
 mkdir -p "$HOME" "$ATHANOR_STATE_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
@@ -91,9 +96,17 @@ start_pg() {
     SANDBOX_PG_URL="postgresql://postgres@localhost:55432/postgres?host=$pg_socket"
     local db=(psql -Xq -v ON_ERROR_STOP=1 "$SANDBOX_PG_URL") extension
     "${db[@]}" -f substrate/schema_v1.sql >/dev/null
+    if [[ $rehearse ]]; then
+        "${db[@]}" -f substrate/import/baseline.sql
+    fi
     for extension in crates/*/sql/install.sql; do
         PGOPTIONS='-c client_min_messages=warning' "${db[@]}" -1 -f "$extension" >/dev/null
     done
+    if [[ $rehearse ]]; then
+        bash substrate/import/rehearse.sh
+        return
+    fi
+
     "${db[@]}" <<'SQL'
 INSERT INTO operators(operator_key,display_name) VALUES ('reader','Sandbox Reader');
 INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('study','Study','reader'), ('garden','Garden','reader');
@@ -148,9 +161,11 @@ exec 4<"$work/host-output"
 IFS= read -rt 30 ready <&4 || die 'Host did not start'
 [[ $ready =~ ^ATHANOR_LISTEN=(127\.0\.0\.1:[0-9]+)$ ]] || die 'unexpected listener address'
 export SANDBOX_URL="http://${BASH_REMATCH[1]}"
-for name in SANDBOX_URL SANDBOX_TOKEN SANDBOX_PG_URL SANDBOX_NATS_URL SANDBOX_DIR; do
-    printf '%s=%q\n' "$name" "${!name}"
-done
+if [[ $action == serve ]]; then
+    for name in SANDBOX_URL SANDBOX_TOKEN SANDBOX_PG_URL SANDBOX_NATS_URL SANDBOX_DIR; do
+        printf '%s=%q\n' "$name" "${!name}"
+    done
+fi
 case $action in
     smoke) curl --noproxy '*' --max-time 10 -fsS "$SANDBOX_URL/health"; echo ;;
     exec)

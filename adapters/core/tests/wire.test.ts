@@ -1,0 +1,91 @@
+import { expect, test } from "bun:test";
+import { failure, portableReply, serverEnvelope, serverResponse } from "../src/wire.ts";
+import type { Failure, PortableReply, ServerEnvelope, ServerEvent, ServerResponse } from "../src/wire.ts";
+
+type Body = ServerEnvelope["body"];
+
+const id = "550e8400-e29b-41d4-a716-446655440001";
+const unsolicited = { version: 1, request_id: null, correlation_id: null };
+const correlated = { version: 1, request_id: id, correlation_id: "550e8400-e29b-41d4-a716-446655440002" } as const;
+
+test("HTTP results and correlated WebSocket responses have distinct strict tags", () => {
+    const health: ServerResponse = { type: "health", host_api: 3, schema_version: 1, mode: "vault", rooms: 1 };
+    const body: Body = { kind: "response", ...health };
+    const frame = { ...correlated, body };
+
+    expect(serverResponse.parse(health)).toEqual(health);
+    expect(serverResponse.safeParse(body).success).toBe(false);
+    expect(serverEnvelope.parse(frame)).toEqual(frame);
+
+    for (const invalid of [
+        { ...frame, version: 2 },
+        { ...frame, operator: "reader" },
+        { ...frame, request_id: id.toUpperCase() },
+        { ...unsolicited, body },
+        { ...frame, body: health },
+        { ...frame, body: { kind: "response", response: health } },
+        { ...frame, body: { ...body, topic: "chat" } },
+        { ...frame, body: { ...body, host_api: 65536 } },
+        { ...frame, body: { ...body, mode: "other" } },
+    ]) expect(serverEnvelope.safeParse(invalid).success).toBe(false);
+});
+
+test("snapshots and deltas reject the same malformed recall hit", () => {
+    const hit = { id: "notes/example.md", title: "Beacon", excerpt: "Light", score: 2.5 };
+    const meta = { projection_id: "recall", sequence: 7, state_hash: "b".repeat(64) };
+    const delta: ServerEvent = { type: "recall_delta", hits: [hit] };
+    const body: Body = { kind: "event", meta, event: delta };
+    const snapshot: Body = { kind: "response", type: "subscribed", topic: "recall", sequence: 7, snapshot: [delta] };
+
+    expect(serverEnvelope.parse({ ...unsolicited, body }).body).toEqual(body);
+    expect(serverEnvelope.parse({ ...correlated, body: snapshot }).body).toEqual(snapshot);
+    expect(serverEnvelope.safeParse({ ...correlated, body }).success).toBe(false);
+
+    for (const invalid of [{ sequence: -1 }, { sequence: 2 ** 53 }, { state_hash: "B".repeat(64) }, { room: "study" }]) {
+        const frame = { ...unsolicited, body: { ...body, meta: { ...meta, ...invalid } } };
+        expect(serverEnvelope.safeParse(frame).success).toBe(false);
+    }
+
+    for (const invalid of [{ ...hit, score: "2.5" }, { ...hit, room: "study" }, { ...hit, id: 1 }]) {
+        const event = { ...delta, hits: [hit, invalid] };
+        expect(serverEnvelope.safeParse({ ...unsolicited, body: { ...body, event } }).success).toBe(false);
+        expect(serverEnvelope.safeParse({ ...correlated, body: { ...snapshot, snapshot: [event] } }).success).toBe(false);
+    }
+});
+
+test("portable chat delivery rejects mixed controls and forged message scope", () => {
+    const message = { turn_id: id, text: "hello" };
+    const reply: PortableReply = { action: "chat_delivery", messages: [message], controls: [{ kind: "close" }] };
+
+    expect(portableReply.parse(reply)).toEqual(reply);
+
+    for (const invalid of [
+        { controls: [{ kind: "close", text: "hello" }] },
+        { controls: [{ kind: "deliver", text: " " }] },
+        { messages: [{ ...message, room: "garden" }] },
+        { messages: [{ ...message, text: "x".repeat(32_769) }] },
+    ]) {
+        const body = { kind: "response", type: "portable", reply: { ...reply, ...invalid } };
+        expect(serverEnvelope.safeParse({ ...correlated, body }).success).toBe(false);
+    }
+});
+
+test("uncorrelated failures keep diagnostics but not credentials or forged retry instructions", () => {
+    const hop = { layer: "host", file: "access.rs", line: 3 };
+    const error: Failure = {
+        class: "unauthorized", code: "denied", retryable: false, hop,
+        message: "Bearer rejected123 postgres://app:password123@db",
+    };
+    const body: Body = { kind: "error", ...error };
+    const frame = serverEnvelope.parse({ ...unsolicited, body });
+
+    expect(frame.body).toEqual({ ...body, message: "Bearer [REDACTED] [REDACTED]" });
+    expect(failure.parse(error).message).toBe("Bearer [REDACTED] [REDACTED]");
+    const message = "Bearer sample-token https://example.org/?token=abc";
+    expect(failure.parse({ ...error, message }).message).toBe("Bearer [REDACTED] https://example.org/?token=[REDACTED]");
+    expect(failure.safeParse({ ...error, class: "timeout", retryable: true }).success).toBe(true);
+
+    for (const invalid of [
+        { retryable: true }, { class: "timeout" }, { class: "unrecognized" }, { hop: { ...hop, reason: "extra" } },
+    ]) expect(serverEnvelope.safeParse({ ...correlated, body: { ...body, ...invalid } }).success).toBe(false);
+});

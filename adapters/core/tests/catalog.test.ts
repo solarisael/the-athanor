@@ -1,0 +1,127 @@
+import { expect, test } from "bun:test";
+import { catalog, clientCommand, parseTool, type ClientCommand } from "../src/catalog.ts";
+
+const uuid = "abcde123-0000-0000-0000-000000000001";
+const digest = "ac".repeat(32);
+const memory = {
+    kind: "memory", title: "Shore", body: "New light", event_date: "2024-02-29",
+    scope: { scope: "up", min_elevation: 0 }, supersedes: 401,
+} as const;
+const cast = {
+    cast_id: uuid, spell_id: "review", phase: "delivered", honesty: "primary", bounces: 1, target_digest: digest,
+} as const;
+const evidence = {
+    manifest_targets: 2, covered: 2, not_covered: 0, findings: 1, bad_quotes: 0,
+    verifier: { status: "passed", findings_sampled: 1, clean_sampled: 1 },
+} as const;
+
+const commands: Record<string, ClientCommand> = {
+    recall: { type: "recall_query", query: "beacon", limit: 3 },
+    remember: { type: "remember_write", ...memory },
+    amend_memory: { type: "amend_memory", target_id: 401, changed: "Lamp repaired" },
+    canon_write: { type: "canon_write", owner: "house", entity_type: "building", name: "Tower", summary: "Light", scope: { scope: "company" } },
+    hallway_post: { type: "hallway_post", hallway: "port", thread: "light", body: "Signal" },
+    hallway_knock_create: { type: "hallway_knock_create", target_room: "study", prompt: "Check", ttl_secs: 3 },
+    hallway_knock_step: { type: "hallway_knock_step", knock_id: uuid, event: "settle_started" },
+    docket_post_quest: { type: "docket", action: "post_quest", goal_id: 2, slug: "lights", title: "Restore power" },
+    docket_claim: { type: "docket", action: "claim", quest_id: 3 },
+    docket_submit: { type: "docket", action: "submit", quest_id: 3, attempt_id: 4, summary: "Lamp on" },
+    docket_settle_item: { type: "docket_settle_item", quest_id: 3, attempt_id: 4, item_id: 5, verdict: "met" },
+    docket_abandon: { type: "docket", action: "abandon", quest_id: 3, reason: "Storm" },
+    restart_request: { type: "restart", action: "request", reason: "Maintenance", capability_digest: digest },
+    restart_transition: { type: "restart", action: "transition", event: "keeper_claim", intent_id: uuid, proof_digest: digest },
+    giga_review: { type: "giga_review", candidate_id: 7, event: "park_curio", note: "Wait" },
+    chat_say: { type: "chat_say", turn_id: uuid, text: "Hello" },
+    orihon_mode: { type: "orihon_mode_set", mode: "fold" },
+    spell_cast_evidence: { type: "spell_cast_evidence", cast, evidence },
+    worker_step: { type: "worker_step", instance_id: uuid, event: "bind_session" },
+    spirit_step: { type: "spirit_step", target_room: "study", event: "reopen" },
+    prepare_context: { type: "prepare_context", query: "torch", max_bytes: 2048 },
+};
+
+for (const [name, expected] of Object.entries(commands)) {
+    test(`${name} issues the Host command and refuses tag injection`, () => {
+        const { type, ...args } = expected;
+
+        if ("action" in args) Reflect.deleteProperty(args, "action");
+
+        expect(parseTool(name, args)).toEqual(expected);
+        expect(clientCommand.parse(expected)).toEqual(expected);
+        expect(() => parseTool(name, { ...args, type })).toThrow();
+        expect(clientCommand.safeParse({ ...expected, operator: "someone" }).success).toBeFalse();
+    });
+}
+
+test("only the issuing schema can supply validated arguments", async () => {
+    const entry = catalog.find(tool => tool.name === "remember");
+
+    if (!entry) throw new Error("Missing remember");
+
+    const args = await entry.schema.parseAsync(memory);
+    const command = entry.command(args);
+
+    expect(clientCommand.parse(command)).toBe(command);
+    expect(Reflect.set(args.scope as object, "scope", "company")).toBeFalse();
+    expect(() => entry.command({ ...args })).toThrow();
+    expect(clientCommand.safeParse({ ...command, scope: { scope: "up" } }).success).toBeFalse();
+    expect(() => parseTool("subscribe", { topic: "chat" })).toThrow();
+});
+
+test("memory dates, identifiers and nested scope cannot smuggle invalid authority", () => {
+    for (const change of [
+        { event_date: "2023-02-29" }, { event_date: "0000-01-01" }, { supersedes: 2 ** 53 }, { supersedes: 0 },
+        { scope: { scope: "private", min_elevation: 1 } }, { scope: { scope: "up", min_elevation: 32_768 } },
+        { scope: { scope: "company", room: "study" } }, { family: "coding" },
+    ]) expect(() => parseTool("remember", { ...memory, ...change })).toThrow();
+});
+
+test("lesson families accept only their own fields and shorter text limits", () => {
+    const base = { kind: "lesson", slug: "optics", title: "Lens", body: "Polish" } as const;
+
+    for (const fields of [
+        { family: "coding", tags: ["glass"] as string[] }, { family: "project", project: "harbor" },
+        { family: "audio", stage: "mix" }, { family: "design" }, { family: "writing" },
+    ] as const) {
+        const lesson = { ...base, ...fields };
+        expect(parseTool("remember", lesson)).toEqual({ type: "remember_write", ...lesson });
+        expect(() => parseTool("remember", { ...lesson, event_date: null })).toThrow();
+    }
+
+    for (const fields of [
+        { family: "project" }, { family: "audio" }, { family: "writing", tags: [] }, { family: "coding", tags: ["bad--slug"] },
+        { family: "design", title: "x".repeat(201) }, { family: "coding", body: "x".repeat(16_385) },
+    ]) expect(() => parseTool("remember", { ...base, ...fields })).toThrow();
+});
+
+test("text limits count trimmed Unicode scalar values, not UTF-16 units", () => {
+    const query = "𝔽".repeat(512);
+    expect(parseTool("recall", { query: `\u0085${query}\t` })).toEqual({ type: "recall_query", query });
+
+    for (const invalid of [`${query}x`, "\u200b\ufeff", "a\0b", "a\u0085b", "\ud800"]) {
+        expect(() => parseTool("recall", { query: invalid })).toThrow();
+    }
+});
+
+test("terminal casts require compatible honesty and strictly tagged verifier observations", () => {
+    for (const change of [
+        { phase: "running" }, { honesty: "disclosed_fallback" }, { phase: "degraded", honesty: "silent_fallback" },
+        { cast_id: uuid.toUpperCase() }, { bounces: -1 }, { target_digest: digest.toUpperCase() }, { proof: true },
+    ]) expect(() => parseTool("spell_cast_evidence", { cast: { ...cast, ...change }, evidence })).toThrow();
+
+    for (const change of [
+        { covered: 2 ** 32 }, { findings: -1 }, { verdict: "met" }, { verifier: { status: "passed" } },
+        { verifier: { status: "failed", clean_sampled: 0 } }, { verifier: { ...evidence.verifier, override: true } },
+    ]) expect(() => parseTool("spell_cast_evidence", { cast, evidence: { ...evidence, ...change } })).toThrow();
+});
+
+test("raw commands cannot mix actions, scopes, events or numeric widths", () => {
+    for (const raw of [
+        { type: "subscribe", topic: "all" }, { type: "unsubscribe", topic: "chat", room: "study" },
+        { type: "recall_query", query: "light", limit: 0 }, { type: "recall_query", query: "light", action: undefined },
+        { type: "prepare_context", query: "light", max_bytes: 65_536 }, { type: "docket", action: "claim", quest_id: 1, attempt_id: 2 },
+        { type: "docket_settle_item", quest_id: 1, item_id: 2, verdict: "met" },
+        { type: "restart", action: "request", reason: "Restart", proof_digest: digest },
+        { type: "worker_step", event: "reopen", instance_id: uuid }, { type: "spirit_step", event: "retire", target_room: "house" },
+        { type: "hallway_knock_create", target_room: "all", prompt: "Wake", ttl_secs: 1 },
+    ]) expect(clientCommand.safeParse(raw).success).toBeFalse();
+});

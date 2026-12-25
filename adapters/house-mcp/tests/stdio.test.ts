@@ -1,0 +1,84 @@
+import { expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { version } from "../../../package.json";
+import { catalog } from "../../core/src/catalog.ts";
+import { serverResponse } from "../../core/src/wire.ts";
+
+const server = resolve(import.meta.dir, "../src/server.ts");
+
+test("unconfigured stdio refuses before emitting a frame and keeps secrets out of stderr", async () => {
+  const secret = crypto.randomUUID();
+  const child = Bun.spawn([process.execPath, "--no-env-file", server], {
+    env: { ATHANOR_TOKEN: secret }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 3000,
+  });
+  const [code, out, err] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ]);
+
+  expect(code).toBe(1);
+  expect((out + err).includes(secret)).toBe(false);
+  expect(out).toBe("");
+  expect(err).toContain("startup refused");
+});
+
+test("the SDK lists the MCP catalog, rejects extra fields and reads live House records", async () => {
+  const { SANDBOX_URL: url, SANDBOX_TOKEN: token, SANDBOX_MODE: mode } = process.env;
+
+  if (!url || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || !token || (mode !== "postgres" && mode !== "vault")) {
+    throw new Error("Run through verify_doors.sh inside a House sandbox");
+  }
+
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: ["--no-env-file", server], stderr: "pipe",
+    env: { ATHANOR_URL: url, ATHANOR_TOKEN: token, ATHANOR_ROOM: "study", ATHANOR_OPERATOR: "reader" },
+  });
+  const client = new Client({ name: "house-stdio-check", version });
+  let errors = "";
+  transport.stderr?.on("data", chunk => { errors += String(chunk); });
+  client.onerror = error => { errors += error.message; };
+
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
+
+    expect(JSON.stringify(result).includes(token)).toBe(false);
+
+    return result;
+  };
+
+  try {
+    await client.connect(transport);
+    const listed = await client.listTools();
+    const expected = catalog.filter(tool => tool.surfaces.mcp);
+
+    expect(JSON.stringify(listed).includes(token)).toBe(false);
+    expect(listed.tools.map(tool => tool.name).sort()).toEqual(expected.map(tool => tool.name).sort());
+    expect(listed.tools.find(tool => tool.name === "recall")?.inputSchema.required).toContain("query");
+    expect((await call("recall", { query: "lighthouse", room: "garden" })).isError).toBe(true);
+
+    const query = "tinpetrel";
+    const note = await call("remember", {
+      kind: "memory", scope: { scope: "private" }, title: "MCP tide table", body: "A tinpetrel flew inland.",
+    });
+
+    expect(Boolean(note.isError)).toBe(false);
+
+    const result = await call("recall", { query });
+    const block = result.content[0];
+
+    if (result.isError || block?.type !== "text") throw new Error("MCP recall failed");
+
+    const response = serverResponse.parse(JSON.parse(block.text));
+
+    if (response.type !== "recall") throw new Error("Expected recall results");
+
+    expect(response.hits.some(hit => hit.excerpt.includes("A tinpetrel flew inland."))).toBe(true);
+  } finally {
+    await client.close();
+  }
+
+  expect(errors.includes(token)).toBe(false);
+  expect(errors).toBe("");
+}, 10000);

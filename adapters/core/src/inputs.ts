@@ -1,0 +1,116 @@
+import { z } from "zod/v4";
+
+const kebab = z.string().regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
+export const slug = kebab.max(128);
+export const room = kebab.max(64).refine(key => key !== "house" && key !== "all", "Reserved room key");
+export const operator = z.string().max(64).regex(/^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/);
+export const uuid = z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+export const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+export const positiveId = z.int().positive();
+export const topic = z.enum(["recall", "receipts", "chat"]);
+export const orihonMode = z.enum(["off", "log", "fold"]);
+export const castPhase = z.enum(["running", "retrying", "delivered", "degraded", "refused"]);
+
+// Rust trims Unicode White_Space (including U+0085, excluding U+FEFF), not JS whitespace.
+function trimText(value: string): string {
+    let start = 0;
+    let end = value.length;
+
+    while (start < end && /\p{White_Space}/u.test(value[start])) start++;
+    while (end > start && /\p{White_Space}/u.test(value[end - 1])) end--;
+
+    return value.slice(start, end);
+}
+
+function withinScalars(value: string, max: number): boolean {
+    if (value.length <= max) return true;
+    if (value.length > 2 * max) return false;
+
+    let count = 0;
+    for (const _ of value) {
+        if (++count > max) return false;
+    }
+
+    return true;
+}
+
+export function text(max: number) {
+    return z.string().overwrite(trimText)
+        .refine(value => /[^\p{White_Space}\u200b-\u200d\ufeff]/u.test(value), "Text is empty")
+        .refine(value => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cs}]/u.test(value), "Invalid text character")
+        .refine(value => withinScalars(value, max), `Text exceeds ${max} Unicode characters`)
+        .meta({ minLength: 1, maxLength: max });
+}
+
+export const visibilityScope = z.discriminatedUnion("scope", [
+    z.strictObject({ scope: z.literal("private") }),
+    z.strictObject({ scope: z.literal("company") }),
+    z.strictObject({ scope: z.literal("up"), min_elevation: z.int().min(0).max(32_767) }),
+]);
+
+// MCP requires an object at the root. The wire flattens both kind and family into it.
+const rememberFields = z.strictObject({
+    kind: z.enum(["memory", "lesson"]),
+    title: text(240),
+    body: text(65_536),
+    scope: visibilityScope.optional(),
+    event_date: z.iso.date().refine(date => !date.startsWith("0000")).nullish(),
+    supersedes: positiveId.nullish(),
+    family: z.enum(["coding", "project", "writing", "design", "audio"]).optional(),
+    slug: slug.optional(),
+    tags: z.array(slug).optional(),
+    project: slug.optional(),
+    stage: slug.optional(),
+});
+
+type Fields = z.output<typeof rememberFields>;
+type Remember = Pick<Fields, "title" | "body"> & (
+    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "event_date" | "supersedes">)
+    | ({ kind: "lesson"; slug: string } & (
+        | { family: "coding"; tags?: string[] }
+        | { family: "project"; project: string }
+        | { family: "writing" | "design" }
+        | { family: "audio"; stage: string }
+    ))
+);
+
+export const remember = rememberFields.refine((value): value is Remember => {
+    if (value.kind === "memory") {
+        return value.scope !== undefined && value.family === undefined && value.slug === undefined
+            && value.tags === undefined && value.project === undefined && value.stage === undefined;
+    }
+
+    if (value.scope !== undefined || value.event_date !== undefined || value.supersedes !== undefined) return false;
+    if (!value.family || !value.slug || !withinScalars(value.title, 200) || !withinScalars(value.body, 16_384)) return false;
+
+    return (value.family === "project") === (value.project !== undefined)
+        && (value.family === "audio") === (value.stage !== undefined)
+        && (value.family === "coding" || value.tags === undefined);
+}, "Memory needs scope. Lessons need family and slug, title ≤200 and body ≤16384. Only project needs project, audio needs stage, and coding accepts tags.");
+
+export const cast = z.strictObject({
+    cast_id: uuid,
+    spell_id: slug,
+    honesty: z.enum(["primary", "disclosed_fallback", "unverifiable", "silent_fallback"]),
+    phase: castPhase.exclude(["running", "retrying"]),
+    bounces: z.int32().nonnegative(),
+    target_digest: sha256,
+}).refine(({ phase, honesty }) => {
+    if (phase === "delivered") return honesty === "primary";
+    if (phase === "degraded") return honesty !== "silent_fallback";
+
+    return true;
+}, "Delivered casts require the primary model; degraded casts forbid silent fallback");
+
+export const evidence = z.strictObject({
+    manifest_targets: z.uint32(),
+    covered: z.uint32(),
+    not_covered: z.uint32(),
+    findings: z.uint32(),
+    bad_quotes: z.uint32(),
+    verifier: z.discriminatedUnion("status", [
+        z.strictObject({ status: z.literal("not_run") }),
+        z.strictObject({ status: z.literal("failed") }),
+        z.strictObject({ status: z.literal("passed"), findings_sampled: z.uint32(), clean_sampled: z.uint32() }),
+    ]),
+});

@@ -1,0 +1,28 @@
+[package]
+name = "pulse-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+cap-fs-ext = "3"
+cap-std = "3"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = { version = "0.3", features = ["sink"] }
+hearth-ids = { path = "../hearth-ids" }
+memchr = "2"
+reqwest = { version = "0.12", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-tungstenite = "0.29"
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+host = { path = "../host" }
+house-runtime = { path = "../house-runtime" }
+protocol = { path = "../protocol" }
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,201 @@
+:root {
+  color-scheme: dark;
+  --bg-house: #121415;
+  --bg-rail: #181b1c;
+  --bg-field: #202425;
+  --bg-chosen: #302c26;
+  --fg: #f2ede4;
+  --fg-soft: #b9bcb9;
+  --fg-live: #a8ddbf;
+  --fg-failed: #ffad97;
+  --accent: #e7bf85;
+  --bd: #393c3b;
+  --bd-control: #747670;
+  --serif: Georgia, 'Times New Roman', serif;
+  --mono: ui-monospace, monospace;
+  --pad: clamp(1rem, 2.25vw, 2.5rem);
+  --rule: thin solid var(--bd);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, h3, p { margin: 0; }
+
+body {
+  font: 1rem/1.55 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+
+  color: var(--fg);
+  background: var(--bg-house);
+}
+
+header, .brand, .row, #facts > div, #views, #recall {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+header {
+  flex-wrap: wrap;
+  padding: 1rem var(--pad);
+
+  border-bottom: var(--rule);
+}
+
+.brand {
+  margin-right: auto;
+  gap: .75rem;
+
+  font: 2rem/1 var(--serif);
+  letter-spacing: -.04em;
+}
+
+svg {
+  width: 2.25rem;
+
+  color: var(--accent);
+  stroke: currentColor;
+  fill: none;
+}
+
+.brand .label {
+  margin: 0 0 0 .25rem;
+  padding-left: 1rem;
+
+  color: var(--fg-soft);
+  border-left: var(--rule);
+}
+
+main {
+  display: grid;
+  grid-template-columns: clamp(13rem, 18vw, 18rem) minmax(0, 1fr) clamp(15rem, 21vw, 22rem);
+
+  min-height: calc(100svh - 5rem);
+}
+
+main > * {
+  min-width: 0;
+  padding: calc(var(--pad) * 1.25) var(--pad);
+}
+
+aside {
+  font-size: .9375rem;
+
+  background: var(--bg-rail);
+}
+
+.directory { border-right: var(--rule); }
+.readings { border-left: var(--rule); }
+#rooms { display: grid; gap: .5rem; }
+#rooms button { text-align: start; }
+#rooms button::after { content: '›' / ''; float: right; color: var(--accent); }
+#rooms button[aria-pressed=true] { background: var(--bg-chosen); border-left: .25rem solid var(--accent); }
+
+#roster, #monitor, #monitor h2:not(:first-child), #hallways h3 {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+
+  border-top: var(--rule);
+}
+
+.label {
+  margin-bottom: 1.25rem;
+
+  font: 600 .75rem/1.5 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .14em;
+
+  color: var(--accent);
+}
+
+.row, #facts > div { justify-content: space-between; }
+#facts > div { padding-block: .375rem; text-transform: uppercase; color: var(--fg-soft); font-size: .8125rem; }
+#facts b { font: .9375rem var(--mono); color: var(--fg); text-transform: none; }
+#sessions p, #activity article { font: .875rem/1.6 var(--mono); }
+#sessions p + p, #spirits { margin-top: .75rem; }
+
+#welcome {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: .75rem;
+
+  text-align: center;
+
+  background: radial-gradient(ellipse at 50% 42%, var(--bg-chosen), transparent 65%);
+}
+
+#welcome svg { width: min(24rem, 90%); margin-bottom: 1rem; }
+h1 { font: clamp(2rem, 4vw, 3.5rem)/1.1 var(--serif); letter-spacing: -.04em; }
+h2, h3 { font: 1.5rem/1.3 var(--serif); }
+p, small, #lines, #activity, #hits { color: var(--fg-soft); }
+#workspace { width: min(100%, 60rem); margin-inline: auto; }
+#views { gap: clamp(.5rem, 3vw, 2rem); margin: 1.25rem 0 1.75rem; border-bottom: var(--rule); }
+#views button { padding-inline: 0; border: 0; border-bottom: .125rem solid transparent; border-radius: 0; }
+#views button[aria-pressed=true] { border-bottom-color: currentColor; }
+
+button, input, textarea {
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .625rem .875rem;
+
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: thin solid var(--bd-control);
+  border-radius: .375rem;
+}
+
+button { font-weight: 550; cursor: pointer; }
+button:hover:enabled, [aria-pressed=true] { color: var(--accent); border-color: currentColor; }
+button:disabled { cursor: not-allowed; color: var(--fg-soft); border-style: dashed; }
+form button:enabled { color: var(--bg-house); border-color: var(--accent); background: var(--accent); }
+form button:hover:enabled { color: var(--bg-house); background: var(--fg); }
+:focus-visible { outline: .125rem solid var(--accent); outline-offset: .25rem; }
+
+form, label { display: grid; gap: .875rem; }
+form { justify-items: start; }
+label, form .row, textarea, input { width: 100%; }
+label, form p, output, #health, #connection { font-size: .875rem; }
+label { gap: .375rem; }
+textarea, input { background: var(--bg-field); font-size: 1rem; resize: vertical; }
+::placeholder { color: var(--fg-soft); }
+#recall { align-items: end; margin-bottom: 1.5rem; }
+#recall label { min-width: 0; }
+#recall button { flex: none; }
+.pair { display: grid; align-items: start; gap: 2rem; margin-top: 1rem; }
+#availability:not(:empty) { margin-block: 1rem; }
+#lines { height: clamp(10rem, 100svh - 34rem, 42rem); overflow-y: auto; padding-right: .75rem; }
+#say { margin-top: 1.5rem; }
+article { padding-block: 1.25rem; color: var(--fg); white-space: pre-wrap; }
+article + article { border-top: var(--rule); }
+article small { display: block; margin-bottom: .5rem; font: .8125rem/1.5 var(--mono); }
+article h3 { margin-bottom: .75rem; }
+output[data-phase=Live], :is(#connection, #health)[data-phase=Live] { color: var(--fg-live); }
+:is(#connection, #health)[data-phase=Live]::before { content: '●'; margin-right: .5rem; font-size: .75em; }
+body [data-phase=Failed] { color: var(--fg-failed); font-weight: 600; }
+
+@media (min-width: 69rem) {
+  .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 58rem) {
+  main { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .directory, .readings { border: none; border-block: var(--rule); }
+  #rooms { display: flex; flex-wrap: wrap; }
+  #rooms button::after { margin-left: .875rem; }
+  #welcome { padding-block: 3rem; }
+  #lines { height: clamp(10rem, 33svh, 28rem); }
+  #roster { margin-top: 1rem; padding-top: .75rem; }
+  .label { margin-bottom: .5rem; }
+  .readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: var(--pad); }
+  #monitor { margin-top: 0; padding-top: 0; border: none; }
+}
+
+@media (max-width: 33rem) {
+  header { gap: .75rem; }
+  .brand { width: 100%; }
+  #health { margin-right: auto; }
+  #views { justify-content: space-between; font-size: .875rem; }
+  #recall { flex-direction: column; align-items: start; }
+}

@@ -7,22 +7,24 @@
   "repository": "github:solarisael/the-athanor",
   "type": "module",
   "private": true,
-  "workspaces": [
-    "adapters/omp"
-  ],
   "scripts": {
-    "test": "bun run test:rust && bun run test:omp && bun run test:installer",
-    "test:rust": "cargo test --workspace",
-    "test:omp": "cd adapters/omp && bun run test",
-    "test:installer": "pwsh -NoProfile -File installer/native-release-contract.test.ps1 && pwsh -NoProfile -File installer/omp-adapter-component.test.ps1",
-    "deploy:omp-adapter": "pwsh -NoProfile -File adapters/omp/deploy-local.ps1",
+    "test": "./substrate/verify_organs.sh && ./substrate/verify_doors.sh && ./substrate/verify_import.sh",
+    "typecheck": "tsc --noEmit",
     "build:pages": "node scripts/build-pages.mjs",
-    "build:substrate": "cargo build --release -p akasha",
-    "build:pulse": "cargo build --release -p athanor-pulse",
-    "install:pulse": "pwsh -NoProfile -File scripts/install-pulse.ps1",
-    "build:native": "pwsh -File installer/build-native-release.ps1 -OutDir dist/native"
+    "build:pulse": "cargo build --release -p pulse-proxy"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.5.4"
+  },
+  "overrides": {
+    "zod": "4.5.4"
   },
   "devDependencies": {
-    "marked": "18.0.10"
+    "@oh-my-pi/pi-coding-agent": "19.4.11",
+    "@types/bun": "1.5.0",
+    "linkedom": "0.18.12",
+    "marked": "18.0.10",
+    "typescript": "5.9.3"
   }
 }

@@ -1,8 +1,8 @@
 //! Role lessons for the House's named familiars.
 //!
-//! Each named kitten and dragonling works only with the complete bodies of
-//! the coding lessons tagged for it: the shared tag, plus its role tag when it
-//! has one. The roster binds exact agent definition names to those tags,
+//! Each named kitten, dragonling, and fledgling works only with the complete
+//! bodies of the coding lessons tagged for it: the shared tag, plus its role
+//! tag when it has one. The roster binds exact agent definition names to those tags,
 //! never spellbook lanes; matching ignores ASCII letter case and surrounding
 //! space. A store loads the tagged rows on every wake of a familiar, resume
 //! included, and [`role_lessons`] delivers all matching bodies whole or
@@ -64,21 +64,22 @@ impl RoleTag {
 }
 
 /// The fourteen named familiars and the role tag each needs beside
-/// [`RoleTag::Shared`]. The kitten of each room, `<room>-kitten`, is not in
-/// the roster: it needs the shared tag only (see [`Familiar::named`]).
+/// [`RoleTag::Shared`]. The peer of each room, `<room>-kitten` or
+/// `<room>-fledgling`, is not in the roster: it needs the shared tag only
+/// (see [`Familiar::named`]).
 const ROSTER: [(&str, Option<RoleTag>); 14] = [
     ("cisma-kitten", Some(RoleTag::Scout)),
     ("faro-dragonling", Some(RoleTag::Scout)),
-    ("caliper-kitten", Some(RoleTag::Scout)),
+    ("caliper-fledgling", Some(RoleTag::Scout)),
     ("sutura-kitten", Some(RoleTag::Executor)),
     ("talha-dragonling", Some(RoleTag::Executor)),
-    ("kerf-kitten", Some(RoleTag::Executor)),
+    ("kerf-fledgling", Some(RoleTag::Executor)),
     ("tempera-kitten", Some(RoleTag::Tester)),
     ("crisol-dragonling", Some(RoleTag::Tester)),
-    ("burr-kitten", Some(RoleTag::Tester)),
+    ("burr-fledgling", Some(RoleTag::Tester)),
     ("prumo-kitten", Some(RoleTag::Verifier)),
     ("fiel-dragonling", Some(RoleTag::Verifier)),
-    ("plumb-kitten", Some(RoleTag::Verifier)),
+    ("plumb-fledgling", Some(RoleTag::Verifier)),
     ("forja-kitten", Some(RoleTag::Builder)),
     ("lavra-dragonling", Some(RoleTag::Builder)),
 ];
@@ -106,9 +107,9 @@ pub struct Familiar {
 
 impl Familiar {
     /// The familiar an agent definition name selects: a roster name, or
-    /// `<room>-kitten` for any safe room key, so a new room needs no edit
-    /// here. Letter case and surrounding space cannot hide a familiar from
-    /// its door.
+    /// `<room>-kitten` or `<room>-fledgling` for any safe room key, so a new
+    /// room needs no edit here. Letter case and surrounding space cannot hide
+    /// a familiar from its door.
     pub fn named(agent_name: &str) -> Option<Self> {
         let agent_name = agent_name.trim();
         if let Some(&(_, role)) = ROSTER
@@ -119,7 +120,9 @@ impl Familiar {
         }
 
         let agent_name = agent_name.to_ascii_lowercase();
-        let room = agent_name.strip_suffix("-kitten")?;
+        let room = agent_name
+            .strip_suffix("-kitten")
+            .or_else(|| agent_name.strip_suffix("-fledgling"))?;
 
         crate::RoomKey::new(room)
             .is_ok()

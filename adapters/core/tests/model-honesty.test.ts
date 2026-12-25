@@ -35,7 +35,7 @@ afterEach(() => {
 function buildKerf20NovTranscript(): string {
   const lines = [
     JSON.stringify({ type: "session", id: "kerf-2026-11-20", timestamp: "2026-11-20T22:12:08Z" }),
-    JSON.stringify({ type: "meta", room: "tuner", worker: "kerf-kitten" }),
+    JSON.stringify({ type: "meta", room: "tuner", worker: "kerf-fledgling" }),
     JSON.stringify({
       type: "model_change",
       timestamp: "2026-11-20T22:12:08Z",

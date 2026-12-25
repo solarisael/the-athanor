@@ -908,7 +908,15 @@ fn a_familiar_missing_a_role_body_is_refused_and_stays_unopened() {
         "familiar_lessons_unavailable"
     );
 
-    let (prepare, open) = start("Kerf-Kitten", 'e');
+    let (prepare, open) = start("tuner-fledgling", 'f');
+    fixture.call(&parent, "prep-fledgling", prepare).unwrap();
+    fixture.registry = Some(vec![lesson(3, &[SHARED], "shared")]);
+    let opened = fixture
+        .call(&actor("kodo", "fledgling"), "open-fledgling", open)
+        .unwrap();
+    assert_eq!(opened["familiarLessons"]["ids"], json!([3]));
+
+    let (prepare, open) = start("Kerf-Fledgling", 'e');
     fixture.call(&parent, "prep-kerf", prepare).unwrap();
     fixture.registry = Some(vec![lesson(3, &[SHARED], "shared")]);
     assert_eq!(

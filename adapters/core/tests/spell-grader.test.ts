@@ -46,7 +46,7 @@ const CLEAN_OMP_TRANSCRIPT = [
 
 const KERF_20_NOV_TRANSCRIPT = [
   JSON.stringify({ type: "session", id: "kerf-20-nov" }),
-  JSON.stringify({ type: "meta", worker: "kerf-kitten" }),
+  JSON.stringify({ type: "meta", worker: "kerf-fledgling" }),
   JSON.stringify({
     type: "model_change",
     provider: "openai-codex",

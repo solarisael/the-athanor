@@ -51,6 +51,13 @@ VALUES ('00000000-0000-4000-8000-000000006001','house','study','study','session-
 INSERT INTO worker_lifecycle.books(book_id, swarm_id, slot_key, agent_name, task_excerpt, next_sequence, accepted_count, created_at)
 VALUES ('book-06','00000000-0000-4000-8000-000000006001','a','scribe','Find the tide',2,0,'2025-01-01Z'),
        ('book-07','active-06','a','scout','Read the chart',2,0,'2025-01-02Z');
+INSERT INTO worker_lifecycle.books(book_id,swarm_id,slot_key,agent_name,task_excerpt,next_sequence,accepted_count,created_at)
+VALUES ('book-08','00000000-0000-4000-8000-000000006001','b','reader','Read the tide',1,0,'2025-01-01Z');
+INSERT INTO worker_lifecycle.instances(instance_id,book_id,ordinal,reservation_key,token_hash,agent_name,bound_session,state,
+    settled_outcome,handoff,warned,handoff_requests,own_entries,opened_count,created_at,updated_at)
+VALUES ('00000000-0000-4000-8000-000000006004','book-08',1,'c',repeat('c',64),'reader','session-08','working',
+    'completed',NULL,false,0,0,0,'2025-01-01Z','2025-01-02Z');
+
 INSERT INTO worker_lifecycle.instances(instance_id, book_id, ordinal, reservation_key, token_hash, agent_name,
     bound_session, state, warned, handoff_requests, handoff, own_entries, opened_count, created_at, updated_at)
 VALUES ('00000000-0000-4000-8000-000000006002','book-06',1,'a',repeat('a',64),'scribe','session-06',

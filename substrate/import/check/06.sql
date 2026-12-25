@@ -38,4 +38,8 @@ BEGIN
                       WHERE instance_id = '00000000-0000-4000-8000-000000006003' AND phase = 'handoff_pending'
                         AND room = 'study' AND state = 'open' AND worker_instances.created_at = '2025-01-02Z')
     THEN RAISE EXCEPTION 'Worker book membership, phase or disposal lost'; END IF;
+    IF NOT EXISTS (SELECT FROM worker_instances JOIN worker_swarms USING (swarm_id)
+        WHERE instance_id = '00000000-0000-4000-8000-000000006004' AND phase = 'retired'
+          AND swarm_id = '00000000-0000-4000-8000-000000006001' AND state = 'disposed')
+    THEN RAISE EXCEPTION 'completed worker without handoff did not retire before disposal'; END IF;
 END $$;

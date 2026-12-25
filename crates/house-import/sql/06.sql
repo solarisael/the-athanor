@@ -223,9 +223,17 @@ WHERE w.instance_id = i.instance_id AND i.phase NOT IN ('reserved','retired');
 UPDATE worker_instances w SET phase = 'working' WHERE w.phase = 'starting';
 UPDATE worker_instances w SET phase = i.phase FROM import_workers i
 WHERE w.instance_id = i.instance_id AND i.phase IN ('settled','handoff_pending','retired');
-UPDATE worker_swarms w SET state = 'disposed' FROM legacy s
-WHERE s.rel = 'worker_lifecycle.swarms' AND s.doc->>'disposed_at' IS NOT NULL
-  AND w.swarm_id = pg_temp.worker_uuid('swarm', s.doc->>'swarm_id');
+
+-- A legacy settlement without handoff ended work but did not retire the
+-- instance. Only disposal closes the remaining phases of that swarm.
+CREATE TEMP TABLE disposed_swarms ON COMMIT DROP AS
+SELECT pg_temp.worker_uuid('swarm', doc->>'swarm_id') AS swarm_id
+FROM legacy WHERE rel = 'worker_lifecycle.swarms' AND doc->>'disposed_at' IS NOT NULL;
+
+UPDATE worker_instances SET phase = 'retired'
+WHERE phase <> 'retired' AND swarm_id IN (SELECT swarm_id FROM disposed_swarms);
+UPDATE worker_swarms SET state = 'disposed'
+WHERE swarm_id IN (SELECT swarm_id FROM disposed_swarms);
 
 INSERT INTO import_archive(rel, doc, reason)
 SELECT rel, doc, 'v1 retains swarm membership and phase, not legacy notebook or admission state'

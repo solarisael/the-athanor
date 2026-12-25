@@ -30,6 +30,21 @@ VALUES
      '{"run":{"harness":"omp","tier":"scout"},"verifier":{"sampledFindings":2,"bounces":0}}',
      '2026-10-04 04:02Z');
 
+INSERT INTO spirits (room, spirit, operator, summoned_by)
+VALUES ('1st-room', 'Navigator', 'reader', 'reader');
+INSERT INTO spellbook_pages (scope, page) VALUES ('1st-room', '{"spells":["survey"]}');
+INSERT INTO named_entities (id, room, subject, scope, name, kind, summary)
+VALUES (7201, '1st-room', 'reader', 'private', 'Compass', 'instrument', 'North');
+INSERT INTO spells (spell_id, scope, version, git_sha, enabled, definition)
+SELECT spell_id, '1st-room', '3', NULL, true, definition FROM spells WHERE scope='house';
+INSERT INTO spell_tier_chains (tier, scope, chain, strict_models)
+VALUES ('scout', '1st-room', '["openai/gpt-4.1-mini"]', false);
+INSERT INTO spell_casts (cast_id, spell_id, spell_version, room, harness, outcome,
+    model_honesty, manifest_count, covered_count, not_covered_count, bounces, receipt)
+SELECT 'survey-7007', spell_id, '3', '1st-room', harness, outcome,
+    model_honesty, manifest_count, covered_count, not_covered_count, bounces, receipt
+FROM spell_casts WHERE cast_id='survey-7001';
+
 INSERT INTO spell_eval_runs (eval_id, spell_id, spell_version, git_sha, verdict, trials, recall_bp,
     false_findings, fidelity_ok, coverage_ok, fallback_ok, scorecard, created_at)
 VALUES

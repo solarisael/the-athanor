@@ -11,7 +11,20 @@ DO $$ BEGIN
         RAISE EXCEPTION 'spell or tier override changed';
     END IF;
 
-    IF (SELECT count(*) FROM spell_casts WHERE spell_id = 'survey') <> 2
+    IF NOT EXISTS (
+        SELECT FROM spirits r JOIN spellbook_pages b ON b.scope_key=r.room
+        JOIN named_entities n ON n.owner=r.room
+        JOIN spell_casts c ON c.room=r.room AND c.registry_scope=r.room
+        CROSS JOIN LATERAL effective_spells(r.room) s
+        CROSS JOIN LATERAL effective_spell_tiers(r.room) t
+        WHERE r.spirit_name='Navigator' AND r.room LIKE 'legacy-room-%'
+          AND b.body_json='{"spells":["survey"]}' AND n.id=7201 AND n.term_key='Compass'
+          AND s.scope=r.room AND s.spell_id='survey' AND NOT s.definition ? 'gitSha'
+          AND t.scope=r.room AND t.tier='scout' AND NOT t.strict_models
+          AND c.receipt->'legacy'->>'cast_id'='survey-7007' AND c.phase='delivered'
+    ) THEN RAISE EXCEPTION 'room alias lost canon, spellbook, tier or cast policy'; END IF;
+
+    IF (SELECT count(*) FROM spell_casts WHERE spell_id = 'survey') <> 3
        OR NOT EXISTS (SELECT FROM spell_casts WHERE room = 'study' AND spell_id = 'survey'
             AND registry_scope = 'house' AND phase = 'delivered' AND honesty = 'primary' AND bounces = 1
             AND created_at = '2026-10-04 01:02Z'

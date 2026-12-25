@@ -64,7 +64,7 @@ SELECT 'named_entities', doc, 'ambiguous active name under v1 case folding; reta
 FROM import_canon WHERE ambiguous;
 
 INSERT INTO named_entities (id, owner, subject, scope, min_elevation, term_key, entity_type, summary, created_at)
-SELECT id, doc->>'room', doc->>'subject', doc->>'scope', (doc->>'min_elevation')::smallint,
+SELECT id, pg_temp.import_scope(doc->>'room'), doc->>'subject', doc->>'scope', (doc->>'min_elevation')::smallint,
        CASE WHEN doc->>'authority' = 'active' AND NOT ambiguous THEN doc->>'name'
             ELSE gen_random_uuid()::text END,
        doc->>'kind', doc->>'summary', (doc->>'created_at')::timestamptz

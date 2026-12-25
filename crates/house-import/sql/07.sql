@@ -1,15 +1,15 @@
 -- The registry stored identity and revision twice. Keep the indexed values in
 -- the definition, where the installed policy resolver now reads them.
 INSERT INTO spells (spell_id, scope, definition, enabled, updated_at)
-SELECT doc->>'spell_id', doc->>'scope',
-       doc->'definition' || jsonb_build_object('id', doc->'spell_id', 'version', doc->'version')
+SELECT doc->>'spell_id', pg_temp.import_scope(doc->>'scope'),
+       ((doc->'definition') - 'gitSha'::text) || jsonb_build_object('id', doc->'spell_id', 'version', doc->'version')
            || CASE WHEN doc->>'git_sha' IS NULL THEN '{}'::jsonb
                    ELSE jsonb_build_object('gitSha', doc->'git_sha') END,
        (doc->>'enabled')::boolean, (doc->>'updated_at')::timestamptz
 FROM legacy WHERE rel = 'spells';
 
 INSERT INTO spell_tier_chains (scope, tier, chain_json, strict_models, updated_at)
-SELECT doc->>'scope', doc->>'tier', doc->'chain', (doc->>'strict_models')::boolean,
+SELECT pg_temp.import_scope(doc->>'scope'), doc->>'tier', doc->'chain', (doc->>'strict_models')::boolean,
        (doc->>'updated_at')::timestamptz
 FROM legacy WHERE rel = 'spell_tier_chains';
 
@@ -112,7 +112,7 @@ WITH runs AS (
     FROM runs r LEFT JOIN LATERAL (
         SELECT min(scope) AS scope FROM spells s
         WHERE s.spell_id = r.spell_id AND (CASE WHEN card ? 'registryScope'
-            THEN scope = card->>'registryScope'
+            THEN scope = pg_temp.import_scope(card->>'registryScope')
             ELSE s.definition->>'version' = doc->>'spell_version'
                  AND (s.definition->>'gitSha' IS NULL OR s.definition->>'gitSha' = doc->>'git_sha') END)
         HAVING count(*) = 1

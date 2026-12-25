@@ -116,6 +116,11 @@ INSERT INTO room_settings (room, key, value_json, updated_at)
 SELECT pg_temp.import_room(doc->>'room_key'), doc->>'key', doc->'value', (doc->>'updated_at')::timestamptz
 FROM legacy WHERE rel = 'room_settings';
 
+-- Commons stays literal even when historical room FKs need a house alias.
+CREATE FUNCTION pg_temp.import_scope(text) RETURNS text LANGUAGE sql STABLE STRICT AS $$
+    SELECT coalesce(CASE WHEN $1 <> 'house' THEN pg_temp.import_room($1) END, $1)
+$$;
+
 INSERT INTO spellbook_pages (scope_key, body_json, updated_at)
-SELECT doc->>'scope', doc->'page', (doc->>'updated_at')::timestamptz
+SELECT pg_temp.import_scope(doc->>'scope'), doc->'page', (doc->>'updated_at')::timestamptz
 FROM legacy WHERE rel = 'spellbook_pages';

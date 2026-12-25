@@ -1,4 +1,5 @@
 //! Scope-filtered lexical and semantic retrieval. Ranking does not confer authority.
+mod cosine;
 mod embedding;
 mod profile;
 
@@ -88,10 +89,6 @@ async fn find(
     let bias = profile.bias();
     let room = actor.room.as_str();
     let operator = actor.operator.as_str();
-    let (model, vector, minimum) = match semantic {
-        Some((model, vector, minimum)) => (Some(model), Some(vector), Some(minimum)),
-        None => (None, None, None),
-    };
 
     // Memories and canon must see the same authority snapshot.
     let mut tx = pool.begin().await?;
@@ -103,16 +100,22 @@ async fn find(
         .execute(&mut *tx)
         .await?;
 
+    let hits = match semantic {
+        Some((model, vector, minimum)) => {
+            cosine::score(&mut tx, actor, model, vector, minimum).await?
+        }
+        None => cosine::Hits::default(),
+    };
     let memories = sqlx::query_as(include_str!("memories.sql"))
         .bind(room)
         .bind(operator)
         .bind(query)
         .bind(limit)
-        .bind(model)
-        .bind(vector)
+        .bind(&hits.ids)
+        .bind(&hits.scores)
         .bind(bias.memory_kinds)
         .bind(bias.recency)
-        .bind(minimum)
+        .bind(semantic.map(|(_, _, minimum)| minimum))
         .fetch_all(&mut *tx)
         .await?;
     let canon = sqlx::query_as(include_str!("canon.sql"))

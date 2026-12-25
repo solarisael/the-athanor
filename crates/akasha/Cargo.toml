@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+futures-util = "0.3"
 chrono = { workspace = true, features = ["clock"] }
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }

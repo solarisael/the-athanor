@@ -204,4 +204,4 @@ CREATE INDEX IF NOT EXISTS akasha_memory_search_title_gin ON akasha_memory_searc
 CREATE INDEX IF NOT EXISTS akasha_memory_search_body_gin ON akasha_memory_search USING gin (body_tokens);
 CREATE INDEX IF NOT EXISTS akasha_memory_search_kind_gin ON akasha_memory_search USING gin (kind_tokens);
 CREATE INDEX IF NOT EXISTS akasha_memories_title_trgm ON memories USING gin (title gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS akasha_memories_body_trgm ON memories USING gin (body gin_trgm_ops);
+DROP INDEX IF EXISTS akasha_memories_body_trgm;

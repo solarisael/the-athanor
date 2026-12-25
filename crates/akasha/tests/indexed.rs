@@ -53,6 +53,22 @@ async fn term_hits(pool: &PgPool, text: &str) -> Result<Vec<i64>, Error> {
     Ok(ids)
 }
 
+/// Reported with --nocapture, never asserted: wall time belongs to the machine.
+async fn report_latency(pool: &PgPool, text: &str) -> Result<(), Error> {
+    let mut samples = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        recall(pool, text).await?;
+        samples.push(start.elapsed());
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "recall {text:?}: median {:?}, slowest {:?}",
+        samples[2], samples[4]
+    );
+    Ok(())
+}
+
 /// Rows that are missing, orphaned, or differ from their memory's current text.
 async fn stale_rows(pool: &PgPool) -> Result<i64, Error> {
     Ok(sqlx::query_scalar(
@@ -137,8 +153,8 @@ async fn recall_reads_term_matches_through_gin_at_house_scale(pool: PgPool) -> R
         .bind("reader")
         .bind(text)
         .bind(12_i64)
-        .bind(None::<&str>)
-        .bind(None::<&[f32]>)
+        .bind(&[] as &[i64])
+        .bind(&[] as &[f64])
         .bind(&[] as &[&str])
         .bind(1.0_f64)
         .bind(None::<f64>)
@@ -153,26 +169,81 @@ async fn recall_reads_term_matches_through_gin_at_house_scale(pool: PgPool) -> R
             assert!(plan.contains(&scan), "{text}: no {scan}\n{plan}");
         }
 
-        for column in ["title", "body"] {
-            let scan = format!("Index Scan on akasha_memories_{column}_trgm");
-            assert!(plan.contains(&scan), "{text}: no {scan}\n{plan}");
-        }
+        let scan = "Index Scan on akasha_memories_title_trgm";
+        assert!(plan.contains(scan), "{text}: no {scan}\n{plan}");
 
-        // Reported with --nocapture, never asserted: wall time belongs to the machine.
-        let mut samples = Vec::new();
-        for _ in 0..5 {
-            let start = Instant::now();
-            recall(&pool, text).await?;
-            samples.push(start.elapsed());
-        }
-        samples.sort_unstable();
-        eprintln!(
-            "recall {text:?}: median {:?}, slowest {:?}\n{plan}",
-            samples[2], samples[4]
+        eprintln!("{plan}");
+        report_latency(&pool, text).await?;
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn long_bodies_are_scored_only_for_top_term_matches_and_title_hits(
+    pool: PgPool,
+) -> Result<(), Error> {
+    schema(&pool).await?;
+    install(&pool).await?;
+
+    // Every 4 KB body holds the phrase, so an unbounded body score would reach every row.
+    // The newest 64 readable rows repeat it. Hidden rows repeat it more and must take no slot.
+    // Memory 1 is a weak term match whose misspelled title only trigrams can find.
+    sqlx::query(
+        "WITH filler AS MATERIALIZED (
+             SELECT string_agg(left(md5(n::text), 6), ' ' ORDER BY n) AS words
+             FROM generate_series(1,6000) n
+         )
+         INSERT INTO memories(id,room,operator_key,title,body)
+         SELECT i, CASE WHEN i > 2700 THEN 'foreign' ELSE 'study' END, 'reader',
+                CASE WHEN i = 1 THEN 'Harbour lanterm' ELSE 'note ' || i END,
+                left(repeat('harbor lantern ',
+                            CASE WHEN i > 2700 THEN 5 WHEN i > 2636 THEN 3 ELSE 1 END)
+                     || CASE WHEN i % 135 = 0 THEN 'silver compass ' ELSE '' END
+                     || substr(words, 1 + 7 * (i * 37 % 5400), 4096), 4096)
+         FROM filler, generate_series(1,2800) i",
+    )
+    .execute(&pool)
+    .await?;
+    for table in [
+        "VACUUM ANALYZE memories",
+        "VACUUM ANALYZE akasha_memory_search",
+    ] {
+        sqlx::query(table).execute(&pool).await?;
+    }
+
+    let hits = recall(&pool, "harbor lantern").await?;
+    assert_eq!(hits.len(), 100, "unscored term matches must still return");
+    assert!(hits.iter().all(|hit| hit.bm25f_score > 0.0));
+
+    let mut scored: Vec<_> = hits
+        .iter()
+        .filter(|hit| hit.lexical_score > 0.0)
+        .map(|hit| hit.id)
+        .collect();
+    scored.sort_unstable();
+    let expected: Vec<i64> = std::iter::once(1).chain(2637..=2700).collect();
+    assert_eq!(scored, expected);
+
+    // The misspelled title alone scores below 1, so memory 1 proves its body was read too.
+    for hit in hits.iter().filter(|hit| hit.lexical_score > 0.0) {
+        assert!(
+            hit.lexical_score > 0.999,
+            "{} scored {}",
+            hit.id,
+            hit.lexical_score
         );
     }
 
-    Ok(())
+    report_latency(&pool, "harbor lantern").await?;
+    // Same 4 KB corpus, but just 20 visible matches rather than every document.
+    let selective = recall(&pool, "silver compass").await?;
+    assert_eq!(selective.len(), 20);
+    assert!(
+        selective
+            .iter()
+            .all(|hit| hit.id % 135 == 0 && hit.lexical_score > 0.999)
+    );
+    report_latency(&pool, "silver compass").await
 }
 
 #[sqlx::test(migrations = false)]

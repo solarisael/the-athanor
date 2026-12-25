@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Changed
+- Recall searches all visible titles for fuzzy matches, then checks bodies only for title hits and the top 64 token matches. Semantic matches remain independent of this cutoff. Embedding settings reject URL fragments, dimensions above 16,384 and timeouts above 120 seconds.
+
 ### Added
 - PostgreSQL rooms can recall shared House memories and write to the commons with `room: "house"`. Memory visibility still applies. Vault refuses commons writes.
 - Recall uses indexed tokens and trigrams. An optional Ollama-compatible endpoint adds semantic matches and embeds newly saved memories. Provider failures leave lexical Recall and durable writes available.

@@ -14,6 +14,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use hearth_ids::NonEmptyText;
 use url::Url;
 
+const MAX_EMBED_DIMENSIONS: usize = 16_384;
+// Memory writes and House shutdown wait for a request in flight.
+const MAX_EMBED_TIMEOUT_SECS: u64 = 120;
+
 // Values stay raw so that Vault can ignore even malformed ones.
 // A doc comment here would replace the `--help` summary of the flattening command.
 #[derive(clap::Args)]
@@ -24,8 +28,10 @@ pub struct EmbeddingArgs {
     /// Must match the model name recorded by `athanor-import --embedding-model`.
     #[arg(long, env = "ATHANOR_EMBED_MODEL")]
     embed_model: Option<OsString>,
+    /// Vector length the model returns, from 1 to 16384.
     #[arg(long, env = "ATHANOR_EMBED_DIMENSIONS", default_value = "2048")]
     embed_dimensions: OsString,
+    /// Whole seconds to wait for each provider request, from 1 to 120.
     #[arg(long, env = "ATHANOR_EMBED_TIMEOUT_SECS", default_value = "10")]
     embed_timeout_secs: OsString,
 }
@@ -48,6 +54,14 @@ impl EmbeddingArgs {
             self.embed_timeout_secs,
             "ATHANOR_EMBED_TIMEOUT_SECS must be a positive integer",
         )?;
+
+        if dimensions.get() > MAX_EMBED_DIMENSIONS {
+            bail!("ATHANOR_EMBED_DIMENSIONS must be at most {MAX_EMBED_DIMENSIONS}");
+        }
+        if seconds.get() > MAX_EMBED_TIMEOUT_SECS {
+            bail!("ATHANOR_EMBED_TIMEOUT_SECS must be at most {MAX_EMBED_TIMEOUT_SECS} seconds");
+        }
+
         let timeout = Duration::from_secs(seconds.get());
         let client = EmbedClient::new(endpoint(url)?, model, dimensions, timeout)?;
 
@@ -73,8 +87,12 @@ fn endpoint(raw: OsString) -> Result<Url> {
     if !private {
         bail!("ATHANOR_EMBED_URL must use HTTPS, or HTTP on 127.0.0.1, [::1] or localhost");
     }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
-        bail!("ATHANOR_EMBED_URL must not contain credentials or a query");
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("ATHANOR_EMBED_URL must not contain credentials, a query or a fragment");
     }
     if url.path() == "/" {
         url.set_path("/api/embed");

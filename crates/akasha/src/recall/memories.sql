@@ -15,12 +15,9 @@ WITH terms AS MATERIALIZED (
     SELECT id, kind, created_at,
            to_char(event_date,'YYYY-MM-DD') = ANY(ARRAY(SELECT term FROM terms)) AS dated
     FROM akasha_recallable($1,$2)
-), fuzzy AS MATERIALIZED (
-    -- Keep the indexed predicates on the base columns. Only score candidates
-    -- joined to the reader's visible corpus; never transfer bodies for filtering.
-    SELECT v.id, greatest(word_similarity($3,m.title), word_similarity($3,m.body))::float8 AS lexical_score
-    FROM memories m JOIN visible v ON v.id = m.id
-    WHERE (SELECT phrase FROM probe) <% m.title OR (SELECT phrase FROM probe) <% m.body
+), title_fuzzy AS (
+    SELECT v.id FROM memories m JOIN visible v ON v.id = m.id
+    WHERE (SELECT phrase FROM probe) <% m.title
 ), stats AS (
     SELECT count(*)::float8 AS n,
            greatest(avg(title_len),1)::float8 AS title_avg,
@@ -38,24 +35,22 @@ WITH terms AS MATERIALIZED (
            + 0.5 * cardinality(array_positions(kind_tokens,term)) AS tf
     FROM matched CROSS JOIN stats JOIN terms ON true
     WHERE term = ANY(title_tokens) OR term = ANY(body_tokens) OR term = ANY(kind_tokens)
-), bm25f AS (
+), bm25f AS MATERIALIZED (
     SELECT id, sum(ln((n+1)/(df+0.5)) * 2.2 * tf / (1.2+tf) ORDER BY term) AS relevance
     FROM frequencies GROUP BY id
+), top_bm25f AS (
+    SELECT id FROM bm25f ORDER BY relevance DESC, id LIMIT 64
+), fuzzy AS MATERIALIZED (
+    -- Only fetch bodies for visible lexical finalists, never the full corpus.
+    SELECT m.id, greatest(word_similarity($3,m.title), word_similarity($3,m.body))::float8 AS lexical_score
+    FROM (SELECT id FROM top_bm25f UNION SELECT id FROM title_fuzzy) candidates
+    JOIN memories m USING (id)
 ), scores AS MATERIALIZED (
     SELECT m.id, m.kind, m.created_at, coalesce(f.lexical_score,0) AS lexical_score, m.dated,
            coalesce(b.relevance,0) AS bm25f_score, cosine.score AS semantic_score
     FROM visible m LEFT JOIN bm25f b USING (id)
     LEFT JOIN fuzzy f USING (id)
-    LEFT JOIN akasha_embeddings e ON e.memory_id = m.id AND e.model = $5
-         AND cardinality(e.embedding) = cardinality($6::real[])
-    LEFT JOIN LATERAL (
-        SELECT sum(q * p) / NULLIF(sqrt(sum(q * q) * sum(p * p)), 0) AS score
-        FROM unnest($6::real[], e.embedding) AS v(q_real, p_real)
-        CROSS JOIN LATERAL (SELECT q_real::float8 AS q, p_real::float8 AS p) x
-        WHERE e.memory_id IS NOT NULL
-        HAVING count(p) = cardinality($6::real[])
-           AND bool_and(abs(p) < 'Infinity'::float8)
-    ) cosine ON e.memory_id IS NOT NULL
+    LEFT JOIN unnest($5::bigint[], $6::float8[]) AS cosine(id, score) ON cosine.id = m.id
 ), ranked AS (
     SELECT *, (bm25f_score / (1 + bm25f_score) + GREATEST(
              CASE WHEN dated THEN 1 ELSE 0 END,

@@ -262,18 +262,18 @@ Use OMP `/omfg <complaint>` to author a new guard from an observed offense. Revi
 
 Fourteen named role-tagged familiars in the static roster receive their role lessons with every wake, resume included (`crates/hearth/src/worker_lifecycle/familiar.rs`).
 Each roster familiar needs the `familiar-role:shared` tag and its role tag.
-In addition, `<room>-kitten` for any valid `RoomKey` (for example `kodo-kitten` or `kintsu-kitten`) is resolved dynamically and receives `familiar-role:shared` only, without editing the roster.
+In addition, `<room>-kitten` or `<room>-fledgling` for any valid `RoomKey` (for example `kodo-kitten` or `tuner-fledgling`) is resolved dynamically and receives `familiar-role:shared` only, without editing the roster.
 The Host matches the exact agent definition name, not the spellbook lane.
 The match ignores ASCII letter case and surrounding whitespace.
 
 | Role tag | Familiars |
 |---|---|
-| `familiar-role:scout` | `cisma-kitten`, `faro-dragonling`, `caliper-kitten` |
-| `familiar-role:executor` | `sutura-kitten`, `talha-dragonling`, `kerf-kitten` |
-| `familiar-role:tester` | `tempera-kitten`, `crisol-dragonling`, `burr-kitten` |
-| `familiar-role:verifier` | `prumo-kitten`, `fiel-dragonling`, `plumb-kitten` |
+| `familiar-role:scout` | `cisma-kitten`, `faro-dragonling`, `caliper-fledgling` |
+| `familiar-role:executor` | `sutura-kitten`, `talha-dragonling`, `kerf-fledgling` |
+| `familiar-role:tester` | `tempera-kitten`, `crisol-dragonling`, `burr-fledgling` |
+| `familiar-role:verifier` | `prumo-kitten`, `fiel-dragonling`, `plumb-fledgling` |
 | `familiar-role:builder` | `forja-kitten`, `lavra-dragonling` |
-| Shared tag only (dynamic) | `<room>-kitten` for any valid `RoomKey` |
+| Shared tag only (dynamic) | `<room>-kitten` or `<room>-fledgling` for any valid `RoomKey` |
 
 Put these tags on coding lessons with the `house` scope or the room's scope.
 At each wake, the Host reads every matching lesson with its complete body.

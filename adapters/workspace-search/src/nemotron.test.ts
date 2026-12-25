@@ -20,6 +20,29 @@ test("retrieval roles and refusal of truncation reach the provider", async (t) =
   assert.ok(requests.every((request) => request.truncate === false));
 });
 
+test("the port setting moves requests but keeps the index identity and loopback host", async (t) => {
+  const name = "ATHANOR_WORKSPACE_SEARCH_OLLAMA_PORT";
+  const urls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    urls.push(url);
+    return Response.json({ embeddings: [vector()] });
+  });
+  t.after(() => { delete process.env[name]; });
+  const identity = createNemotronModel().info.endpoint;
+
+  process.env[name] = "11435";
+  const model = createNemotronModel();
+  await model.embed([text]);
+  assert.deepEqual(urls, ["http://127.0.0.1:11435/api/embed"]);
+  assert.equal(model.info.endpoint, identity);
+
+  for (const port of ["", "0", "65536", "80@example.com"]) {
+    process.env[name] = port;
+    await assert.rejects(model.embed([text]), /must be a port/);
+  }
+  assert.equal(urls.length, 1);
+});
+
 test("invalid provider vectors cannot enter an index", async (t) => {
   let payload: unknown;
   t.mock.method(globalThis, "fetch", async () => Response.json(payload));

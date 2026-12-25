@@ -12,6 +12,9 @@ It does not query or modify Vault, AKASHA, canon, or the Athanor Host.
 hf.co/zenmagnets/Nemotron-3-Embed-1B-Q4_K_M-GGUF:latest
 ```
 
+To index with the GPU of another machine, open a tunnel to its Ollama and set `ATHANOR_WORKSPACE_SEARCH_OLLAMA_PORT` to the local port of the tunnel.
+The host is always `127.0.0.1`. Both machines must have the same model.
+
 ## Build and run (cross-platform)
 
 Install dependencies and compile TypeScript from `adapters/workspace-search`:

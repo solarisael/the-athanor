@@ -1,6 +1,8 @@
 import type { Content, EmbeddingModel, EmbeddingOptions } from "@zvec/zvec-grep";
 
+// The identity that every index carries. Another value makes the library demand a rebuild.
 const ENDPOINT = "http://127.0.0.1:11434/api/embed";
+const PORT_VARIABLE = "ATHANOR_WORKSPACE_SEARCH_OLLAMA_PORT";
 const MODEL = "hf.co/zenmagnets/Nemotron-3-Embed-1B-Q4_K_M-GGUF:latest";
 const DIMENSIONS = 2048;
 const BATCH_SIZE = 16;
@@ -9,6 +11,19 @@ const BATCH_SIZE = 16;
 const CONTEXT = 4096;
 // zvec budgets characters, not tokenizer output. Keep source fragments below the real context ceiling.
 const INDEX_BUDGET = 1024;
+
+// Only the port can change, for a tunnel to the same model on another machine.
+// The host stays loopback, so this setting cannot send source text to a remote address.
+function requestUrl(): string {
+  const port = process.env[PORT_VARIABLE];
+
+  if (port === undefined) return ENDPOINT;
+  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
+    throw new Error(`${PORT_VARIABLE} must be a port from 1 to 65535`);
+  }
+
+  return `http://127.0.0.1:${port}/api/embed`;
+}
 
 function inputsFor(contents: readonly Content[], purpose: EmbeddingOptions["purpose"]): string[] {
   if (contents.length === 0 || contents.length > BATCH_SIZE) {
@@ -52,7 +67,7 @@ async function embed(contents: readonly Content[], options: EmbeddingOptions = {
   const deadline = AbortSignal.timeout(120_000);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   try {
-    const response = await fetch(ENDPOINT, {
+    const response = await fetch(requestUrl(), {
       method: "POST",
       headers: { "content-type": "application/json" },
       redirect: "error",

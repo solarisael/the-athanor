@@ -9,6 +9,7 @@ use protocol::{
     Failure, FailureClass,
     commands::magic::{Command, EvalScorecard, JsonObjectText, Reply, Scope, SpellDefinition},
 };
+use serde_json::{Map, Value};
 
 type F<T> = Result<T, Failure>;
 
@@ -97,6 +98,15 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
     }
 }
 
+// Only the registry uses JSON maps. Project the validated tree, never reparse
+// the caller's schema text or store it as a JSON string.
+fn registry_object(text: &JsonObjectText) -> F<Map<String, Value>> {
+    text.fields()
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), serde_json::to_value(value).map_err(storage)?)))
+        .collect()
+}
+
 async fn upsert(
     ctx: &Context<'_>,
     scope: Scope,
@@ -106,7 +116,7 @@ async fn upsert(
     let scope = writable(ctx, scope)?;
     let definition = definition
         .clone()
-        .try_map_schemas(|schema| Ok::<_, Failure>(schema.into_object()))?;
+        .try_map_schemas(|schema| registry_object(&schema))?;
 
     let row = spells::upsert_spell(ctx.pool, &scope, &definition, enabled)
         .await
@@ -139,7 +149,7 @@ async fn record_eval(
             fp_bps: card.fp_bps,
             base_fp_bps: card.base_fp_bps,
         },
-        evidence: card.evidence.object(),
+        evidence: &registry_object(&card.evidence)?,
     };
 
     let row = spells::record_eval_run(ctx.pool, scope, &run)

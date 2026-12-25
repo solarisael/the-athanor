@@ -1,5 +1,5 @@
 //! Internally-tagged wire command union: impossible cross-command field contamination,
-//! zero `RawClientCommand` 32-Option bags, zero `serde_json::Value` payloads.
+//! no optional-field bags or untyped payloads.
 
 pub mod commons;
 pub mod continuity;

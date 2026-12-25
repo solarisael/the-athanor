@@ -125,12 +125,20 @@ async fn room_registry_overrides_the_house_without_writing_it(pool: PgPool) -> R
     };
     assert_eq!(spells[0].scope, CommonsOrRoomKey::Commons);
 
-    let schema = r#"{"type":"object"}"#;
+    let schema = r#"{"properties":{"ink":{"enum":[null,true,42,-3,1.25,"blue"]}},"type":"object"}"#;
     let Reply::SpellUpsert { spell } = ask(&north, upsert("North survey", schema)).await? else {
         bail!("missing spell")
     };
     assert_eq!(spell.scope.as_str(), "north");
-    assert_eq!(spell.definition.inputs_schema.as_deref(), Some(schema));
+    let stored = spell
+        .definition
+        .inputs_schema
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("missing inputs schema"))?;
+    assert_eq!(
+        serde_json::from_str::<Value>(stored)?,
+        serde_json::from_str::<Value>(schema)?
+    );
     let kind: String = sqlx::query_scalar(
         "SELECT jsonb_typeof(definition->'inputsSchema') FROM spells WHERE scope='north'",
     )
@@ -178,10 +186,7 @@ async fn room_registry_overrides_the_house_without_writing_it(pool: PgPool) -> R
     };
     assert_eq!(chains[0].chain, ["provider/house"]);
 
-    for command in [
-        tier(&[]),
-        json!({"action":"spell_casts_list","limit":501}),
-    ] {
+    for command in [tier(&[]), json!({"action":"spell_casts_list","limit":501})] {
         assert_eq!(
             refused(&north, command).await?.class(),
             FailureClass::InvalidInput

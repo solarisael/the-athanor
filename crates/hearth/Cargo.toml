@@ -1,11 +1,12 @@
 [package]
 name = "hearth"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
+version.workspace = true
 
 [dependencies]
-regex = "1"
+hearth-ids = { path = "../hearth-ids" }
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true
-sha2.workspace = true

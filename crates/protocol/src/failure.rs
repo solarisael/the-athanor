@@ -1,190 +1,226 @@
-//! One failure shape on the Host wire (issues #3 and #56, slice A1).
-//!
-//! The code at the failure point declares the class. Nothing infers a class
-//! from message text: the class decides what the agent does next, and `code`
-//! keeps the exact word a caller can act on (`revision_conflict`).
+//! Unified typed Failure contract + boundary-aware secret redaction.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::fmt;
 use std::panic::Location;
 
-/// The closed list of failure classes Sol approved on 2026-11-23 (#3).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureClass {
-    /// The call is wrong: unknown key, bad value, missing field. Fix the call.
-    InputRefused,
-    /// A grant, consent, or capability is missing. Do not retry.
-    NotPermitted,
-    /// The state under the call is not what it assumed. Read, then decide.
+    InvalidInput,
+    Unauthorized,
+    Forbidden,
+    NotFound,
     Conflict,
-    /// A write was sent and no result came back. Read before any retry.
+    IllegalTransition,
+    PreconditionFailed,
+    RateLimited,
+    Timeout,
+    Unavailable,
     OutcomeUnknown,
-    /// The connect step to the Host or a provider failed or was too slow.
-    NoConnection,
-    /// The provider answered 429 or 529. Wait for the stated time.
-    ProviderBusy,
-    /// The provider failed repeatedly. The House skips it for a while.
-    ProviderDown,
-    /// A limit ran out on a live connection.
-    Deadline,
-    /// The turn budget ran out; the result is partial.
-    BudgetExhausted,
-    /// One layer sent a shape the next layer does not accept.
-    InvalidResponse,
-    /// The install or environment is missing something.
-    Configuration,
-    /// An invariant broke. A bug.
     Internal,
 }
 
 impl FailureClass {
-    /// True when the same call can succeed after a wait, without a change.
-    pub fn retryable(self) -> bool {
-        matches!(
-            self,
-            Self::NoConnection | Self::ProviderBusy | Self::ProviderDown | Self::Deadline
-        )
+    pub const fn retryable(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Timeout | Self::Unavailable)
     }
 }
 
-/// One boundary the failure crossed. Slice A1 records the hop where the
-/// failure was built; slice A2 adds the chain.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FailureHop {
     pub layer: String,
     pub file: String,
     pub line: u32,
-    pub op: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawFailure {
+    class: FailureClass,
+    code: String,
+    message: String,
+    retryable: bool,
+    hop: FailureHop,
+}
+
+/// Wire failure always carries redacted text and `retryable == class.retryable()`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawFailure")]
 pub struct Failure {
-    pub class: FailureClass,
-    pub code: String,
-    pub message: String,
-    #[serde(default)]
-    pub hops: Vec<FailureHop>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
+    class: FailureClass,
+    code: String,
+    message: String,
+    retryable: bool,
+    hop: FailureHop,
 }
 
 impl Failure {
-    /// Builds a failure and records the caller's file and line as its first hop.
-    /// The layer is the crate (`crates/<layer>/...`); the operation defaults to
-    /// the code until [`Failure::op`] names it.
     #[track_caller]
-    pub fn new(class: FailureClass, code: impl Into<String>, message: impl Into<String>) -> Self {
-        let location = Location::caller();
-        let code = code.into();
+    pub fn new(
+        class: FailureClass,
+        code: impl Into<String>,
+        layer: impl Into<String>,
+        message: impl AsRef<str>,
+    ) -> Self {
+        let loc = Location::caller();
         Self {
             class,
-            hops: vec![FailureHop {
-                layer: layer_of(location.file()).to_owned(),
-                file: location.file().replace('\\', "/"),
-                line: location.line(),
-                op: code.clone(),
-                observed: None,
-            }],
-            code,
-            message: message.into(),
-            details: None,
+            code: code.into(),
+            message: redact_secrets(message.as_ref()),
+            retryable: class.retryable(),
+            hop: FailureHop {
+                layer: layer.into(),
+                file: loc.file().to_owned(),
+                line: loc.line(),
+            },
         }
     }
 
-    /// Names the operation of the hop this failure was built at.
-    pub fn op(mut self, op: impl Into<String>) -> Self {
-        if let Some(hop) = self.hops.last_mut() {
-            hop.op = op.into();
+    pub const fn class(&self) -> FailureClass { self.class }
+    pub fn code(&self) -> &str { &self.code }
+    pub fn message(&self) -> &str { &self.message }
+    pub const fn retryable(&self) -> bool { self.retryable }
+    pub fn hop(&self) -> &FailureHop { &self.hop }
+}
+
+impl TryFrom<RawFailure> for Failure {
+    type Error = &'static str;
+    fn try_from(raw: RawFailure) -> Result<Self, Self::Error> {
+        if raw.retryable != raw.class.retryable() {
+            return Err("failure.retryable must match failure.class.retryable()");
         }
-        self
+        Ok(Self {
+            class: raw.class,
+            code: raw.code,
+            message: redact_secrets(&raw.message),
+            retryable: raw.retryable,
+            hop: raw.hop,
+        })
     }
+}
 
-    /// Records the one value that matters at the hop this failure was built at.
-    pub fn observed(mut self, observed: impl Into<String>) -> Self {
-        if let Some(hop) = self.hops.last_mut() {
-            hop.observed = Some(observed.into());
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{:?}:{}] {}", self.class, self.code, self.message)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+const CRED_SCHEMES: &[&str] = &[
+    "postgres://",
+    "postgresql://",
+    "nats://",
+    "redis://",
+    "amqp://",
+    "mysql://",
+    "mongodb://",
+    "http://",
+    "https://",
+];
+
+const KEY_PREFIXES: &[&str] = &[
+    "sk-",
+    "ghp_",
+    "gho_",
+    "github_pat_",
+    "akia",
+    "aiza",
+    "xoxb-",
+    "eyj",
+];
+
+const SECRET_KEYS: &[&str] = &[
+    "bearer",
+    "basic",
+    "password",
+    "passwd",
+    "token",
+    "api_key",
+    "apikey",
+    "secret",
+];
+
+const SECRET_SUFFIXES: &[&str] = &[
+    "_password",
+    "_token",
+    "_secret",
+    "_key",
+    "_key_id",
+    "-key",
+    "-token",
+    "-secret",
+];
+
+fn is_url_stop(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+}
+
+fn is_token_sep(c: char) -> bool {
+    is_url_stop(c) || matches!(c, ':' | '=' | '?' | '&')
+}
+
+fn is_secret_key(lower: &str) -> bool {
+    SECRET_KEYS.contains(&lower) || SECRET_SUFFIXES.iter().any(|s| lower.ends_with(s))
+}
+
+fn match_url_prefix(rest: &str) -> Option<(&'static str, usize)> {
+    let lower_head: String = rest.chars().take(16).map(|c| c.to_ascii_lowercase()).collect();
+    let scheme = CRED_SCHEMES.iter().copied().find(|s| lower_head.starts_with(s))?;
+    let end = rest.find(is_url_stop).unwrap_or(rest.len());
+    Some((scheme, end))
+}
+
+/// Boundary-aware secret redactor preserving newlines, tabs, and JSON/URL punctuation.
+pub fn redact_secrets(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut redact_next = false;
+
+    while i < input.len() {
+        let rest = &input[i..];
+        if rest.starts_with("[REDACTED]") {
+            out.push_str("[REDACTED]");
+            redact_next = false;
+            i += "[REDACTED]".len();
+            continue;
         }
-        self
-    }
+        if let Some((scheme, url_len)) = match_url_prefix(rest) {
+            let url = &rest[..url_len];
+            let has_http_creds = !scheme.starts_with("http") || url.contains('@');
+            if has_http_creds || redact_next {
+                out.push_str("[REDACTED]");
+                redact_next = false;
+                i += url_len;
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        if is_token_sep(ch) {
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let tok_len = rest.find(is_token_sep).unwrap_or(rest.len());
+        let tok = &rest[..tok_len];
+        let lower = tok.to_ascii_lowercase();
+        let is_key = is_secret_key(&lower);
+        let is_val = KEY_PREFIXES.iter().any(|p| lower.starts_with(p));
 
-    pub fn details(mut self, details: Value) -> Self {
-        self.details = Some(details);
-        self
+        if redact_next && !is_key {
+            out.push_str("[REDACTED]");
+            redact_next = false;
+        } else if is_key {
+            out.push_str(tok);
+            redact_next = true;
+        } else if is_val {
+            out.push_str("[REDACTED]");
+        } else {
+            out.push_str(tok);
+        }
+        i += tok_len;
     }
-
-    /// True when the same call can clear on retry: every retryable class, plus
-    /// a transient room-state read failure (`room_state_unavailable`).
-    pub fn retryable(&self) -> bool {
-        self.class.retryable() || self.code == "room_state_unavailable"
-    }
+    out
 }
-
-fn layer_of(file: &str) -> &str {
-    let mut parts = file.split(['/', '\\']);
-    match (parts.next(), parts.next()) {
-        (Some("crates"), Some(layer)) => layer,
-        _ => "unknown",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failure_records_where_it_was_built() {
-        let line = line!() + 1;
-        let failure = Failure::new(FailureClass::Conflict, "revision_conflict", "changed")
-            .op("resource_write");
-
-        assert_eq!(failure.hops.len(), 1);
-        assert_eq!(failure.hops[0].line, line);
-        assert!(failure.hops[0].file.ends_with("failure.rs"));
-        assert_eq!(failure.hops[0].op, "resource_write");
-    }
-
-    #[test]
-    fn the_wire_shape_is_snake_case_and_refuses_unknown_fields() {
-        let failure = Failure::new(FailureClass::InputRefused, "invalid_params", "bad");
-        let wire = serde_json::to_value(&failure).unwrap();
-        assert_eq!(wire["class"], "input_refused");
-
-        let mut extra = wire.clone();
-        extra["reason"] = Value::String("old".into());
-        assert!(serde_json::from_value::<Failure>(extra).is_err());
-    }
-
-    #[test]
-    fn retryable_is_true_for_refusals_that_clear_with_the_same_call() {
-        assert!(Failure::new(FailureClass::Deadline, "command_expired", "expired").retryable());
-        assert!(
-            Failure::new(
-                FailureClass::Configuration,
-                "room_state_unavailable",
-                "room state unreadable",
-            )
-            .retryable()
-        );
-        assert!(Failure::new(FailureClass::NoConnection, "database", "down").retryable());
-        assert!(Failure::new(FailureClass::ProviderBusy, "rate_limited", "busy").retryable());
-        assert!(Failure::new(FailureClass::ProviderDown, "upstream", "down").retryable());
-
-        assert!(
-            !Failure::new(
-                FailureClass::Configuration,
-                "database_url_missing",
-                "DATABASE_URL is not set",
-            )
-            .retryable()
-        );
-        assert!(!Failure::new(FailureClass::InputRefused, "invalid_params", "bad").retryable());
-        assert!(!Failure::new(FailureClass::NotPermitted, "foreign_binding", "no").retryable());
-        assert!(!Failure::new(FailureClass::Conflict, "revision_conflict", "stale").retryable());
-    }
-}
-

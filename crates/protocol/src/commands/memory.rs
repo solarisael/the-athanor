@@ -1,0 +1,83 @@
+//! Memory, Recall, Lesson, and Canon wire commands.
+
+use hearth_ids::{
+    CalendarDate, CommonsOrRoomKey, NonEmptyText, PositiveId, Slug, VisibilityScope,
+};
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallQuery {
+    pub query: NonEmptyText<512>,
+    #[serde(default)]
+    pub limit: Option<NonZeroU16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "family", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LessonWrite {
+    Coding {
+        slug: Slug,
+        title: NonEmptyText<200>,
+        body: NonEmptyText<16_384>,
+        #[serde(default)]
+        tags: Vec<Slug>,
+    },
+    Project {
+        project: Slug,
+        slug: Slug,
+        title: NonEmptyText<200>,
+        body: NonEmptyText<16_384>,
+    },
+    Writing {
+        slug: Slug,
+        title: NonEmptyText<200>,
+        body: NonEmptyText<16_384>,
+    },
+    Design {
+        slug: Slug,
+        title: NonEmptyText<200>,
+        body: NonEmptyText<16_384>,
+    },
+    Audio {
+        slug: Slug,
+        stage: Slug,
+        title: NonEmptyText<200>,
+        body: NonEmptyText<16_384>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RememberWrite {
+    Memory {
+        title: NonEmptyText<240>,
+        body: NonEmptyText<65_536>,
+        scope: VisibilityScope,
+        #[serde(default)]
+        event_date: Option<CalendarDate>,
+        #[serde(default)]
+        supersedes: Option<PositiveId>,
+    },
+    Lesson(LessonWrite),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmendMemory {
+    pub target_id: PositiveId,
+    pub changed: NonEmptyText<4_096>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanonWrite {
+    pub owner: CommonsOrRoomKey,
+    pub name: NonEmptyText<160>,
+    pub entity_type: Slug,
+    pub summary: NonEmptyText<16_384>,
+    pub scope: VisibilityScope,
+    #[serde(default)]
+    pub supersedes: Option<PositiveId>,
+}

@@ -3150,6 +3150,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "vault-documents",
+ "winapi-util",
 ]
 
 [[package]]

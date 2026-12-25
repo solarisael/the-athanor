@@ -110,16 +110,23 @@ impl Walk<'_> {
             if self.files == MAX_FILES {
                 break;
             }
+            let Some(name) = name.to_str() else {
+                self.warnings
+                    .push(format!("{}: invalid UTF-8 filename", path.display()));
+                continue;
+            };
             if kind.is_symlink() {
                 self.warnings
                     .push(format!("{}: refused symbolic link", path.display()));
                 continue;
             }
-            if ignored(&name) || self.rules.matched(&path, kind.is_dir()).is_ignore() {
+            if ignored(name) || self.rules.matched(&path, kind.is_dir()).is_ignore() {
                 continue;
             }
 
-            if let Err(error) = self.visit(dir, Path::new(&name), &path, kind.is_dir()) {
+            if let Err(error) = self.visit(dir, Path::new(name), &path, kind.is_dir())
+                && error.kind() != ErrorKind::NotFound
+            {
                 self.warnings.push(format!("{}: {error}", path.display()));
             }
         }

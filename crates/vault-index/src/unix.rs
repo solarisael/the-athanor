@@ -1,6 +1,6 @@
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{Error, ErrorKind, Result},
     os::unix::ffi::OsStrExt,
@@ -42,7 +42,7 @@ pub(super) fn file(parent: &Dir, name: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn entries(dir: &Dir) -> Result<Vec<(String, FileType)>> {
+pub(super) fn entries(dir: &Dir) -> Result<Vec<(OsString, FileType)>> {
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
@@ -52,10 +52,12 @@ pub(super) fn entries(dir: &Dir) -> Result<Vec<(String, FileType)>> {
             continue;
         }
 
-        let info = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        let name = name
-            .to_str()
-            .ok_or_else(|| Error::other("invalid UTF-8 filename"))?;
+        // A concurrent remember can rename a temporary note after enumeration.
+        let info = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(info) => info,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(error) => return Err(error.into()),
+        };
         names.push((name.to_owned(), FileType::from_raw_mode(info.st_mode)));
     }
     Ok(names)

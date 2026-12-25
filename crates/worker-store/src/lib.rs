@@ -1,6 +1,7 @@
 //! Row-locked worker and swarm lifetimes. The caller supplies the authenticated room.
 use hearth::{
     StateAtom, Transition,
+    machines::spirits::SpiritLifecycle,
     machines::worker_lifecycle::{
         InstanceEvent, InstancePhase, SwarmEvent, SwarmState, step_instance, step_swarm,
     },
@@ -26,6 +27,13 @@ pub async fn step(
     room: &RoomKey,
     request: &WorkerStep,
 ) -> Result<(InstancePhase, Vec<Transition>), Error> {
+    // Hold retirement off through reservation and the final swarm update.
+    sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND status=$2 FOR SHARE")
+        .bind(room.as_str())
+        .bind(SpiritLifecycle::Active.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+
     let instance = request.instance_id.into_inner();
 
     if request.event == InstanceEvent::BindSession {

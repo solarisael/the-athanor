@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Error, ErrorKind, Result},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -54,18 +55,20 @@ pub(super) fn child(dir: &Dir, name: &Path) -> Result<Dir> {
 }
 
 pub(super) fn file(dir: &Dir, name: &Path) -> Result<File> {
-    open(&dir.path.join(name))
+    let file = open(&dir.path.join(name))?;
+
+    if winapi_util::file::information(&file)?.number_of_links() != 1 {
+        return Err(Error::other("refused shared file"));
+    }
+
+    Ok(file)
 }
 
-pub(super) fn entries(dir: &Dir) -> Result<Vec<(String, fs::FileType)>> {
+pub(super) fn entries(dir: &Dir) -> Result<Vec<(OsString, fs::FileType)>> {
     let mut entries = Vec::new();
     for item in fs::read_dir(&dir.path)? {
         let item = item?;
-        let name = item
-            .file_name()
-            .into_string()
-            .map_err(|_| Error::other("invalid UTF-8 filename"))?;
-        entries.push((name, item.file_type()?));
+        entries.push((item.file_name(), item.file_type()?));
     }
     Ok(entries)
 }

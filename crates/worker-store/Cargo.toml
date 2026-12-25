@@ -11,3 +11,6 @@ protocol = { path = "../protocol" }
 sqlx.workspace = true
 thiserror = "2"
 uuid.workspace = true
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }

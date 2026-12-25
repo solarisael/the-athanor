@@ -128,6 +128,24 @@ fn ignored_internal_and_oversized_sources_never_rank() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn external_hard_link_is_refused_without_hiding_local_notes() -> io::Result<()> {
+    let root = tempdir()?;
+    let room = root.path().join("room");
+    let outside = root.path().join("outside.md");
+    fs::create_dir(&room)?;
+    fs::write(&outside, "amber")?;
+    fs::hard_link(outside, room.join("linked.md"))?;
+    fs::write(room.join("local.md"), "amber")?;
+
+    let result = search(&room, "amber", 10)?;
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].id, "local.md");
+    assert_eq!(result.warnings, ["linked.md: refused shared file"]);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn file_directory_and_ancestor_links_are_refused_and_room_descriptor_stays_pinned() -> io::Result<()>

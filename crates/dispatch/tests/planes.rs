@@ -36,6 +36,46 @@ async fn open(pool: &PgPool, room: &str) -> Result<HouseBackend> {
     Ok(HouseBackend::Postgres(pg))
 }
 
+async fn reject_wrong_operator(pool: &PgPool, request: &ClientEnvelope) -> Result<()> {
+    let identity = RoomIdentity {
+        room: request.meta.room.clone(),
+        operator: Some(OperatorKey::parse("other")?),
+    };
+    let wrong = HouseBackend::Postgres(PgHouse::new(
+        pool.clone(),
+        identity,
+        Slug::parse("lodge")?,
+        [7; 32],
+    ));
+
+    assert_eq!(
+        wrong.execute(request).await.unwrap_err().class(),
+        FailureClass::Forbidden
+    );
+    Ok(())
+}
+
+async fn reject_retired(
+    pool: &PgPool,
+    east: &HouseBackend,
+    request: &ClientEnvelope,
+) -> Result<()> {
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='east'")
+        .execute(pool)
+        .await?;
+
+    assert_eq!(
+        east.execute(request).await.unwrap_err().class(),
+        FailureClass::Forbidden
+    );
+    assert_eq!(east.status().await?, Reply::Insula { transitions: 0 });
+
+    sqlx::query("UPDATE spirits SET status='active', retired_at=NULL WHERE room='east'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 fn frame(room: &str, command: impl serde::Serialize) -> Result<ClientEnvelope> {
     Ok(serde_json::from_value(
         json!({"meta":{"room":room,"request_id":Uuid::new_v4()},"command":command}),
@@ -55,6 +95,7 @@ async fn hallway_membership_and_knock_holder_are_independent(pool: PgPool) -> Re
     let post = json!({"type":"hallway_post","hallway":"foyer","body":"hello"});
     assert!(west.execute(&frame("west", &post)?).await.is_err());
     let message = frame("east", post)?;
+    reject_wrong_operator(&pool, &message).await?;
     let posted = east.execute(&message).await?;
     assert_eq!(east.execute(&message).await?, posted);
     let senders: Vec<String> = sqlx::query_scalar("SELECT from_room FROM hallway_messages")
@@ -66,6 +107,7 @@ async fn hallway_membership_and_knock_holder_are_independent(pool: PgPool) -> Re
         "east",
         json!({"type":"hallway_knock_create","target_room":"west","prompt":"Check this","ttl_secs":120}),
     )?;
+    reject_wrong_operator(&pool, &create).await?;
     let knock_id = create.meta.request_id;
     assert_eq!(
         east.execute(&create).await?,
@@ -73,6 +115,7 @@ async fn hallway_membership_and_knock_holder_are_independent(pool: PgPool) -> Re
     );
     let step = |event: &str| json!({"type":"hallway_knock_step","knock_id":knock_id,"event":event});
     assert!(east.execute(&frame("east", step("claim"))?).await.is_err());
+    reject_wrong_operator(&pool, &frame("west", step("claim"))?).await?;
     west.execute(&frame("west", step("claim"))?).await?;
     let start = frame("west", step("settle_started"))?;
     assert!(open(&pool, "west").await?.execute(&start).await.is_err());
@@ -115,6 +158,7 @@ async fn restart_requires_the_right_operation_room_and_requesting_instance(
             .is_err()
     );
     let start = frame("east", request(&digests[1]))?;
+    reject_wrong_operator(&pool, &start).await?;
     let intent_id = start.meta.request_id;
     assert_eq!(
         east.execute(&start).await?,
@@ -163,6 +207,7 @@ async fn only_the_goal_owner_can_post_or_abandon_its_draft(pool: PgPool) -> Resu
     let post = json!({"type":"docket","action":"post_quest","goal_id":goal,"slug":"sweep","title":"Sweep"});
     assert!(west.execute(&frame("west", &post)?).await.is_err());
     let draft = frame("east", post)?;
+    reject_wrong_operator(&pool, &draft).await?;
     let posted = east.execute(&draft).await?;
     let Reply::Docket { quest_id, .. } = posted else {
         bail!("missing draft")
@@ -264,7 +309,17 @@ async fn giga_review_is_room_scoped_and_cannot_promote_without_a_destination(
             .await
             .is_err()
     );
-    let response = east.execute(&frame("east", review("park_curio"))?).await?;
+    let park = frame("east", review("park_curio"))?;
+    reject_wrong_operator(&pool, &park).await?;
+    reject_retired(&pool, &east, &park).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM giga_reviews")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+
+    let response = east.execute(&park).await?;
     assert!(matches!(
         response,
         Reply::GigaReview {
@@ -303,7 +358,17 @@ async fn cast_claim_requires_matching_runner_evidence(pool: PgPool) -> Result<()
         )
     };
     assert!(east.execute(&report(1)?).await.is_err());
-    let response = east.execute(&report(2)?).await?;
+    let valid = report(2)?;
+    reject_wrong_operator(&pool, &valid).await?;
+    reject_retired(&pool, &east, &valid).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM spell_casts")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+
+    let response = east.execute(&valid).await?;
     assert!(matches!(
         response,
         Reply::SpellCastRecord {

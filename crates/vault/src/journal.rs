@@ -85,7 +85,8 @@ fn replay(file: &File, room: &RoomKey, id: UuidLower) -> Result<InstancePhase, E
     }
 
     let mut phase = InstancePhase::Reserved;
-    for line in records.lines() {
+    let mut lines = records.lines().enumerate();
+    while let Some((index, line)) = lines.next() {
         let entry: Entry = serde_json::from_str(line)?;
 
         if entry.room != *room || entry.instance_id != id {
@@ -95,6 +96,14 @@ fn replay(file: &File, room: &RoomKey, id: UuidLower) -> Result<InstancePhase, E
         match entry.event {
             Event::Instance(event) => phase = step_instance(id, phase, event)?.0,
             Event::Swarm(event) => {
+                // Compaction removes the entire history. Otherwise L8 requires retirement.
+                if index != 0 && phase != InstancePhase::Retired {
+                    return Err(Error::InvalidJournal);
+                }
+                if lines.next().is_some() {
+                    return Err(Error::InvalidJournal);
+                }
+
                 step_swarm(id, SwarmState::Open, event)?;
                 return Err(Error::Disposed);
             }

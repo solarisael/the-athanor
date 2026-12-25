@@ -125,6 +125,37 @@ fn replay_refuses_illegal_moves_and_only_retirement_compacts() -> Result {
 }
 
 #[test]
+fn disposal_requires_a_single_tombstone_or_a_retired_history_and_no_tail() -> Result {
+    let root = tempfile::tempdir()?;
+    let house = VaultHouse::open(root.path(), &RoomKey::parse("study")?)?;
+    let path = root.path().join(format!("study/.internal/{ID}.jsonl"));
+    let instance_id = UuidLower::parse(ID)?;
+    let advance = |event| house.worker_step(&WorkerStep { instance_id, event });
+
+    advance(BindSession)?;
+    let bound = fs::read_to_string(&path)?;
+    advance(Retire)?;
+    let tombstone = fs::read_to_string(&path)?;
+
+    for damaged in [
+        format!("{bound}{tombstone}"),
+        format!("{tombstone}{{garbage\n"),
+        format!("{tombstone}{bound}"),
+        format!("{tombstone}{tombstone}"),
+    ] {
+        fs::write(&path, &damaged)?;
+        assert!(matches!(advance(BindSession), Err(Error::InvalidJournal)));
+        assert_eq!(fs::read_to_string(&path)?, damaged);
+    }
+
+    let retired = bound.replace("\"bind_session\"", "\"retire\"");
+    fs::write(&path, format!("{bound}{retired}{tombstone}"))?;
+    assert!(matches!(advance(BindSession), Err(Error::Disposed)));
+
+    Ok(())
+}
+
+#[test]
 fn damaged_or_foreign_journals_never_become_an_empty_swarm() -> Result {
     let root = tempfile::tempdir()?;
     let study = VaultHouse::open(root.path(), &RoomKey::parse("study")?)?;

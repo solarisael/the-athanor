@@ -121,24 +121,43 @@ impl PgHouse {
                 self.record(&[edge]).await?;
                 Ok(R::OrihonModeSet { mode: request.mode })
             }
-            _ => planes::execute(self, frame).await,
+            _ => {
+                Self::require_active_spirit(&self.pool, &actor).await?;
+                planes::execute(self, frame).await
+            }
         }
     }
 
     /// Lock the active operator binding for writes whose stores only take a room key.
     pub(crate) async fn begin(&self, actor: &Actor) -> F<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await.map_err(sql)?;
+        Self::require_active_spirit(&mut *tx, actor).await?;
+
+        Ok(tx)
+    }
+
+    async fn require_active_spirit(
+        db: impl sqlx::Executor<'_, Database = Postgres>,
+        actor: &Actor,
+    ) -> F<()> {
         sqlx::query(
             "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE",
         )
         .bind(actor.room.as_str())
         .bind(actor.operator.as_str())
         .bind(SpiritLifecycle::Active.as_str())
-        .fetch_one(&mut *tx)
+        .fetch_optional(db)
         .await
-        .map_err(sql)?;
+        .map_err(sql)?
+        .ok_or_else(|| {
+            refuse(
+                FailureClass::Forbidden,
+                "active_spirit_required",
+                "This operator has no active spirit in the room.",
+            )
+        })?;
 
-        Ok(tx)
+        Ok(())
     }
 
     async fn remember(&self, actor: &Actor, write: &RememberWrite) -> F<R> {

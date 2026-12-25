@@ -7,14 +7,15 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 die() { printf 'sandbox-house: %s\n' "$*" >&2; exit 2; }
 usage() {
-    echo 'usage: scripts/sandbox-house.sh --mode postgres|vault [--dir PARENT] [--rehearse-import] [--smoke | --exec COMMAND]'
+    echo 'usage: scripts/sandbox-house.sh --mode postgres|vault [--dir PARENT] [--rehearse-import] [--embed-proof] [--smoke | --exec COMMAND]'
 }
 
-mode= parent=/tmp action=serve command= rehearse=
+mode= parent=/tmp action=serve command= rehearse= embed_proof= embed_pid=
 while (( $# )); do
     case $1 in
         --mode) mode=${2:?missing mode}; shift 2 ;;
         --rehearse-import) rehearse=yes; shift ;;
+        --embed-proof) embed_proof=yes; shift ;;
         --dir) parent=${2:?missing directory}; shift 2 ;;
         --exec|--smoke)
             [[ $action == serve ]] || die 'choose only one of --exec or --smoke'
@@ -55,6 +56,10 @@ cleanup() {
     if [[ -n $host_pid ]]; then
         kill -TERM "$host_pid" 2>/dev/null || true
         wait "$host_pid" 2>/dev/null || true
+    fi
+    if [[ -n $embed_pid ]]; then
+        kill -TERM "$embed_pid" 2>/dev/null || true
+        wait "$embed_pid" 2>/dev/null || true
     fi
     if [[ -n $nats_pid ]]; then
         kill -TERM "$nats_pid" 2>/dev/null || true
@@ -152,6 +157,16 @@ else
     printf '{"title":"Lighthouse log","weather":"fog"}\n' >"$work/vault/study/log.json"
     printf '# Garden\n\nSeedlings and flowers.\n' >"$work/vault/garden/flowers.md"
     args+=(--vault-dir "$work/vault" --room study --room garden)
+fi
+
+if [[ $embed_proof ]]; then
+    mkfifo "$work/embed-port"
+    bun --no-env-file substrate/embed-proof.mjs "$work/embed-log" >"$work/embed-port" &
+    embed_pid=$!
+    IFS= read -rt 10 port <"$work/embed-port" || die 'embedding fixture did not start'
+    [[ $port =~ ^[0-9]+$ ]] || die 'invalid embedding fixture port'
+    export ATHANOR_EMBED_URL="http://127.0.0.1:$port/api/embed" ATHANOR_EMBED_MODEL=sandbox:fixture
+    export ATHANOR_EMBED_DIMENSIONS=3 ATHANOR_EMBED_TIMEOUT_SECS=2
 fi
 
 mkfifo "$work/host-output"

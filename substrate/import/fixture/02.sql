@@ -13,7 +13,14 @@ VALUES
     (406, 'study', 'reader', 'private', 'memory', 'Schedule', 'coast/hours.md',
      'The interval is five seconds.', NULL, NULL, NULL, '2025-04-05 12:00Z'),
     (407, 'study', NULL, 'company', 'memory', 'Public notice', 'coast/public.md',
-     'The tower opens at dawn.', NULL, NULL, NULL, '2025-04-02 12:00Z');
+     'The tower opens at dawn.', NULL, NULL, NULL, '2025-04-02 12:00Z'),
+    -- The House's shared pool, beside another room's rows of the same scopes.
+    (408, 'house', NULL, 'company', 'memory', 'Harbour rule', 'coast/rule.md',
+     'Every keeper logs the foghorn.', NULL, NULL, NULL, '2025-04-06 12:00Z'),
+    (409, 'house', 'former', 'private', 'memory', 'Gardener''s note', 'coast/note.md',
+     'The foghorn needs oil.', NULL, NULL, NULL, '2025-04-06 13:00Z'),
+    (410, 'garden', NULL, 'company', 'memory', 'Seed list', 'garden/seeds.md',
+     'Foghorn lilies in spring.', NULL, NULL, NULL, '2025-04-06 14:00Z');
 
 INSERT INTO memory_amendments (older_id, newer_id, changed, keeps, created_by, created_at)
 VALUES (401, 406, 'Five seconds between flashes.', 'The count stands.', 'reader', '2025-04-05 12:01Z'),

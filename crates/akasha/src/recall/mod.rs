@@ -1,8 +1,6 @@
 //! Scope-filtered lexical and semantic retrieval. Ranking does not confer authority.
-mod content_lane;
 mod embedding;
 mod profile;
-mod trgm;
 
 pub use embedding::{EmbedClient, Embedding};
 pub use profile::RankingProfile;
@@ -95,12 +93,15 @@ async fn find(
         None => (None, None, None),
     };
 
-    // Candidate scan, exact recheck and canon must see the same authority snapshot.
+    // Memories and canon must see the same authority snapshot.
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let shortlist = content_lane::shortlist(&mut tx, actor, query).await?;
+
+    sqlx::query("SET LOCAL pg_trgm.word_similarity_threshold = 0.30")
+        .execute(&mut *tx)
+        .await?;
 
     let memories = sqlx::query_as(include_str!("memories.sql"))
         .bind(room)
@@ -112,7 +113,6 @@ async fn find(
         .bind(bias.memory_kinds)
         .bind(bias.recency)
         .bind(minimum)
-        .bind(shortlist.as_deref())
         .fetch_all(&mut *tx)
         .await?;
     let canon = sqlx::query_as(include_str!("canon.sql"))

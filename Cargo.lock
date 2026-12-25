@@ -16,7 +16,6 @@ name = "akasha"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "futures-util",
  "hearth",
  "hearth-ids",
  "protocol",
@@ -864,6 +863,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedding-config"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "anyhow",
+ "clap",
+ "hearth-ids",
+ "url",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1198,6 +1208,7 @@ dependencies = [
  "axum",
  "clap",
  "dispatch",
+ "embedding-config",
  "futures-util",
  "getrandom 0.3.4",
  "hearth-ids",
@@ -1221,6 +1232,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures-util",
+ "hearth-ids",
  "lessons",
  "protocol",
  "serde",

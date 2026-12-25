@@ -53,6 +53,9 @@ pub enum LessonWrite {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RememberWrite {
     Memory {
+        /// Omitted means the authenticated room. Only the House commons may be targeted remotely.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<CommonsOrRoomKey>,
         title: NonEmptyText<240>,
         body: NonEmptyText<65_536>,
         scope: VisibilityScope,

@@ -175,6 +175,7 @@ async fn rejected_replacements_leave_no_new_authority(pool: PgPool) -> Result<()
         .commit()
         .await?;
     let memory = |supersedes| RememberWrite::Memory {
+        room: None,
         title: text("Test"),
         body: text("word ' --"),
         scope: VisibilityScope::Private {},

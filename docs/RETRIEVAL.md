@@ -151,13 +151,15 @@ The scanner applies configured limits and ignore patterns, honors each root's to
 
 AKASHA uses PostgreSQL source lanes for full-text and trigram search, direct content, named entities and aliases, dates, threads, taxonomy, typed lessons, pgvector semantic search, controlled lexical expansion, and cluster resonance.
 
-The direct-content lane runs as a three-stage hybrid pipeline (`crates/akasha/src/recall/content_lane.rs`):
+Clean-core PostgreSQL Recall uses indexed token overlap for BM25F and trigram indexes for fuzzy title and body matches. Only visible records in the active room and registered House commons contribute to ranking. Paper boats belong to `wake`, not Recall. To share a project memory with all rooms, use `remember` with `room: "house"` and `scope: {"scope":"company"}`. Omitting `room` keeps the note local even with company visibility.
 
-1. **Stage 1 (PostgreSQL scoped scan)**: applies transaction-local `SET LOCAL` planner settings (`parallel_tuple_cost = 0`) and scans active `(chunk_id, body)` rows. Single-pattern queries keep SQL `c.body ILIKE $3` so rare one-term lookups still use `memory_chunks_body_trgm`. Multi-pattern queries omit `ILIKE` from SQL and enforce room, lifecycle, type, and operator scope strictly in PostgreSQL.
-2. **Stage 2 (off-reactor Rust filter)**: runs inside `tokio::task::spawn_blocking` with scoped worker threads. It applies deduplicated SIMD `ILIKE` matching and Rust `pg_trgm`-compatible `word_similarity` with a safety margin. When zero candidates survive, the lane returns with no second query.
-3. **Stage 3 (PostgreSQL hydration)**: hydrates and verifies surviving chunk IDs in the same transaction with PostgreSQL `word_similarity` and all scope guards, preserving exact database collation and tie-breaking. Above 256 surviving candidates, Stage 3 passes exact ASCII Rust scores through `unnest` and still computes PostgreSQL `word_similarity` for non-ASCII or near-threshold rows.
+### Optional embeddings in clean-core
 
-AKASHA source failures are explicit diagnostics. An absent substrate selects Vault; a configured but unhealthy substrate reports degraded AKASHA rather than silently changing authority profiles.
+`athanor-host` defaults to lexical Recall. In PostgreSQL mode set both `ATHANOR_EMBED_URL` (`--embed-url`) and `ATHANOR_EMBED_MODEL` (`--embed-model`) or neither. A bare origin uses `/api/embed`. Use HTTP only for `127.0.0.1`, `[::1]` or `localhost`; other hosts require HTTPS. Do not put credentials or a query string in the URL. **The selected endpoint receives query text and newly saved memory bodies, including private ones.** Vault ignores these settings.
+
+`ATHANOR_EMBED_DIMENSIONS` (`--embed-dimensions`) defaults to 2048 and `ATHANOR_EMBED_TIMEOUT_SECS` (`--embed-timeout-secs`) to 10. Both must be positive. Allow enough time in your client for the provider request. Provider errors fall back to lexical search; a failed passage embedding does not undo a saved memory. Clean-core uses a minimum cosine similarity of 0.35.
+
+For an import, set `--embedding-model` or `ATHANOR_IMPORT_EMBEDDING_MODEL` to the exact model that produced the stored vectors. Use the same identity on replay. This labels existing vectors; it does not regenerate them. Leave the default `legacy-v0.7-vector-2048` when the original model is unknown.
 
 ## Orihon conversation archive
 

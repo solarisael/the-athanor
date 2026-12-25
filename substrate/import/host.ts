@@ -23,6 +23,36 @@ try {
     const recall = await client.request({ type: 'recall_query', query: 'lighthouse' });
     assert(recall.type === 'recall' && recall.hits.some(hit => hit.id === '401'));
 
+    // One live and one imported commons entry reach the study. The private note and the garden do not.
+    const shared = await client.request({ type: 'remember_write', kind: 'memory', room: 'house',
+        title: 'Foghorn repaired', body: 'The foghorn sounds again.', scope: { scope: 'company' } });
+    assert(shared.type === 'remember_write');
+    const commons = await client.request({ type: 'recall_query', query: 'foghorn' });
+    assert(commons.type === 'recall');
+    assert.deepEqual(new Set(commons.hits.map(hit => hit.id)), new Set(['408', shared.id]));
+
+    // Neither commons room opens, even with the House token. Each answers like a room nobody made.
+    async function door(room: string) {
+        const reply = await fetch(`${url}/room/${room}/spirits`, { redirect: 'error',
+            headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+        await reply.body?.cancel();
+        return reply.status;
+    }
+    const closed = await door('nowhere');
+    assert.equal(await door('study'), 200);
+    assert(closed >= 400 && closed < 500);
+
+    for (const id of ['408', shared.id]) {
+        assert.equal(await door(scalar(`SELECT room FROM memories WHERE id=${id}`)), closed);
+    }
+
+    const wake = await client.request({ type: 'continuity', action: 'wake' });
+    assert(wake.type === 'continuity' && wake.action === 'wake');
+    assert.equal(wake.boat?.id, 411);
+    assert.equal(wake.boat.operator, null);
+    assert.equal(wake.boat.body, 'Relieve the watch.');
+    assert.deepEqual(wake.unboated, [], 'shared writes must not enter a room handoff');
+
     const registry = await client.request({ type: 'commons', action: 'lessons_query',
         family: 'coding', ids: [3003], trigger_only: true });
     assert(registry.type === 'commons' && registry.action === 'lessons_query');

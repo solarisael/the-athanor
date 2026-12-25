@@ -80,6 +80,7 @@ test("memory dates, identifiers and nested scope cannot smuggle invalid authorit
         { event_date: "2023-02-29" }, { event_date: "0000-01-01" }, { supersedes: 2 ** 53 }, { supersedes: 0 },
         { scope: { scope: "private", min_elevation: 1 } }, { scope: { scope: "up", min_elevation: 32_768 } },
         { scope: { scope: "company", room: "study" } }, { family: "coding" },
+        { room: "garden" },
     ]) expect(() => parseTool("remember", { ...memory, ...change })).toThrow();
 });
 
@@ -93,6 +94,7 @@ test("lesson families accept only their own fields and shorter text limits", () 
         const lesson = { ...base, ...fields };
         expect(parseTool("remember", lesson)).toEqual({ type: "remember_write", ...lesson });
         expect(() => parseTool("remember", { ...lesson, event_date: null })).toThrow();
+        expect(() => parseTool("remember", { ...lesson, room: "house" })).toThrow();
     }
 
     for (const fields of [

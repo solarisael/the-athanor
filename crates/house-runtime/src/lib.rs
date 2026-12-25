@@ -3,6 +3,7 @@
 mod background;
 mod spirits;
 
+use akasha::EmbedClient;
 use anyhow::{Result, bail};
 use dispatch::{HouseBackend, RoomIdentity, VaultHouse};
 use hearth_ids::RoomKey;
@@ -28,6 +29,8 @@ pub enum Mode {
         database_url: String,
         nats_url: String,
         source: RoomSource,
+        /// Shared by every room. Without it, recall is lexical only.
+        embed_client: Option<Arc<EmbedClient>>,
     },
 }
 
@@ -80,6 +83,7 @@ impl House {
                 database_url,
                 nats_url,
                 source,
+                embed_client,
             } => {
                 let pool = PgPool::connect(&database_url).await?;
                 house.pool = Some(pool.clone());
@@ -89,6 +93,7 @@ impl House {
                     &nats_url,
                     config.secret,
                     source,
+                    embed_client,
                 )
                 .await
             }

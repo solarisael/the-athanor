@@ -2,6 +2,7 @@
 mod failure_map;
 mod planes;
 mod postgres;
+mod semantic;
 mod vault_room;
 
 pub use postgres::{PgHouse, postgres_house_id};

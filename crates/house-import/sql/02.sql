@@ -6,6 +6,11 @@ SELECT (doc->>'id')::bigint, pg_temp.import_room(doc->>'room'), doc->>'operator'
        doc->>'body', (doc->>'date')::date, (doc->>'created_at')::timestamptz
 FROM legacy WHERE rel = 'memories';
 
+-- Every active room reads the House's shared memories through this registration.
+-- A 'house' that only scopes lessons or spells has no room to register.
+INSERT INTO akasha_commons_rooms (room)
+SELECT room FROM import_rooms WHERE source_room = 'house' AND room IS NOT NULL;
+
 -- Legacy readers needed access to both ends. A v1 annotation inherits only
 -- the corrected record's visibility; don't expose a narrower correction.
 WITH edges AS (
@@ -30,8 +35,8 @@ SELECT 'memory_amendments', doc, 'v1 annotation cannot enforce the newer memory 
 FROM edges WHERE NOT safe;
 
 -- v1 has one vector slot per memory. Preserve the first embedded passage
--- exactly, not an average. The old table recorded no model identifier;
--- do not silently mix a deployment's custom vectors with the default model.
+-- exactly, not an average. The old table recorded no model identifier. The
+-- operator names it, or the default label keeps the vectors out of every model's search.
 WITH chunks AS (
     SELECT doc, (doc->>'memory_id')::bigint AS memory_id,
            row_number() OVER (PARTITION BY doc->>'memory_id'
@@ -39,7 +44,7 @@ WITH chunks AS (
     FROM legacy WHERE rel = 'memory_chunks' AND doc->>'body_embedding' IS NOT NULL
 ), embedded AS (
     INSERT INTO akasha_embeddings (memory_id, model, embedding)
-    SELECT memory_id, 'legacy-v0.7-vector-2048', translate(doc->>'body_embedding', '[]', '{}')::real[]
+    SELECT memory_id, current_setting('athanor.import_embedding_model'), translate(doc->>'body_embedding', '[]', '{}')::real[]
     FROM chunks WHERE position = 1
 )
 INSERT INTO import_archive (rel, doc, reason)

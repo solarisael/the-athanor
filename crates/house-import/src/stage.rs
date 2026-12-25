@@ -75,8 +75,19 @@ async fn copy_table(
     Ok(())
 }
 
-pub async fn apply(target: &mut PgConnection, floors: &sequences::Floors) -> Result<()> {
+pub async fn apply(
+    target: &mut PgConnection,
+    floors: &sequences::Floors,
+    embedding_model: &str,
+) -> Result<()> {
     sequences::restart(target, floors).await?;
+
+    // Map 02 reads this setting. It ends with the transaction and never becomes SQL text.
+    sqlx::query("SELECT set_config('athanor.import_embedding_model', $1, true)")
+        .bind(embedding_model)
+        .execute(&mut *target)
+        .await
+        .context("cannot set the embedding model")?;
 
     for (index, sql) in MAPS.iter().enumerate() {
         sqlx::raw_sql(sql)

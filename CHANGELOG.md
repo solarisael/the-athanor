@@ -20,7 +20,12 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Added
+- PostgreSQL rooms can recall shared House memories and write to the commons with `room: "house"`. Memory visibility still applies. Vault refuses commons writes.
+- Recall uses indexed tokens and trigrams. An optional Ollama-compatible endpoint adds semantic matches and embeds newly saved memories. Provider failures leave lexical Recall and durable writes available.
+
 ### Fixed
+- Wake reads legacy company-scoped paper boats without exposing another operator's private handoff or using it as the cutoff.
 - Lesson imports preserve space-separated tool scopes, underscored tool names and path globs. Language filters now recognize 27 keys, including both `tsx` and `typescript` for `.tsx` and both `shell` and `bash` for `.sh`.
 - Lesson tool names reject surrounding whitespace instead of trimming it. Path globs use backslash escapes on Windows as on Linux and macOS.
 

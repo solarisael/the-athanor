@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 chrono = { workspace = true, features = ["clock"] }
-futures-util = "0.3"
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 protocol = { path = "../protocol" }
@@ -16,7 +15,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 sqlx.workspace = true
 thiserror = "2"
-tokio.workspace = true
 
 [dev-dependencies]
 sqlx = { workspace = true, features = ["macros", "migrate"] }
+tokio.workspace = true

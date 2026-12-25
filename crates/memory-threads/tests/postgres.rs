@@ -333,6 +333,46 @@ async fn neighbors_label_history_and_hide_private_rows(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn shared_threads_only_expose_visible_history_to_active_readers(pool: PgPool) {
+    setup(&pool).await;
+    let key = text("shore");
+    join(&pool, &north(), &key, &ids(&[3, 1, 2])).await.unwrap();
+    let reader = actor("south", "guest");
+    sqlx::raw_sql(
+        "UPDATE memories SET scope='company' WHERE id IN (1,3);
+        UPDATE spirits SET status='retired', retired_at=now() WHERE room='north';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        neighbors(&pool, &reader, &ids(&[1]))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query("INSERT INTO akasha_commons_rooms(room) VALUES ('north')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let found = neighbors(&pool, &reader, &ids(&[1])).await.unwrap();
+    assert_eq!(
+        found.iter().map(|row| row.neighbor_id).collect::<Vec<_>>(),
+        [3]
+    );
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='south'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        neighbors(&pool, &reader, &ids(&[1]))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[sqlx::test(migrations = false)]
 async fn concurrent_joins_build_one_chain(pool: PgPool) {
     setup(&pool).await;
     let (key, writer) = (text("tides"), north());

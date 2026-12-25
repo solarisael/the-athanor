@@ -80,6 +80,7 @@ receipt = json.loads((work / 'receipt.json').read_text())
 require(receipt == json.loads((work / 'replay.json').read_text()), 'replay changed receipt')
 extras = [{'name': name, 'row_count': count} for name, count in EXTRAS]
 require(receipt['ignored_extra_tables'] == extras, 'wrong extra table report')
+require(receipt['embedding_model'] == os.environ['ATHANOR_IMPORT_EMBEDDING_MODEL'], 'wrong embedding model')
 
 busy = json.loads((work / 'busy.json').read_text())
 walked = {'name': 'public.gym_walk_ledger', 'row_count': 1}
@@ -110,7 +111,8 @@ for rel, expected in originals.items():
     require(fingerprint(staged[rel]) == expected, f'original not preserved: {rel}')
 
 required = '''units operators spirits spirit_texts room_settings spellbook_pages memories
-akasha_embeddings memory_amendments named_entities design_documents lessons lesson_trigger_events
+akasha_embeddings akasha_commons_rooms akasha_memory_search
+memory_amendments named_entities design_documents lessons lesson_trigger_events
 paper_boats active_boat_paths hallway_channels hallway_messages hallway_knocks crane_outbox
 giga_events giga_candidates giga_reviews docket_goals docket_quests docket_attempts restart_intents
 worker_swarms worker_instances spells spell_tier_chains spell_casts spell_eval_runs orihon_units

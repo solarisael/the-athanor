@@ -182,6 +182,26 @@ async function memory(study) {
     return id;
 }
 
+async function embeddings(study, id) {
+    const log = Bun.file(`${dir}/embed-log`);
+    if (mode === 'vault') {
+        assert.equal(await log.exists(), false, 'Vault contacted the embedding endpoint');
+        return;
+    }
+    assert.equal(sql(`SELECT model FROM akasha_embeddings WHERE memory_id=${BigInt(id)}`), 'sandbox:fixture');
+    const semantic = { ...recall, query: 'zephyrquartz' };
+    assert.equal((await study.call(semantic, 'recall')).hits[0]?.id, id);
+    const prepared = await study.call({ type: 'prepare_context', query: semantic.query, max_bytes: 2048 }, 'context_prepared');
+    assert.match(prepared.text, /copperthrush/i);
+    const saved = await study.call({ ...note, title: 'Pier', body: 'wharfplank' });
+    const fallback = await study.call({ ...recall, query: 'wharfplank' }, 'recall');
+    assert.equal(fallback.hits[0]?.id, saved.id);
+    const requests = await log.text();
+    assert.match(requests, /passage:offline/);
+    assert.match(requests, /query:offline/);
+    console.log('Host embeddings: semantic Recall, context, durable write and HTTP 500 fallback passed');
+}
+
 async function portable(study) {
     const instance_id = randomUUID();
     const post = (request, status) => http('/room/study/session', status, auth, request);
@@ -361,6 +381,7 @@ try {
     const study = await connect('study');
     const garden = await connect('garden');
     const id = await memory(study);
+    await embeddings(study, id);
     await portable(study);
     await worker(study);
     const insula = await http('/room/study/insula/status');

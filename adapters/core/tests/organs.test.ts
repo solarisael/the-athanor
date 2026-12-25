@@ -44,6 +44,15 @@ async function remember(args: Record<string, unknown>): Promise<number> {
 }
 
 describe.if(mode === "vault")("a Vault House", () => {
+    test("a commons write never turns into a local Vault note", async () => {
+        await expect(remember({ kind: "memory", room: "house", scope: { scope: "private" },
+            title: "Vault commons", body: "sandalwoodsignal" })).rejects.toMatchObject({
+            failure: { class: "configuration", code: "postgres_required" },
+        });
+        const reply = await study.request(parseTool("recall", { query: "sandalwoodsignal" }));
+        expect(reply).toMatchObject({ type: "recall", hits: [] });
+    });
+
     for (const name of names.filter(name => !vaultTools.includes(name))) {
         test(`${name} says it needs Postgres`, async () => {
             await expect(study.request(parseTool(name, organArgs(name)))).rejects.toMatchObject({
@@ -62,6 +71,19 @@ describe.if(mode === "vault")("a Vault House", () => {
 });
 
 describe.if(mode === "postgres")("a Postgres House", () => {
+    test("house memories cross rooms but room-local company notes do not", async () => {
+        const note = { kind: "memory", scope: { scope: "company" }, body: "copperfinch" };
+        const local = await remember({ ...note, title: "Local" });
+        const shared = await remember({ ...note, room: "house", title: "Shared" });
+        for (const client of [study, garden]) {
+            const reply = await client.request(parseTool("recall", { query: "copperfinch" }));
+            if (reply.type !== "recall") throw new Error("Expected recall");
+            const ids = reply.hits.map(hit => hit.id);
+            expect(ids).toContain(String(shared));
+            expect(ids.includes(String(local))).toBe(client === study);
+        }
+    });
+
     test("a boat, a thread and a Cabinet cycle come back as they were written", async () => {
         const note = { kind: "memory", scope: { scope: "private" }, body: "A brasswhistle marks the tide." };
         const first = await remember({ ...note, title: "Flood", event_date: "2026-01-01" });

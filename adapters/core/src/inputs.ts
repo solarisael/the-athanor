@@ -61,6 +61,7 @@ export const visibilityScope = z.discriminatedUnion("scope", [
 // MCP requires an object at the root. The wire flattens both kind and family into it.
 const rememberFields = z.strictObject({
     kind: z.enum(["memory", "lesson"]),
+    room: z.literal("house").optional(),
     title: text(240),
     body: text(65_536),
     scope: visibilityScope.optional(),
@@ -75,7 +76,7 @@ const rememberFields = z.strictObject({
 
 type Fields = z.output<typeof rememberFields>;
 type Remember = Pick<Fields, "title" | "body"> & (
-    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "event_date" | "supersedes">)
+    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "room" | "event_date" | "supersedes">)
     | ({ kind: "lesson"; slug: string } & (
         | { family: "coding"; tags?: string[] }
         | { family: "project"; project: string }
@@ -90,7 +91,7 @@ export const remember = rememberFields.refine((value): value is Remember => {
             && value.tags === undefined && value.project === undefined && value.stage === undefined;
     }
 
-    if (value.scope !== undefined || value.event_date !== undefined || value.supersedes !== undefined) return false;
+    if (value.room !== undefined || value.scope !== undefined || value.event_date !== undefined || value.supersedes !== undefined) return false;
     if (!value.family || !value.slug || !withinScalars(value.title, 200) || !withinScalars(value.body, 16_384)) return false;
 
     return (value.family === "project") === (value.project !== undefined)

@@ -2,6 +2,7 @@ use std::{num::NonZeroUsize, time::Duration};
 
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 
 use crate::{EmbeddingProvider, Error};
 use hearth_ids::NonEmptyText;
@@ -11,6 +12,26 @@ pub struct Embedding {
     pub(crate) model: NonEmptyText<512>,
     pub(crate) values: Vec<f32>,
     pub(crate) input: NonEmptyText<65_536>,
+}
+
+impl Embedding {
+    /// Replace the stored vector, including one from another model. Refuses a memory
+    /// whose body is not the exact text that was embedded.
+    pub async fn upsert(&self, pool: &PgPool, memory_id: i64) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO akasha_embeddings(memory_id,model,embedding)
+            SELECT id,$2,$3 FROM memories WHERE id=$1 AND body=$4
+            ON CONFLICT (memory_id) DO UPDATE SET model=EXCLUDED.model,embedding=EXCLUDED.embedding
+            RETURNING memory_id",
+        )
+        .bind(memory_id)
+        .bind(self.model.as_str())
+        .bind(&self.values)
+        .bind(self.input.as_str())
+        .fetch_one(pool)
+        .await?;
+        Ok(())
+    }
 }
 
 /// A reusable Ollama embedding connection pool. The endpoint is Host configuration.

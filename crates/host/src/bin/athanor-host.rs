@@ -2,6 +2,7 @@ use std::{io::Write, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
+use embedding_config::EmbeddingArgs;
 use hearth_ids::RoomKey;
 use house_runtime::{Config, House, Mode, RoomSource};
 use std::{fs, io::ErrorKind, path::Path};
@@ -43,6 +44,9 @@ struct Args {
         required_if_eq("mode", "postgres")
     )]
     nats_url: Option<String>,
+    // Optional in Postgres mode. Vault never reads these values.
+    #[command(flatten)]
+    embedding: EmbeddingArgs,
 }
 
 fn parse_room(raw: &str) -> Result<RoomKey, String> {
@@ -77,6 +81,7 @@ impl Args {
             Backend::Postgres => Mode::Postgres {
                 database_url: self.database_url.context("missing --database-url")?,
                 nats_url: self.nats_url.context("missing --nats-url")?,
+                embed_client: self.embedding.client()?,
                 source: if self.rooms.is_empty() {
                     RoomSource::Spirits
                 } else {

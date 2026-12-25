@@ -1,7 +1,7 @@
 //! NOTIFY is an invalidation only. PostgreSQL decides ownership on every reconciliation.
 
 use crate::{RoomSource, Runtime, background::Background};
-use akasha::spirits::active_spirits;
+use akasha::{EmbedClient, spirits::active_spirits};
 use anyhow::{Context, Result, bail};
 use dispatch::{HouseBackend, PgHouse, RoomIdentity};
 use hearth_ids::{OperatorKey, RoomKey, Slug};
@@ -15,6 +15,7 @@ struct Supervisor {
     source: RoomSource,
     house_id: Slug,
     secret: [u8; 32],
+    embed_client: Option<Arc<EmbedClient>>,
     background: Background,
     draining: BTreeMap<RoomKey, TaskTracker>,
 }
@@ -25,6 +26,7 @@ pub(super) async fn start(
     nats_url: &str,
     secret: [u8; 32],
     source: RoomSource,
+    embed_client: Option<Arc<EmbedClient>>,
 ) -> Result<()> {
     let house_id = dispatch::postgres_house_id(&runtime.state_dir)?;
     // Listen before taking the first snapshot: a commit during startup cannot be missed.
@@ -44,6 +46,7 @@ pub(super) async fn start(
         source,
         house_id,
         secret,
+        embed_client,
         background,
         draining: BTreeMap::new(),
     };
@@ -196,12 +199,15 @@ impl Supervisor {
     }
 
     async fn open(&self, identity: RoomIdentity) -> Result<()> {
-        let pg = PgHouse::new(
+        let mut pg = PgHouse::new(
             self.pool.clone(),
             identity,
             self.house_id.clone(),
             self.secret,
         );
+        if let Some(client) = &self.embed_client {
+            pg = pg.with_embed_client(client.clone());
+        }
         pg.provision().await?;
         let room = self.runtime.prepare(HouseBackend::Postgres(pg)).await?;
         self.background.open(&room).await?;

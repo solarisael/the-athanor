@@ -50,6 +50,7 @@ fn every_client_command_variant_round_trips_through_serde_json() {
             limit: NonZeroU16::new(8),
         }),
         ClientCommand::RememberWrite(RememberWrite::Memory {
+            room: Some(CommonsOrRoomKey::Commons),
             title: NonEmptyText::parse("Milestone 1").unwrap(),
             body: NonEmptyText::parse("Pure core landed").unwrap(),
             scope: VisibilityScope::Up { min_elevation: Elevation::parse(2).unwrap() },

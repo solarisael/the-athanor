@@ -119,6 +119,98 @@ async fn signed_pointer_never_replays_or_crosses_rooms(pool: PgPool) -> Result<(
     Ok(())
 }
 
+/// The rows house-import leaves for a legacy boat: company scope and a settled receipt.
+async fn import_boat(pool: &PgPool, author: Option<&str>, body: &str) -> Result<i64> {
+    let (id, outbox): (i64, i64) = sqlx::query_as(
+        "WITH boat AS (
+            INSERT INTO memories(room,operator_key,scope,kind,title,body)
+            VALUES('north',$1,'company','paper-boat','legacy boat',$2) RETURNING id
+        ) INSERT INTO crane_outbox(room,lane,record_id,digest)
+          SELECT 'north','boat.ready',id,encode(sha256(convert_to($2,'UTF8')),'hex') FROM boat
+          RETURNING record_id,outbox_id",
+    )
+    .bind(author)
+    .bind(body)
+    .fetch_one(pool)
+    .await?;
+    for state in ["leased", "dead_letter"] {
+        sqlx::query("UPDATE crane_outbox SET state=$2 WHERE outbox_id=$1")
+            .bind(outbox)
+            .bind(state)
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query("INSERT INTO paper_boats(memory_id,outbox_id,source_path) VALUES($1,$2,$3)")
+        .bind(id)
+        .bind(outbox)
+        .bind(source_identity("north", author, body))
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_upgraded_house_wakes_on_imported_boats(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    // The view as shipped before scope became a column.
+    sqlx::raw_sql(
+        "DROP VIEW active_boats;
+        CREATE VIEW active_boats AS
+         SELECT m.room,m.id,m.body,m.operator_key,b.source_path,b.outbox_id,c.digest,c.created_at,
+                m.title,m.event_date,m.created_at AS memory_created_at
+         FROM paper_boats b JOIN memories m ON m.id=b.memory_id
+         JOIN crane_outbox c ON c.outbox_id=b.outbox_id AND c.room=m.room AND c.record_id=m.id
+         WHERE m.kind='paper-boat' AND m.authority_state='active' AND m.scope='private' AND c.lane='boat.ready'",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO memories(room,title,body) VALUES('north','before','x')")
+        .execute(&pool)
+        .await?;
+    let legacy = import_boat(&pool, None, "a letter from the old House").await?;
+    install(&pool).await?;
+
+    let north = Room {
+        pool: &pool,
+        key: &RoomKey::parse("north")?,
+    };
+    let owner = OperatorKey::parse("owner")?;
+    let other = OperatorKey::parse("other")?;
+    let boat = north.wake(&owner).await?.context("missing legacy boat")?;
+    assert_eq!(i64::from(boat.id), legacy);
+    assert_eq!(boat.operator_key, None);
+    // The imported boat is the cutoff: 'before' is older and stays out of the tail.
+    assert!(north.unboated_tail(&owner).await?.records.is_empty());
+
+    // Company scope opens a signed import to another operator; a fresh cast stays private.
+    let signed = import_boat(&pool, Some("owner"), "signed in the old House").await?;
+    let private = north.sleep("for the owner alone", Some(&owner)).await?;
+    let boat = north.wake(&other).await?.context("missing signed boat")?;
+    assert_eq!(i64::from(boat.id), signed);
+    let boat = north.wake(&owner).await?.context("missing private boat")?;
+    assert_eq!(i64::from(boat.id), private.memory_id);
+
+    // An unowned memory between the two boats is behind the owner's cutoff, not the other's.
+    sqlx::query("UPDATE memories SET authority_state='archived',archived_at=now() WHERE id=$1")
+        .bind(signed)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO memories(room,title,body) VALUES('north','between','x')")
+        .execute(&pool)
+        .await?;
+    north.sleep("the owner's next letter", Some(&owner)).await?;
+    assert!(north.unboated_tail(&owner).await?.records.is_empty());
+    let tail = north.unboated_tail(&other).await?;
+    assert_eq!(
+        tail.records
+            .iter()
+            .map(|memory| memory.title.as_str())
+            .collect::<Vec<_>>(),
+        ["between"]
+    );
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 async fn jetstream_persists_across_reconnect(pool: PgPool) -> Result<()> {
     setup(&pool).await?;

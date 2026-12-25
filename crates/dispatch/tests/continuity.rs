@@ -197,6 +197,68 @@ async fn a_reassigned_room_keeps_each_operators_wake_private(pool: PgPool) -> Re
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_imported_boat_opens_for_any_holder_while_private_wakes_stay_shut(
+    pool: PgPool,
+) -> Result<()> {
+    setup(&pool).await?;
+    let reader = open(&pool, "north", "reader")?;
+    let rival = open(&pool, "north", "other")?;
+    let letter = "a letter from the old House";
+    memory(&pool, "north", "Before", "2026-01-01").await?;
+    sqlx::query(
+        "WITH boat AS (
+            INSERT INTO memories(room,scope,kind,title,body)
+            VALUES ('north','company','paper-boat','legacy boat',$1) RETURNING id
+        ), crane AS (
+            INSERT INTO crane_outbox(room,lane,record_id,digest)
+            SELECT 'north','boat.ready',id,encode(sha256(convert_to($1,'UTF8')),'hex') FROM boat
+            RETURNING record_id,outbox_id
+        ) INSERT INTO paper_boats(memory_id,outbox_id,source_path)
+          SELECT record_id,outbox_id,$2 FROM crane",
+    )
+    .bind(letter)
+    .bind(origami::boats::source_identity("north", None, letter))
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO memories(room,title,body) VALUES ('north','Unowned','body')")
+        .execute(&pool)
+        .await?;
+
+    // Recall reaches the commons, but its newer memories are not this room's tail.
+    sqlx::raw_sql(
+        "INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('annex','Annex','reader');
+         UPDATE spirits SET status='retired',retired_at=now() WHERE room='annex';
+         INSERT INTO akasha_commons_rooms(room) VALUES ('annex');
+         INSERT INTO memories(room,scope,title,body) VALUES ('annex','company','Commons','body');",
+    )
+    .execute(&pool)
+    .await?;
+    let recalled: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM akasha_recallable('north','reader') WHERE title='Commons')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(recalled);
+    assert_eq!(
+        wake_summary(&reader).await?,
+        (Some(letter.to_owned()), vec!["Unowned".to_owned()])
+    );
+
+    ask(
+        &reader,
+        json!({"action": "sleep", "body": "reader's letter"}),
+    )
+    .await?;
+    memory(&pool, "north", "Reader's memory", "2026-01-02").await?;
+    reassign(&pool, "north", "other").await?;
+    assert_eq!(
+        wake_summary(&rival).await?,
+        (Some(letter.to_owned()), vec!["Unowned".to_owned()])
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn cabinet_round_trips_drawers_and_repetitions(pool: PgPool) -> Result<()> {
     setup(&pool).await?;
     let north = open(&pool, "north", "reader")?;

@@ -9,6 +9,8 @@ pub struct ImportReceipt {
     source_identity: String,
     target_identity: String,
     map_sha256: String,
+    /// The operator names the model; v0.7 never recorded which one wrote its vectors.
+    embedding_model: String,
     ignored_extra_tables: Vec<catalog::ExtraTable>,
     source: Tables,
     source_next_ids: sequences::Floors,
@@ -31,6 +33,7 @@ impl ImportReceipt {
         conn: &mut PgConnection,
         source_identity: String,
         target_identity: String,
+        embedding_model: String,
         source: Tables,
         ignored_extra_tables: Vec<catalog::ExtraTable>,
         source_next_ids: sequences::Floors,
@@ -60,6 +63,7 @@ impl ImportReceipt {
             source_identity,
             target_identity,
             map_sha256: stage::digest(),
+            embedding_model,
             ignored_extra_tables,
             source,
             source_next_ids,
@@ -86,7 +90,7 @@ impl ImportReceipt {
 
             ensure!(
                 matches,
-                "import checkpoint mismatch: source, mapping, target or sequences changed"
+                "import checkpoint mismatch: source, mapping, embedding model, target or sequences changed"
             );
         } else {
             sqlx::query(

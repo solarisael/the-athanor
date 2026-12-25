@@ -54,6 +54,16 @@ refuse() {
 ATHANOR_IMPORT_SOURCE_URL=$SANDBOX_PG_URL refuse 'same database'
 ATHANOR_IMPORT_SOURCE_URL=${SANDBOX_PG_URL/postgres@/postgres:import-secret@} refuse 'same database'
 
+# Options are settled before either database opens. A refusal never echoes an argument.
+refuse 'usage: athanor-import' --embedding-model
+refuse 'usage: athanor-import' --idempotent --idempotent
+refuse 'usage: athanor-import' --embedding-model one --embedding-model two
+refuse 'usage: athanor-import' 'postgresql://reader:import-secret@localhost/house'
+for name in '' ' ' --idempotent $'bad\amodel' "$(printf '%0513d' 0)"; do
+    refuse 'invalid embedding model name' --embedding-model "$name"
+done
+ATHANOR_IMPORT_EMBEDDING_MODEL='' refuse 'invalid embedding model name'
+
 # Each House table is required, whatever else shares the database.
 admin=${SANDBOX_PG_URL/\/postgres\?/\/template1?}
 "${psql_cmd[@]}" "$admin" -c 'CREATE DATABASE incomplete TEMPLATE legacy'
@@ -90,7 +100,23 @@ refuse 'SQLSTATE 23514'
 [[ $(target_db -c 'SELECT count(*) FROM spirits') == 0 ]]
 target_db -c 'ALTER TABLE memories DROP CONSTRAINT proof_failure'
 
-"$importer" >"$work/receipt.json"
+# Without a name the vectors keep the inert legacy label, and the checkpoint remembers that.
+"${psql_cmd[@]}" "$admin" -c 'CREATE DATABASE unnamed TEMPLATE postgres'
+unnamed=${SANDBOX_PG_URL/\/postgres\?/\/unnamed?}
+model=hf.co/zenmagnets/Nemotron-3-Embed-1B-Q4_K_M-GGUF:latest
+stored_model() { "${psql_cmd[@]}" "$unnamed" -c 'SELECT DISTINCT model FROM akasha_embeddings'; }
+ATHANOR_IMPORT_TARGET_URL=$unnamed "$importer" >"$work/unnamed.json"
+[[ $(stored_model) == legacy-v0.7-vector-2048 ]]
+[[ $(jq -r .embedding_model "$work/unnamed.json") == legacy-v0.7-vector-2048 ]]
+ATHANOR_IMPORT_TARGET_URL=$unnamed "$importer" --idempotent >/dev/null
+ATHANOR_IMPORT_TARGET_URL=$unnamed refuse 'checkpoint mismatch' --embedding-model "$model" --idempotent
+[[ $(stored_model) == legacy-v0.7-vector-2048 ]]
+
+# The flag wins over the environment. Replays take the same name from the environment.
+ATHANOR_IMPORT_EMBEDDING_MODEL=overridden "$importer" --embedding-model "$model" >"$work/receipt.json"
+refuse 'checkpoint mismatch' --idempotent
+export ATHANOR_IMPORT_EMBEDDING_MODEL=$model
+refuse 'checkpoint mismatch' --idempotent --embedding-model overridden
 refuse 'non-empty target'
 "$importer" --idempotent >"$work/replay.json"
 # The other programs keep working. Their new rows change the report, not the verified import.
@@ -124,4 +150,4 @@ next=$(target_db -c 'SELECT max(id)+1 FROM memories')
 target_db -c "ALTER SEQUENCE memories_id_seq RESTART WITH $next"
 "$importer" --idempotent >"$work/replay.json"
 [[ $(snapshot) == "$before" ]]
-echo 'Import: 53 migrations, 88 required and 8 extra tables, read-only source, rollback, refusal, verified replay and guards passed'
+echo 'Import: 53 migrations, 88 required and 8 extra tables, read-only source, embedding model, rollback, refusal, verified replay and guards passed'

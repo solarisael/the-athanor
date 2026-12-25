@@ -3,7 +3,7 @@ use crate::{
     F, RoomIdentity,
     failure_map::{refuse, storage, vault},
 };
-use hearth_ids::VisibilityScope;
+use hearth_ids::{CommonsOrRoomKey, VisibilityScope};
 use protocol::commands::{library, research};
 use protocol::{
     ClientCommand as C, FailureClass, RecallHit, ServerResponse as R,
@@ -64,12 +64,13 @@ impl VaultHouse {
         let notes = self.notes.clone();
         match command {
             C::RememberWrite(RememberWrite::Memory {
+                room,
                 title,
                 body,
                 scope: VisibilityScope::Private {},
                 event_date: None,
                 supersedes: None,
-            }) => {
+            }) if room.as_ref().is_none_or(|target| matches!(target, CommonsOrRoomKey::Room(key) if *key == self.identity.room)) => {
                 let (title, body) = (title.clone(), body.clone());
                 let id = spawn_blocking(move || notes.remember(title.as_str(), body.as_str()))
                     .await

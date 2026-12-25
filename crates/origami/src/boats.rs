@@ -109,8 +109,8 @@ impl Room<'_> {
 
         let receipt = sqlx::query_as(
             "WITH boat AS (
-            INSERT INTO memories(room,operator_key,kind,title,body,event_date)
-            VALUES($1,$2,$3,'paper boat — ' || CURRENT_DATE,$4,CURRENT_DATE) RETURNING id
+            INSERT INTO memories(room,operator_key,scope,kind,title,body,event_date)
+            VALUES($1,$2,'private',$3,'paper boat — ' || CURRENT_DATE,$4,CURRENT_DATE) RETURNING id
         ), crane AS (
             INSERT INTO crane_outbox(room,lane,record_id,digest)
             SELECT $1,$5,id,$6 FROM boat RETURNING record_id,outbox_id
@@ -131,13 +131,14 @@ impl Room<'_> {
     }
 
     /// The latest boat this operator may read. A reassigned room keeps its former
-    /// operator's letters, so the room key alone never opens one.
+    /// operator's private letters, so the room key alone never opens one. Imported
+    /// boats are company-scoped and open to whoever holds the room.
     pub async fn wake(&self, operator: &OperatorKey) -> Result<Option<Boat>> {
         // Bound the transfer without skipping a damaged latest boat for an older one.
         let boat = sqlx::query_as::<_, Boat>(
             "SELECT room,id,outbox_id,title,event_date,memory_created_at,
             operator_key,digest,source_path,left(body,$2) AS body FROM active_boats
-            WHERE room=$1 AND (operator_key IS NULL OR operator_key=$3)
+            WHERE room=$1 AND (operator_key IS NULL OR scope='company' OR operator_key=$3)
             ORDER BY id DESC LIMIT 1",
         )
         .bind(self.key.as_str())
@@ -152,14 +153,15 @@ impl Room<'_> {
         Ok(boat)
     }
 
-    /// Memories this operator may recall that are newer than the boat `wake` returns.
+    /// This room's memories the operator may recall that are newer than the boat `wake`
+    /// returns. Recall also reaches the House commons; a room's tail does not.
     /// Needs Akasha's `akasha_recallable` in the database; installing Origami does not.
     pub async fn unboated_tail(&self, operator: &OperatorKey) -> Result<Tail> {
         // The cutoff must match wake's filter: a boat this operator cannot read hides nothing.
         let mut records = sqlx::query_as(
             "SELECT id,title,event_date,created_at FROM akasha_recallable($1,$2)
-            WHERE id>coalesce((SELECT max(id) FROM active_boats
-                WHERE room=$1 AND (operator_key IS NULL OR operator_key=$2)),0)
+            WHERE room=$1 AND id>coalesce((SELECT max(id) FROM active_boats
+                WHERE room=$1 AND (operator_key IS NULL OR scope='company' OR operator_key=$2)),0)
             ORDER BY id DESC LIMIT $3",
         )
         .bind(self.key.as_str())

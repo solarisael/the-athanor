@@ -26,6 +26,7 @@ WITH source AS MATERIALIZED (
     JOIN memories m ON m.id = member.memory_id
     -- Paper boats are private handoffs. Recall never shows them, not even as neighbors.
     WHERE m.kind <> 'paper-boat'
+      AND (m.room = $1 OR EXISTS (SELECT FROM akasha_commons_rooms c WHERE c.room = m.room))
       AND (m.operator_key IS NULL
            OR akasha_visible($2, m.operator_key, m.scope, m.min_elevation))
 )
@@ -33,7 +34,8 @@ SELECT ranked.memory_id, ranked.thread_key AS thread, ranked.direction, ranked.n
        ranked.title, left(ranked.body, 640) AS excerpt, ranked.authority_state,
        -- Never name a successor the reader cannot open.
        (SELECT successor.id FROM memories successor
-        WHERE successor.id = ranked.superseded_by AND successor.room = $1
+        WHERE successor.id = ranked.superseded_by
+          AND (successor.room = $1 OR EXISTS (SELECT FROM akasha_commons_rooms c WHERE c.room = successor.room))
           AND successor.kind <> 'paper-boat'
           AND (successor.operator_key IS NULL
                OR akasha_visible($2, successor.operator_key, successor.scope,

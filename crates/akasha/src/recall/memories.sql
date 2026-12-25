@@ -7,32 +7,45 @@ WITH terms AS MATERIALIZED (
         'an and are as at be been but by da das de do dos em for from had has have if in is it its na nas no nos of on or os para por que se so than that the their them then this to um uma was we were with you
          about actually again all also am any around ass basically being bro can cant could damn did didnt does doesnt doing dont dude dummy even ever exactly fuck fucking get gonna got gotta he her here hey him his hmm how im into isnt ive just kek kinda know like literally ll lmao lmfao lol man many maybe me much my nah never now oh ok okay our owo pretty probably quite re really rofl she shit should some something sorta still stuff sure thats there these they thing things think those too uh us uwu ve very wanna well what whats when where which who why will would xd yeah yep yes your youre
          acho aí assim cara coisa coisas ela elas ele eles entao então essa esse eu foi gente isso isto já kk lá mano mas mesmo meu minha muito nao não ne né nem porque pq pra sei sim ta tá tambem também tb tem ter tipo vc voce você', '\s+'))
-), corpus AS MATERIALIZED (
-    SELECT id, kind, created_at, akasha_tokens(title) AS titles, akasha_tokens(body) AS bodies,
-           to_char(event_date,'YYYY-MM-DD') = ANY(akasha_tokens($3)) AS dated,
-           CASE WHEN ($10::bigint[] IS NULL OR id = ANY($10)) AND EXISTS (SELECT FROM terms)
-                THEN greatest(word_similarity($3,title), word_similarity($3,body))::float8
-                ELSE 0 END AS lexical_score
+), probe AS MATERIALIZED (
+    -- Skip stopword-only input. A runtime search key keeps the GIN probe
+    -- independent of how many trigrams a long literal contains at plan time.
+    SELECT $3::text AS phrase WHERE EXISTS (SELECT FROM terms)
+), visible AS MATERIALIZED (
+    SELECT id, kind, created_at,
+           to_char(event_date,'YYYY-MM-DD') = ANY(ARRAY(SELECT term FROM terms)) AS dated
     FROM akasha_recallable($1,$2)
+), fuzzy AS MATERIALIZED (
+    -- Keep the indexed predicates on the base columns. Only score candidates
+    -- joined to the reader's visible corpus; never transfer bodies for filtering.
+    SELECT v.id, greatest(word_similarity($3,m.title), word_similarity($3,m.body))::float8 AS lexical_score
+    FROM memories m JOIN visible v ON v.id = m.id
+    WHERE (SELECT phrase FROM probe) <% m.title OR (SELECT phrase FROM probe) <% m.body
 ), stats AS (
     SELECT count(*)::float8 AS n,
-           greatest(avg(cardinality(titles)),1)::float8 AS title_avg,
-           greatest(avg(cardinality(bodies)),1)::float8 AS body_avg
-    FROM corpus
+           greatest(avg(title_len),1)::float8 AS title_avg,
+           greatest(avg(body_len),1)::float8 AS body_avg
+    FROM visible JOIN akasha_memory_search ON memory_id = id
+), matched AS MATERIALIZED (
+    SELECT s.* FROM akasha_memory_search s JOIN visible ON id = memory_id
+    WHERE title_tokens && (SELECT array_agg(term) FROM terms)
+       OR body_tokens && (SELECT array_agg(term) FROM terms)
+       OR kind_tokens && (SELECT array_agg(term) FROM terms)
 ), frequencies AS (
-    SELECT id, term, n, count(*) OVER (PARTITION BY term) AS df,
-           4 * cardinality(array_positions(titles,term)) / (0.7 + 0.3 * cardinality(titles)/title_avg)
-           + cardinality(array_positions(bodies,term)) / (0.25 + 0.75 * cardinality(bodies)/body_avg)
-           + 0.5 * cardinality(array_positions(akasha_tokens(kind),term)) AS tf
-    FROM corpus CROSS JOIN stats JOIN terms ON true
-    WHERE term = ANY(titles) OR term = ANY(bodies) OR term = ANY(akasha_tokens(kind))
+    SELECT memory_id AS id, term, n, count(*) OVER (PARTITION BY term) AS df,
+           4 * cardinality(array_positions(title_tokens,term)) / (0.7 + 0.3 * title_len/title_avg)
+           + cardinality(array_positions(body_tokens,term)) / (0.25 + 0.75 * body_len/body_avg)
+           + 0.5 * cardinality(array_positions(kind_tokens,term)) AS tf
+    FROM matched CROSS JOIN stats JOIN terms ON true
+    WHERE term = ANY(title_tokens) OR term = ANY(body_tokens) OR term = ANY(kind_tokens)
 ), bm25f AS (
     SELECT id, sum(ln((n+1)/(df+0.5)) * 2.2 * tf / (1.2+tf) ORDER BY term) AS relevance
     FROM frequencies GROUP BY id
 ), scores AS MATERIALIZED (
-    SELECT m.id, m.kind, m.created_at, m.lexical_score, m.dated,
+    SELECT m.id, m.kind, m.created_at, coalesce(f.lexical_score,0) AS lexical_score, m.dated,
            coalesce(b.relevance,0) AS bm25f_score, cosine.score AS semantic_score
-    FROM corpus m LEFT JOIN bm25f b USING (id)
+    FROM visible m LEFT JOIN bm25f b USING (id)
+    LEFT JOIN fuzzy f USING (id)
     LEFT JOIN akasha_embeddings e ON e.memory_id = m.id AND e.model = $5
          AND cardinality(e.embedding) = cardinality($6::real[])
     LEFT JOIN LATERAL (

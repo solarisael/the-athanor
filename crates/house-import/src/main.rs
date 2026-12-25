@@ -1,5 +1,6 @@
 //! One read-only legacy snapshot, one atomic installation into an empty v1 House.
 mod catalog;
+mod options;
 mod receipt;
 mod sequences;
 mod stage;
@@ -29,14 +30,10 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
-    let mut args = env::args_os().skip(1);
-    let idempotent = match args.next() {
-        None => false,
-        Some(arg) if arg == "--idempotent" && args.next().is_none() => true,
-        _ => anyhow::bail!(
-            "usage: athanor-import [--idempotent]; set ATHANOR_IMPORT_SOURCE_URL and ATHANOR_IMPORT_TARGET_URL"
-        ),
-    };
+    let options = options::parse(
+        env::args_os().skip(1),
+        env::var_os("ATHANOR_IMPORT_EMBEDDING_MODEL"),
+    )?;
     let source_url =
         env::var("ATHANOR_IMPORT_SOURCE_URL").context("missing ATHANOR_IMPORT_SOURCE_URL")?;
     let target_url =
@@ -65,7 +62,7 @@ async fn run() -> Result<()> {
         .await
         .context("cannot establish target isolation")?;
 
-    let receipt = import(&mut source, &mut target, idempotent).await?;
+    let receipt = import(&mut source, &mut target, options).await?;
 
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, &receipt).context("committed; cannot write receipt")?;
@@ -102,7 +99,7 @@ async fn connect(url: &str) -> Result<PgConnection> {
 async fn import(
     source: &mut PgConnection,
     target: &mut PgConnection,
-    idempotent: bool,
+    options: options::Options,
 ) -> Result<ImportReceipt> {
     let mut source = source
         .begin()
@@ -126,7 +123,7 @@ async fn import(
 
     let extras = catalog::check_source(&mut source).await?;
     let floors = sequences::source_floors(&mut source).await?;
-    let replay = catalog::lock_target(&mut target, idempotent).await?;
+    let replay = catalog::lock_target(&mut target, options.idempotent).await?;
     let source_tables = receipt::measure(&mut source, catalog::SOURCE).await?;
 
     if !replay {
@@ -139,13 +136,14 @@ async fn import(
         .context("cannot finish source snapshot")?;
 
     if !replay {
-        stage::apply(&mut target, &floors).await?;
+        stage::apply(&mut target, &floors, &options.embedding_model).await?;
     }
 
     let receipt = ImportReceipt::capture(
         &mut target,
         source_identity,
         target_identity,
+        options.embedding_model,
         source_tables,
         extras,
         floors,

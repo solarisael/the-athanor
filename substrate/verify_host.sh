@@ -8,6 +8,6 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/athanor-m3-target}"
 
 for mode in vault postgres; do
-    scripts/sandbox-house.sh --mode "$mode" --exec "exec bun --no-env-file substrate/host-proof.mjs $mode"
+    scripts/sandbox-house.sh --mode "$mode" --embed-proof --exec "exec bun --no-env-file substrate/host-proof.mjs $mode"
     echo "Host ($mode): live proof passed"
 done

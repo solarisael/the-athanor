@@ -7,8 +7,13 @@ INSERT INTO memories(id,room,type,title,source_path,body,scope,created_at,archiv
 VALUES (4004,'study','paper-boat','Last watch','db-only/paper-boats/watch.md','Tide falling.','private',
         '2026-01-11 12:00Z','2026-01-12 12:00Z');
 
+-- Legacy room handoffs were company-scoped and carried no authoring operator.
+INSERT INTO memories(id,room,operator,type,title,source_path,body,scope,created_at)
+VALUES (411,'study',NULL,'paper-boat','Day watch','db-only/paper-boats/day.md',
+        'Relieve the watch.','company','2026-01-10 12:00Z');
+
 -- Older boats can predate installation of that trigger.
-DELETE FROM crane_outbox WHERE idempotency_key='boat.ready:memory:4004';
+DELETE FROM crane_outbox WHERE idempotency_key IN ('boat.ready:memory:4004','boat.ready:memory:411');
 
 INSERT INTO hallway_channels(id,hallway_key,created_by_room,created_by_spirit,created_by_session,
                              create_idempotency_key,create_digest,next_sequence)

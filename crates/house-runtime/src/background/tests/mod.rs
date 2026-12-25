@@ -1,15 +1,18 @@
 use crate::{Config, House, Mode, RoomSource};
-use akasha::{Actor, spirits};
-use anyhow::{Context, Result};
+use akasha::{Actor, EmbedClient, spirits};
+use anyhow::{Context, Result, anyhow, bail};
 use async_nats::jetstream;
 use futures_util::TryStreamExt;
 use giga::{Capture, Source, SourceRole, Store};
 use hearth::machines::{giga::GigaQueueState, spirits::SpiritEvent};
-use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Sha256Hex};
-use protocol::commands::runtime::SpiritStep;
+use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Sha256Hex, UuidLower};
+use protocol::{
+    ClientCommand, ClientEnvelope, CommandMeta, PROTOCOL_VERSION, ServerResponse,
+    commands::{memory::RecallQuery, runtime::SpiritStep},
+};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgListener};
-use std::time::Duration;
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 const LIMIT: Duration = Duration::from_secs(8);
@@ -94,6 +97,13 @@ async fn workers_exclude_known_and_assistant_lines_and_release_the_retired_curso
     let dir = tempfile::tempdir()?;
     let nats_url = std::env::var("NATS_URL")?;
     let js = jetstream::new(async_nats::connect(nats_url.as_str()).await?);
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let embed_client = EmbedClient::new(
+        format!("http://{}/api/embed", provider.local_addr()?).parse()?,
+        NonEmptyText::parse("test:latest")?,
+        NonZeroUsize::new(2).context("dimensions")?,
+        LIMIT,
+    )?;
     let house = House::start(Config {
         state_dir: dir.path().to_owned(),
         secret: [17; 32],
@@ -101,10 +111,39 @@ async fn workers_exclude_known_and_assistant_lines_and_release_the_retired_curso
             database_url: url.into(),
             nats_url,
             source: RoomSource::Spirits,
+            embed_client: Some(Arc::new(embed_client)),
         },
     })
     .await?;
     let room = house.room(key).await.context("room missing")?;
+
+    // The room must reach the configured provider and survive losing it.
+    let recall = ClientEnvelope {
+        version: PROTOCOL_VERSION,
+        meta: CommandMeta {
+            request_id: UuidLower::parse(&uuid::Uuid::new_v4().to_string())?,
+            room: key.clone(),
+            operator: None,
+            correlation_id: None,
+            expires_at: None,
+            max_hops: 1,
+        },
+        command: ClientCommand::RecallQuery(RecallQuery {
+            query: NonEmptyText::parse("lamp noon")?,
+            limit: None,
+            include_neighbors: false,
+        }),
+    };
+    let (reply, contacted) = tokio::join!(
+        room.backend.execute(&recall),
+        timeout(LIMIT, async { provider.accept().await.map(drop) }),
+    );
+    contacted??;
+    let ServerResponse::Recall { hits } = reply.map_err(|error| anyhow!("{error:?}"))? else {
+        bail!("expected recall hits");
+    };
+    assert!(hits.iter().any(|hit| hit.title == "Rules"));
+
     let stream = js.get_stream("ATHANOR_BOAT_READY_V1").await?;
     let name = format!("boat-{}", key.as_str());
     assert!(

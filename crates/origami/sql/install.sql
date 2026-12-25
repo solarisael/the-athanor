@@ -56,12 +56,14 @@ CREATE TABLE IF NOT EXISTS boat_inbox (
   memory_id bigint NOT NULL REFERENCES paper_boats(memory_id),
   FOREIGN KEY(memory_id,room) REFERENCES memories(id,room) ON UPDATE CASCADE
 );
+-- Readers must filter by scope: this view carries every operator's boats.
+-- Replacing a view may only append columns, so new ones go last.
 CREATE OR REPLACE VIEW active_boats AS
  SELECT m.room,m.id,m.body,m.operator_key,b.source_path,b.outbox_id,c.digest,c.created_at,
-        m.title,m.event_date,m.created_at AS memory_created_at
+        m.title,m.event_date,m.created_at AS memory_created_at,m.scope
  FROM paper_boats b JOIN memories m ON m.id=b.memory_id
  JOIN crane_outbox c ON c.outbox_id=b.outbox_id AND c.room=m.room AND c.record_id=m.id
- WHERE m.kind='paper-boat' AND m.authority_state='active' AND m.scope='private' AND c.lane='boat.ready';
+ WHERE m.kind='paper-boat' AND m.authority_state='active' AND c.lane='boat.ready';
 CREATE TABLE IF NOT EXISTS hallway_channels (
     hallway TEXT PRIMARY KEY
 );

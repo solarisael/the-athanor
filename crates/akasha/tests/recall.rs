@@ -244,6 +244,7 @@ async fn semantic_search_reads_committed_body_bound_passage_only_in_scope(
     let http = embed_endpoint().await;
     let writer = actor("study", "reader");
     let memory = RememberWrite::Memory {
+        room: None,
         title: NonEmptyText::parse("Orchard").unwrap(),
         body: NonEmptyText::parse("Fruit grows on trees").unwrap(),
         scope: VisibilityScope::Private {},

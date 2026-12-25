@@ -28,7 +28,7 @@ BEGIN
         RAISE EXCEPTION 'private amendment published to public readers or not archived';
     END IF;
 
-    IF NOT EXISTS (SELECT FROM akasha_embeddings WHERE memory_id = 401 AND model = 'legacy-v0.7-vector-2048'
+    IF NOT EXISTS (SELECT FROM akasha_embeddings WHERE memory_id = 401 AND model = 'hf.co/zenmagnets/Nemotron-3-Embed-1B-Q4_K_M-GGUF:latest'
                    AND embedding = ARRAY[-0.5, 0.25]::real[] || array_fill(0::real, ARRAY[2046]))
        OR EXISTS (SELECT FROM akasha_embeddings WHERE memory_id = 402)
        OR (SELECT count(*) FROM import_archive WHERE rel = 'memory_chunks' AND doc->>'id' IN ('2101','2103')) <> 2 THEN
@@ -44,6 +44,24 @@ BEGIN
        OR (SELECT count(*) FROM named_entities WHERE id IN (2204,2205) AND lower(term_key) = 'quay'
            AND authority_state = 'archived') <> 2 THEN
         RAISE EXCEPTION 'canon identity, scope or authority changed';
+    END IF;
+
+    -- 'study' reads its own rows and the commons, never the garden or a private commons row.
+    IF (SELECT array_agg(id ORDER BY id) FROM akasha_recallable('study', 'reader'))
+           IS DISTINCT FROM ARRAY[401, 406, 407, 408]::bigint[]
+       OR EXISTS (SELECT FROM akasha_recallable('garden', 'former'))
+       OR EXISTS (SELECT FROM memories m JOIN akasha_commons_rooms c USING (room)
+                  JOIN akasha_recallable(c.room, 'reader') r ON true)
+       OR (SELECT array_agg(c.room || ':' || s.status) FROM akasha_commons_rooms c JOIN spirits s USING (room))
+           IS DISTINCT FROM (SELECT ARRAY[room || ':retired'] FROM memories WHERE id = 408) THEN
+        RAISE EXCEPTION 'House commons missing, too wide or open to its own room';
+    END IF;
+
+    IF EXISTS (SELECT FROM memories m FULL JOIN akasha_memory_search s ON s.memory_id = m.id
+               WHERE m.id IS NULL OR s.memory_id IS NULL
+                  OR s.title_tokens IS DISTINCT FROM akasha_tokens(m.title)
+                  OR s.body_tokens IS DISTINCT FROM akasha_tokens(m.body)) THEN
+        RAISE EXCEPTION 'imported memories are missing from the search index';
     END IF;
 
     IF NOT EXISTS (SELECT FROM design_documents d JOIN spirits s USING (room)

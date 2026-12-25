@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 futures-util = "0.3"
+hearth-ids = { path = "../hearth-ids" }
 lessons = { path = "../lessons" }
 protocol = { path = "../protocol" }
 serde.workspace = true

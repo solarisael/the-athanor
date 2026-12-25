@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use akasha::{Actor, canon, recall, remember, spirits};
+use akasha::{Actor, EmbedClient, canon, remember, spirits};
 use dispatch_context::Context;
 use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
 use hearth_ids::{CommonsOrRoomKey, Slug};
@@ -40,6 +40,7 @@ pub struct PgHouse {
     pub(crate) secret: [u8; 32],
     pub(crate) claims: planes::Claims,
     insula: insula::Insula,
+    pub(crate) embed_client: Option<Arc<EmbedClient>>,
 }
 
 impl PgHouse {
@@ -59,6 +60,7 @@ impl PgHouse {
             secret,
             claims: planes::Claims::default(),
             insula,
+            embed_client: None,
         }
     }
 
@@ -227,16 +229,20 @@ impl PgHouse {
                 .map_err(failure_map::akasha)?,
         };
         tx.commit().await.map_err(sql)?;
-        self.record(change.as_slice()).await?;
+        // A telemetry failure is still reported, but must not cost the memory its vector.
+        let recorded = self.record(change.as_slice()).await;
+
+        if let RememberWrite::Memory { body, .. } = write {
+            self.embed_memory(id, body).await;
+        }
+        recorded?;
 
         Ok(R::RememberWrite { id: id.to_string() })
     }
 
     pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
         let actor = self.actor()?;
-        let found = recall::search(&self.pool, &actor, request, recall::RankingProfile::Flat)
-            .await
-            .map_err(failure_map::akasha)?;
+        let found = self.search(&actor, request).await?;
         let mut neighbors = if request.include_neighbors {
             let ids = found
                 .memories

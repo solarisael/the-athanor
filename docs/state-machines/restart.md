@@ -1,5 +1,24 @@
 # Restart lifecycle
 
+## Portable OMP keeper
+
+`athanor keeper --root DIR --room ROOM --host-url URL -- omp -e PATH/installer/keeper-session.ts`
+supervises the supplied command line. Use an explicit OMP session argument to reopen a
+specific conversation. Supply `ATHANOR_TOKEN` and `ATHANOR_OPERATOR` in the environment.
+The extension uses the same Bun dependencies as the adapter; install these outside the
+immutable release tree. Use `/athanor-restart` only while idle.
+
+`crates/omp-keeper/src/lib.rs` owns one lock per room and records each transition returned
+by `hearth::machines::keeper_and_crane::step_keeper`. Exit 87 moves `supervising` to
+`querying_status`. The Host must still list that exact non-chat slot. `claiming` drains
+its inbox once and requires exactly one restart control before detaching. `relaunching`
+assigns a fresh instance ID. `verifying` requires a living successor and its own Host
+registration within the deadline before returning to `supervising`. Normal exit,
+missing intent, refusal or shutdown ends in `halted`. A lost reply never authorizes a retry.
+
+This portable handoff works in both storage modes. It does not claim or modify a
+PostgreSQL restart intent; that separate capability protocol is described below.
+
 ## Clean-core M2
 
 `crates/restart` owns the PostgreSQL intent. Run `restart::install` after

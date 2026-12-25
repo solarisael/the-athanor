@@ -1,0 +1,17 @@
+[Unit]
+Description=The Athanor Host
+
+[Service]
+Type=exec
+# The installation selects Vault or Postgres. Both need ATHANOR_TOKEN;
+# Postgres also needs DATABASE_URL and NATS_URL. Keep house.env private (0600).
+EnvironmentFile=%h/.config/athanor/house.env
+ExecStart=%h/.local/bin/athanor run --root %h/.local/share/athanor host
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

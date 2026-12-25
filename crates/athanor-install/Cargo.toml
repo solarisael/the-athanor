@@ -1,0 +1,25 @@
+[package]
+name = "athanor-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "athanor"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+install-engine = { path = "../install-engine" }
+omp-keeper = { path = "../omp-keeper" }
+release-manifest = { path = "../release-manifest" }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+update-check = { path = "../update-check" }
+
+[dev-dependencies]
+tempfile = "3"

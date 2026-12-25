@@ -1,0 +1,20 @@
+[package]
+name = "install-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+install-journal = { path = "../install-journal" }
+release-store = { path = "../release-store" }
+semver = "1"
+serde.workspace = true
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+release-manifest = { path = "../release-manifest" }
+serde_json.workspace = true

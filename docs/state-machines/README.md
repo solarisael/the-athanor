@@ -30,7 +30,7 @@ The order is by risk. Persisted and cross-process machines come first.
 | 4 | Docket | [docket.md](docket.md) | SQL, akasha | census |
 | 5 | GIGA queue, review, and `GigaRoomWorker` | [giga.md](giga.md) | SQL, hearth, akasha, Host | census |
 | 6 | Memory supersession, amendments, thread archive, and canon | [memory-supersession.md](memory-supersession.md) | SQL, akasha | census |
-| 7 | Install `current.json` | [install-current.md](install-current.md) | athanor-install | census |
+| 7 | Install journal and `current` | [install-current.md](install-current.md) | hearth, install-journal, release-store, athanor-install | ruled |
 | 8 | Worker lifecycle | [worker-lifecycle.md](worker-lifecycle.md) | SQL, hearth, akasha, Host, adapter | census |
 | 9 | Spells gatekeeper, casts, tier chains, and evals | [spells.md](spells.md) | Bend2, SQL, hearth, akasha, adapter | modeled |
 | 10 | Orihon recording mode, folds, jobs, and live config | [orihon-mode.md](orihon-mode.md) | SQL, hearth, origami, Host | census |
@@ -68,6 +68,6 @@ Fix order, by harm that Sol has seen:
 
 1. Waits with no exit: chat-say D1, D2; hallway-knock D1, D2, D4; restart D2; docket submitted-without-exit; worker-lifecycle D2.
 2. Loss of classification or authority: giga D2 (purge retires turn identities), memory-supersession cycles.
-3. Copies that disagree: worker-lifecycle adapter replay, chat-say D3, install-current D1 and D6.
+3. Copies that disagree: worker-lifecycle adapter replay, chat-say D3.
 4. SQL transition guards for each persisted machine, after its Rust owner exists.
 5. The `minor.md` machines.

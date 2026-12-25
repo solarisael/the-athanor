@@ -1,0 +1,19 @@
+[package]
+name = "install-journal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+release-store = { path = "../release-store" }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+release-manifest = { path = "../release-manifest" }
+tempfile = "3"

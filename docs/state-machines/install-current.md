@@ -1,4 +1,41 @@
-# Install `current.json`
+# Release activation
+
+Status: `ruled`.
+
+## Clean-core install journal
+
+`athanor install --bundle DIR --root ROOT --mode vault` installs a verified release.
+Use `postgres` for an already provisioned database and JetStream. `athanor update
+--bundle DIR --root ROOT` accepts a newer version without changing the storage mode.
+`check-update` checks GitHub Releases on demand; status and doctor only read the cache.
+Neither the cache nor a bundled checksum authenticates a publisher. Obtain the archive
+from a trusted source.
+
+`ROOT/current` names one version under `ROOT/releases/` for the executables, adapters,
+SQL and Pulse. `run --root ROOT host` and `run --root ROOT pulse` select that release
+after verification. Restart those processes to use a new version. No command here
+migrates the database or manages system services.
+
+`crates/install-journal/src/record.rs` persists the events and checks their replay
+against `crates/hearth/src/machines/install.rs`. Each transaction starts at `idle`.
+`crates/install-journal/src/lib.rs` drives every change while holding `install.lock`:
+
+- `staging` records the plan before copying files. `backed_up` requires a durable
+  `current.backup`: either explicit absence or a `RollbackTarget` and manifest pin.
+- `activating` precedes the atomic replacement of `current`. `committed` follows it.
+- On open, including `athanor recover --root ROOT`, interrupted work establishes
+  the backup if needed, enters or resumes `rolling_back`, verifies the prior release,
+  and restores the pointer or its absence before writing `rolled_back`.
+  A failed recovery records `failed` with a diagnostic when storage permits.
+  Invalid records and unrelated pointers are never guessed through.
+- `athanor rollback --root ROOT` starts a new restoration transaction from a committed
+  upgrade. It is not a toggle. `uninstall` removes the pointer, not operator data.
+
+The filesystem regression cases live in `crates/install-journal/tests/recovery.rs`.
+`substrate/verify_install.sh` interrupts the journal after the pointer flip and before
+the commit receipt, recovers, and exercises a separate explicit rollback.
+
+## Historical census: `current.json` (pre-transplant)
 
 Status: `census` (2026-11-06).
 

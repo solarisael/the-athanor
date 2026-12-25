@@ -1,7 +1,11 @@
 use anyhow::{Context, Result};
-use hearth::machines::keeper_and_crane::{CraneOutboxEvent as Event, CraneOutboxState as State};
+use hearth::machines::keeper_and_crane::CraneOutboxEvent as Event;
 use hearth_ids::{OperatorKey, RoomKey};
 use origami::{Room, cranes::Broker, install, sea};
+use origami::{
+    boats::*,
+    cranes::{CraneError, LeaseOutcome, MAX_ATTEMPTS, PoisonReason, ReceiveOutcome},
+};
 use sqlx::PgPool;
 
 async fn setup(pool: &PgPool) -> Result<()> {
@@ -37,34 +41,55 @@ async fn signed_pointer_never_replays_or_crosses_rooms(pool: PgPool) -> Result<(
     );
     let (one, two) = tokio::try_join!(north.sleep(text, None), north.sleep(text, None))?;
     assert_eq!(one, two);
-    assert_eq!(north.wake().await?.body, text);
-    assert!(south.wake().await.is_err());
-    let first = north.lease().await?.context("missing lease")?;
-    assert!(north.lease().await?.is_none());
+    let boat = north.wake().await?.context("missing boat")?;
+    assert_eq!(boat.body, text);
+    assert_eq!(&boat.room, north.key);
+    assert!(south.wake().await?.is_none());
+    let mut changes = Vec::new();
+    let LeaseOutcome::Ready(first) = north.lease(&mut changes).await? else {
+        anyhow::bail!("missing lease")
+    };
+    assert!(matches!(
+        north.lease(&mut changes).await?,
+        LeaseOutcome::Idle
+    ));
     let old = first.encode(&key)?;
     assert!(!std::str::from_utf8(&old)?.contains("private letter"));
     assert!(south.accept(&old, &key).await.is_err());
     assert!(north.accept(&old, &[4; 32]).await.is_err());
     assert!(north.accept(b"{}", &key).await.is_err());
-    assert_eq!(first.settle(&north, Event::Retry).await?, State::Pending);
-    let lease = north.lease().await?.context("missing retry")?;
+    assert_eq!(first.settle(&north, Event::Retry).await?.to, "pending");
+    assert!(matches!(
+        north.lease(&mut changes).await?,
+        LeaseOutcome::Idle
+    ));
+    sqlx::query("SELECT pg_sleep_until(available_at) FROM crane_outbox")
+        .execute(&pool)
+        .await?;
+    let LeaseOutcome::Ready(lease) = north.lease(&mut changes).await? else {
+        anyhow::bail!("missing retry")
+    };
     assert_eq!(lease.encode(&key)?, old);
     lease.settle(&north, Event::Publish).await?;
     let next = north
         .sleep("new", Some(&OperatorKey::parse("owner")?))
         .await?;
-    let second = north.lease().await?.context("missing second lease")?;
+    let LeaseOutcome::Ready(second) = north.lease(&mut changes).await? else {
+        anyhow::bail!("missing second lease")
+    };
     let payload = second.encode(&key)?;
-    assert_eq!(
-        north
-            .accept(&payload, &key)
-            .await?
-            .context("not accepted")?
-            .id,
-        next.memory_id
-    );
-    assert!(north.accept(&payload, &key).await?.is_none());
-    assert!(north.accept(&old, &key).await?.is_none());
+    let ReceiveOutcome::Accepted(boat) = north.accept(&payload, &key).await? else {
+        anyhow::bail!("missing delivery")
+    };
+    assert_eq!(i64::from(boat.id), next.memory_id);
+    assert!(matches!(
+        north.accept(&payload, &key).await?,
+        ReceiveOutcome::Duplicate
+    ));
+    assert!(matches!(
+        north.accept(&old, &key).await?,
+        ReceiveOutcome::Duplicate
+    ));
     sqlx::query("UPDATE memories SET body='changed' WHERE id=$1")
         .bind(next.memory_id)
         .execute(&pool)
@@ -76,8 +101,9 @@ async fn signed_pointer_never_replays_or_crosses_rooms(pool: PgPool) -> Result<(
         north
             .unboated_tail()
             .await?
+            .records
             .iter()
-            .map(|x| x.1.as_str())
+            .map(|x| x.title.as_str())
             .collect::<Vec<_>>(),
         ["visible"]
     );
@@ -100,8 +126,17 @@ async fn jetstream_persists_across_reconnect(pool: PgPool) -> Result<()> {
     };
     let receipt = room.sleep("waiting", None).await?;
     let broker = Broker::open(async_nats::connect(url.as_str()).await?, room, &[9; 32]).await?;
-    assert!(broker.relay().await?.is_some());
-    assert!(broker.relay().await?.is_none());
+    let mut changes = Vec::new();
+    assert!(broker.relay(&mut changes).await?.is_some());
+    assert!(broker.relay(&mut changes).await?.is_none());
+    assert_eq!(
+        changes.iter().map(|edge| edge.to).collect::<Vec<_>>(),
+        ["leased", "published"]
+    );
+    let js = async_nats::jetstream::new(async_nats::connect(url.as_str()).await?);
+    js.publish(format!("athanor.boat.ready.{name}"), "{}".into())
+        .await?
+        .await?;
     drop(broker);
     let reader = Broker::open(
         async_nats::connect(url).await?,
@@ -112,10 +147,31 @@ async fn jetstream_persists_across_reconnect(pool: PgPool) -> Result<()> {
         &[9; 32],
     )
     .await?;
-    assert_eq!(
-        reader.receive().await?.context("lost delivery")?.id,
-        receipt.memory_id
-    );
+    sqlx::query("ALTER TABLE boat_inbox RENAME TO offline")
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        reader.receive().await,
+        Err(CraneError::Transient(_))
+    ));
+    sqlx::query("ALTER TABLE offline RENAME TO boat_inbox")
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        reader.receive().await?,
+        ReceiveOutcome::DeadLettered(PoisonReason::Malformed)
+    ));
+    let reason: String = sqlx::query_scalar("SELECT reason FROM crane_dead_letters WHERE room=$1")
+        .bind(&name)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(reason, "Malformed");
+    sqlx::query("SELECT pg_sleep(1.1)").execute(&pool).await?;
+    let ReceiveOutcome::Accepted(boat) = reader.receive().await? else {
+        anyhow::bail!("lost delivery")
+    };
+    assert_eq!(i64::from(boat.id), receipt.memory_id);
+    assert!(matches!(reader.receive().await?, ReceiveOutcome::Idle));
     let state: String = sqlx::query_scalar("SELECT state FROM crane_outbox WHERE outbox_id=$1")
         .bind(receipt.outbox_id)
         .fetch_one(&pool)
@@ -142,14 +198,92 @@ async fn expired_lease_is_fenced(pool: PgPool) -> Result<()> {
         key: &RoomKey::parse("north")?,
     };
     room.sleep("first", None).await?;
-    let late = room.lease().await?.context("missing lease")?;
+    let mut changes = Vec::new();
+    let LeaseOutcome::Ready(late) = room.lease(&mut changes).await? else {
+        anyhow::bail!("missing lease")
+    };
     sqlx::raw_sql("ALTER TABLE crane_outbox DISABLE TRIGGER crane_outbox_state_guard; UPDATE crane_outbox SET updated_at=now()-interval '1 minute'; ALTER TABLE crane_outbox ENABLE TRIGGER crane_outbox_state_guard").execute(&pool).await?;
-    let current = room.lease().await?.context("lost recovery")?;
+    assert!(matches!(
+        room.lease(&mut changes).await?,
+        LeaseOutcome::Deferred
+    ));
     assert!(late.settle(&room, Event::Publish).await.is_err());
+    sqlx::query("UPDATE crane_outbox SET available_at=now(),attempts=$1")
+        .bind(MAX_ATTEMPTS)
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        room.lease(&mut changes).await?,
+        LeaseOutcome::Exhausted
+    ));
+    room.sleep("second", None).await?;
+    sqlx::query("UPDATE crane_outbox SET attempts=$1 WHERE state='pending'")
+        .bind(MAX_ATTEMPTS - 1)
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        room.lease(&mut changes).await?,
+        LeaseOutcome::Ready(_)
+    ));
+    sqlx::raw_sql("ALTER TABLE crane_outbox DISABLE TRIGGER crane_outbox_state_guard; UPDATE crane_outbox SET updated_at=now()-interval '1 minute' WHERE state='leased'; ALTER TABLE crane_outbox ENABLE TRIGGER crane_outbox_state_guard").execute(&pool).await?;
+    assert!(matches!(
+        room.lease(&mut changes).await?,
+        LeaseOutcome::Exhausted
+    ));
     assert_eq!(
-        current.settle(&room, Event::Exhaust).await?,
-        State::DeadLetter
+        changes.iter().map(|edge| edge.to).collect::<Vec<_>>(),
+        [
+            "leased",
+            "pending",
+            "leased",
+            "dead_letter",
+            "leased",
+            "dead_letter"
+        ]
     );
-    assert!(room.lease().await?.is_none());
+    assert!(matches!(
+        room.lease(&mut changes).await?,
+        LeaseOutcome::Idle
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn archived_paths_reopen_without_rewriting_receipts(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    let room = Room {
+        pool: &pool,
+        key: &RoomKey::parse("north")?,
+    };
+    let body = "é".repeat(PAPER_BOAT_MAX_BODY_BYTES / 2);
+    let old = room.sleep(&body, None).await?;
+    assert_eq!(room.wake().await?.context("missing boat")?.body, body);
+    for mutation in [
+        "UPDATE paper_boats SET source_path='changed'",
+        "DELETE FROM paper_boats",
+        "TRUNCATE paper_boats CASCADE",
+    ] {
+        assert!(
+            sqlx::query(mutation).execute(&pool).await.is_err(),
+            "{mutation}"
+        );
+    }
+    sqlx::query("UPDATE memories SET authority_state='archived',archived_at=now()")
+        .execute(&pool)
+        .await?;
+    assert!(room.wake().await?.is_none());
+    let new = room.sleep(&body, None).await?;
+    assert_eq!(old.source_path, new.source_path);
+    assert_ne!(old.memory_id, new.memory_id);
+    sqlx::query("UPDATE memories SET body=body||'x' WHERE id=$1")
+        .bind(new.memory_id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(room.wake().await.unwrap_err().to_string(), "oversize boat");
+    sqlx::query("INSERT INTO memories(room,title,body) SELECT 'north',n::text,'x' FROM generate_series(1,$1::bigint) n").bind(PAPER_BOAT_MAX_UNBOATED+1).execute(&pool).await?;
+    let tail = room.unboated_tail().await?;
+    assert!(tail.truncated);
+    assert_eq!(tail.records.len(), PAPER_BOAT_MAX_UNBOATED as usize);
+    assert_eq!(tail.records.last().context("empty tail")?.title, "2");
     Ok(())
 }

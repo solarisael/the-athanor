@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 const MAX_LEVEL: u8 = 62;
 
 /// A dyadic interval over nonnegative PostgreSQL sequence coordinates.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
 pub struct Span {
     first: u64,
     level: u8,
@@ -11,10 +11,14 @@ pub struct Span {
 
 impl Span {
     pub fn new(first: u64, level: u8) -> Option<Self> {
-        (level <= MAX_LEVEL
-            && first <= i64::MAX as u64
-            && first.trailing_zeros() >= u32::from(level))
-        .then_some(Self { first, level })
+        i64::try_from(first).ok()?;
+        let max_aligned = first.trailing_zeros().min(u32::from(MAX_LEVEL));
+
+        if u32::from(level) <= max_aligned {
+            Some(Self { first, level })
+        } else {
+            None
+        }
     }
 
     pub fn first(self) -> u64 {

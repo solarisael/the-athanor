@@ -3,12 +3,18 @@ CREATE TABLE IF NOT EXISTS akasha_embeddings (
  model text NOT NULL CHECK (model <> ''),
  embedding real[] NOT NULL CHECK (cardinality(embedding)>0)
 );
+CREATE OR REPLACE FUNCTION akasha_subordinates(reader_key text)
+RETURNS SETOF text LANGUAGE sql STABLE PARALLEL SAFE AS $$
+ SELECT w.operator_key FROM operators r JOIN units ru ON ru.unit_key=r.unit_key
+ JOIN units wu ON ru.path @> wu.path JOIN operators w ON w.unit_key=wu.unit_key
+ WHERE r.operator_key=reader_key AND r.elevation>w.elevation
+$$;
+
 CREATE OR REPLACE FUNCTION akasha_visible(reader_key text, writer_key text, visibility text, minimum smallint)
 RETURNS boolean LANGUAGE sql STABLE PARALLEL SAFE AS $$
- SELECT visibility='company' OR writer_key=reader_key OR (visibility='up' AND EXISTS (
-   SELECT FROM operators r JOIN units ru ON ru.unit_key=r.unit_key
-   JOIN operators w ON w.operator_key=writer_key JOIN units wu ON wu.unit_key=w.unit_key
-   WHERE r.operator_key=reader_key AND ru.path @> wu.path AND r.elevation>w.elevation AND r.elevation>=minimum))
+ SELECT visibility='company' OR writer_key=reader_key OR
+    (visibility='up' AND minimum <= (SELECT elevation FROM operators WHERE operator_key=reader_key)
+     AND writer_key = ANY(ARRAY(SELECT akasha_subordinates(reader_key))))
 $$;
 
 -- Both the raw candidate scan and final scoring must start at this fence.
@@ -21,5 +27,14 @@ RETURNS SETOF memories LANGUAGE sql STABLE PARALLEL SAFE AS $$
     WHERE m.room = reader_room AND m.authority_state = 'active'
       AND m.kind <> 'paper-boat'
       AND EXISTS (SELECT FROM operators WHERE operator_key = reader_key)
-      AND akasha_visible(reader_key, m.operator_key, m.scope, m.min_elevation)
+      -- Keep the InitPlans outside scalar functions invoked once per memory.
+      AND (m.operator_key IS NULL OR m.scope='company' OR m.operator_key=reader_key
+           OR (m.scope='up'
+               AND m.min_elevation <= (SELECT elevation FROM operators WHERE operator_key=reader_key)
+               AND m.operator_key = ANY(ARRAY(SELECT akasha_subordinates(reader_key)))))
+$$;
+
+CREATE OR REPLACE FUNCTION akasha_tokens(source_text text)
+RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+ SELECT array_remove(regexp_split_to_array(lower(source_text), '[^[:alnum:]_+#-]+'), '')
 $$;

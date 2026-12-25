@@ -1,4 +1,6 @@
+use hearth::machines::Transition;
 use std::collections::HashSet;
+use std::num::NonZeroU16;
 
 use hearth::machines::{
     StateAtom,
@@ -77,7 +79,6 @@ impl Store {
     pub async fn capture(&self, room: &RoomKey, capture: &Capture) -> Result<i64, Error> {
         validate_sources(&capture.sources)?;
         let mut tx = self.pool.begin().await?;
-        verify_hashes(&mut tx, &capture.sources).await?;
 
         let inserted = sqlx::query_scalar(
             "INSERT INTO giga_events (room, source_kind, payload, capture_session, capture_key)
@@ -102,6 +103,9 @@ impl Store {
             {
                 tx.rollback().await?
             }
+            Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("GG001") => {
+                return Err(Error::InvalidInput);
+            }
             Err(error) => return Err(error.into()),
         }
 
@@ -121,7 +125,7 @@ impl Store {
 
     /// Select one pending or expired event without waiting for another claimer.
     /// An expired final attempt is dead-lettered; a later call can claim the next row.
-    pub async fn claim(&self, room: &RoomKey) -> Result<Option<Lease>, Error> {
+    pub async fn claim(&self, room: &RoomKey) -> Result<Claim, Error> {
         let mut tx = self.pool.begin().await?;
         let row: Option<(i64, String, i32)> = sqlx::query_as(
             "SELECT event_id, queue_state, attempts FROM giga_events
@@ -136,9 +140,10 @@ impl Store {
         .await?;
 
         let Some((event_id, state, attempt)) = row else {
-            return Ok(None);
+            return Ok(Claim::default());
         };
-        let mut state = State::parse(&state).ok_or(Error::InvalidState)?;
+        let state = State::parse(&state).ok_or(Error::InvalidState)?;
+        let mut claim = Claim::default();
 
         if state == State::Leased {
             let event = if attempt >= MAX_ATTEMPTS {
@@ -146,14 +151,18 @@ impl Store {
             } else {
                 Event::LeaseExpired
             };
-            state = move_event(&mut tx, event_id, state, event, None).await?;
-        }
-        if state == State::DeadLetter {
-            tx.commit().await?;
-            return Ok(None);
+            let (next, transition) = finish_event(&mut tx, event_id, event, None).await?;
+            claim.transitions.push(transition);
+
+            if next == State::DeadLetter {
+                tx.commit().await?;
+                return Ok(claim);
+            }
         }
 
-        move_event(&mut tx, event_id, state, Event::Lease, None).await?;
+        claim
+            .transitions
+            .push(lease_event(&mut tx, event_id).await?);
         let record = sqlx::query_as(
             "SELECT attempts, lease_nonce::text, payload FROM giga_events WHERE event_id = $1",
         )
@@ -161,24 +170,25 @@ impl Store {
         .fetch_one(&mut *tx)
         .await;
 
-        // A malformed stored payload must not starve every subsequent job in this room.
-        let (attempt, nonce, Json(sources)) = match record {
-            Ok(row) => row,
+        match record {
+            Ok((attempt, nonce, Json(sources))) => {
+                claim.lease = Some(Lease {
+                    room: room.clone(),
+                    event_id,
+                    attempt,
+                    nonce,
+                    sources,
+                })
+            }
             Err(sqlx::Error::ColumnDecode { .. }) => {
-                move_event(&mut tx, event_id, State::Leased, Event::Exhaust, None).await?;
-                tx.commit().await?;
-                return Err(Error::InvalidState);
+                let (_, transition) = finish_event(&mut tx, event_id, Event::Exhaust, None).await?;
+                claim.transitions.push(transition);
             }
             Err(error) => return Err(error.into()),
-        };
+        }
         tx.commit().await?;
-        Ok(Some(Lease {
-            room: room.clone(),
-            event_id,
-            attempt,
-            nonce,
-            sources,
-        }))
+
+        Ok(claim)
     }
 
     /// Settle only the live lease. Candidate inserts commit with queue completion.
@@ -187,7 +197,7 @@ impl Store {
         room: &RoomKey,
         lease: Lease,
         settlement: Settlement,
-    ) -> Result<State, Error> {
+    ) -> Result<(State, Transition), Error> {
         if room != &lease.room {
             return Err(Error::StaleLease);
         }
@@ -205,16 +215,9 @@ impl Store {
         };
 
         // Candidate inserts can block after the initial lock and expiry check.
-        let state = move_event(
-            &mut tx,
-            lease.event_id,
-            State::Leased,
-            event,
-            Some(&lease.nonce),
-        )
-        .await?;
+        let receipt = finish_event(&mut tx, lease.event_id, event, Some(&lease.nonce)).await?;
         tx.commit().await?;
-        Ok(state)
+        Ok(receipt)
     }
 
     pub async fn event_status(&self, room: &RoomKey, id: i64) -> Result<EventStatus, Error> {
@@ -230,27 +233,6 @@ impl Store {
             state: State::parse(&state).ok_or(Error::InvalidState)?,
             attempts,
         })
-    }
-
-    /// Purge terminal events without candidates and their attempt histories.
-    /// Turn identities survive without private text.
-    pub async fn purge(&self, room: &RoomKey, ids: &[i64]) -> Result<u64, Error> {
-        let terminal: Vec<_> = State::NAMES
-            .iter()
-            .filter(|(state, _)| is_purgable_by_maintenance(*state))
-            .map(|(_, label)| *label)
-            .collect();
-        let deleted = sqlx::query(
-            "DELETE FROM giga_events e WHERE room = $1 AND event_id = ANY($2)
-             AND queue_state = ANY($3) AND NOT EXISTS
-                 (SELECT FROM giga_candidates c WHERE c.event_id = e.event_id)",
-        )
-        .bind(room.as_str())
-        .bind(ids)
-        .bind(terminal)
-        .execute(&self.pool)
-        .await?;
-        Ok(deleted.rows_affected())
     }
 }
 
@@ -268,17 +250,6 @@ fn validate_sources(sources: &[Source]) -> Result<(), Error> {
         .iter()
         .any(|source| !seen.insert(source.id.as_str()))
     {
-        return Err(Error::InvalidInput);
-    }
-    Ok(())
-}
-
-async fn verify_hashes(db: &mut PgConnection, sources: &[Source]) -> Result<(), Error> {
-    let valid: bool = sqlx::query_scalar(
-        "SELECT bool_and(encode(sha256(convert_to(item->>'text', 'UTF8')), 'hex') = item->>'sha256')
-         FROM jsonb_array_elements($1) AS item",
-    ).bind(Json(sources)).fetch_one(db).await?;
-    if !valid {
         return Err(Error::InvalidInput);
     }
     Ok(())
@@ -308,27 +279,39 @@ async fn lock_live_lease(db: &mut PgConnection, lease: &Lease) -> Result<(), Err
     Ok(())
 }
 
-async fn move_event(
-    db: &mut PgConnection,
-    id: i64,
-    from: State,
-    event: Event,
-    holder: Option<&str>,
-) -> Result<State, Error> {
-    let (to, _) = step_queue(id.to_string(), from, event)?;
-    let leasing = event == Event::Lease;
-    let updated = sqlx::query(
-        "UPDATE giga_events SET queue_state = $2, attempts = attempts + $3,
-         lease_nonce = CASE WHEN $3 = 1 THEN gen_random_uuid() END,
-         lease_until = CASE WHEN $3 = 1 THEN clock_timestamp() + make_interval(secs => $4::integer) END
-         WHERE event_id = $1 AND queue_state = $5
-           AND ($6::text IS NULL OR (lease_nonce = $6::text::uuid AND lease_until > clock_timestamp()))",
+async fn lease_event(db: &mut PgConnection, id: i64) -> Result<Transition, Error> {
+    let (to, transition) = step_queue(id.to_string(), State::Pending, Event::Lease)?;
+    sqlx::query_scalar::<_, i64>(
+        "UPDATE giga_events SET queue_state=$2, attempts=attempts+1,
+        updated_at=clock_timestamp(), lease_nonce=gen_random_uuid(),
+        lease_until=clock_timestamp()+make_interval(secs => $3::integer)
+        WHERE event_id=$1 AND queue_state=$4 RETURNING event_id",
     )
     .bind(id)
     .bind(to.as_str())
-    .bind(i32::from(leasing))
     .bind(LEASE_SECONDS)
-    .bind(from.as_str())
+    .bind(State::Pending.as_str())
+    .fetch_one(db)
+    .await?;
+
+    Ok(transition)
+}
+
+async fn finish_event(
+    db: &mut PgConnection,
+    id: i64,
+    event: Event,
+    holder: Option<&str>,
+) -> Result<(State, Transition), Error> {
+    let receipt = step_queue(id.to_string(), State::Leased, event)?;
+    let updated = sqlx::query(
+        "UPDATE giga_events SET queue_state=$2, updated_at=clock_timestamp(),
+        lease_nonce=NULL, lease_until=NULL WHERE event_id=$1 AND queue_state=$3
+        AND ($4::text IS NULL OR (lease_nonce=$4::text::uuid AND lease_until>clock_timestamp()))",
+    )
+    .bind(id)
+    .bind(receipt.0.as_str())
+    .bind(State::Leased.as_str())
     .bind(holder)
     .execute(db)
     .await?;
@@ -337,5 +320,102 @@ async fn move_event(
         return Err(Error::StaleLease);
     }
 
-    Ok(to)
+    Ok(receipt)
+}
+
+#[derive(Default)]
+pub struct Claim {
+    pub lease: Option<Lease>,
+    /// Recovery can commit transitions even when no work remains to hand out.
+    pub transitions: Vec<Transition>,
+}
+
+/// All requires House authorization from the Host.
+#[derive(Clone, Copy)]
+pub enum Scope<'a> {
+    All,
+    Room(&'a RoomKey),
+}
+impl<'a> Scope<'a> {
+    pub(crate) fn room(self) -> Option<&'a str> {
+        match self {
+            Self::All => None,
+            Self::Room(room) => Some(room.as_str()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct QueueHealth {
+    pub backlog: i64,
+    pub dead_letter: i64,
+    pub failure_streak: i64,
+    /// Whole seconds since the oldest outstanding capture, absent for an empty backlog.
+    pub oldest_age: Option<i64>,
+}
+
+fn terminal_states() -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for &(state, label) in State::NAMES {
+        if is_purgable_by_maintenance(state) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+impl Store {
+    pub async fn list_purgable(
+        &self,
+        scope: Scope<'_>,
+        limit: NonZeroU16,
+    ) -> Result<Vec<i64>, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT event_id FROM giga_unreferenced_events
+            WHERE ($1::text IS NULL OR room=$1) AND queue_state=ANY($2)
+            ORDER BY event_id LIMIT $3",
+        )
+        .bind(scope.room())
+        .bind(terminal_states())
+        .bind(i64::from(limit.get()))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Recheck eligibility at deletion. Attempts cascade; turn identities survive.
+    pub async fn maintain(&self, scope: Scope<'_>, ids: &[i64]) -> Result<u64, Error> {
+        let deleted = sqlx::query(
+            "DELETE FROM giga_unreferenced_events
+            WHERE ($1::text IS NULL OR room=$1) AND queue_state=ANY($2) AND event_id=ANY($3)",
+        )
+        .bind(scope.room())
+        .bind(terminal_states())
+        .bind(ids)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(deleted.rows_affected())
+    }
+
+    pub async fn health(&self, scope: Scope<'_>) -> Result<QueueHealth, Error> {
+        let (backlog,dead_letter,failure_streak,oldest_age)=sqlx::query_as(
+            "WITH scoped AS (
+                SELECT event_id,queue_state,created_at,updated_at,queue_state IN ($2,$3) AS outstanding
+                FROM giga_events WHERE ($1::text IS NULL OR room=$1) AND capture_key IS NOT NULL
+             ) SELECT count(*) FILTER (WHERE outstanding), count(*) FILTER (WHERE queue_state=$4),
+                count(*) FILTER (WHERE queue_state=$4 AND (updated_at,event_id) >
+                    coalesce((SELECT row(updated_at,event_id) FROM scoped WHERE queue_state=$5
+                              ORDER BY updated_at DESC,event_id DESC LIMIT 1),row('-infinity'::timestamptz,0::bigint))),
+                floor(extract(epoch FROM statement_timestamp() - min(created_at) FILTER (WHERE outstanding)))::bigint
+             FROM scoped")
+            .bind(scope.room()).bind(State::Pending.as_str()).bind(State::Leased.as_str())
+            .bind(State::DeadLetter.as_str()).bind(State::Done.as_str()).fetch_one(&self.pool).await?;
+
+        Ok(QueueHealth {
+            backlog,
+            dead_letter,
+            failure_streak,
+            oldest_age,
+        })
+    }
 }

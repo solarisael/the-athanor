@@ -129,6 +129,36 @@ impl Docket<'_> {
         Ok(transition)
     }
 
+    /// Only the goal owner may restrict or clear the audience before offering.
+    pub async fn target_draft(
+        &self,
+        actor: &Actor<'_>,
+        quest_id: PositiveId,
+        room: Option<&RoomKey>,
+    ) -> Result<(), Error> {
+        let mut tx = self.authorize(actor).await?;
+        let quest = Quest::lock(&mut tx, quest_id).await?;
+        Goal::lock(&mut tx, quest.goal_id)
+            .await?
+            .require_owner(actor)?;
+
+        if quest.state()? != QuestState::Draft {
+            return Err(Error::InvalidTransition);
+        }
+
+        sqlx::query("UPDATE docket_quests SET room=$2 WHERE quest_id=$1
+            AND ($2 IS NULL OR EXISTS (SELECT FROM spirits WHERE room=$2 AND status='active' FOR SHARE))
+            RETURNING quest_id")
+            .bind(quest_id.get())
+            .bind(room.map(RoomKey::as_str))
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::NotFound)?;
+        tx.commit().await?;
+
+        Ok(())
+    }
+
     pub async fn offer(
         &self,
         actor: &Actor<'_>,

@@ -19,6 +19,9 @@ pub struct MemoryMatch {
     pub title: String,
     pub excerpt: String,
     pub kind: String,
+    pub event_date: Option<chrono::NaiveDate>,
+    pub amendments: Vec<String>,
+    pub bm25f_score: f64,
     pub lexical_score: f64,
     pub semantic_score: Option<f64>,
     pub score: f64,
@@ -58,10 +61,10 @@ pub async fn search_semantic(
     provider: &impl EmbeddingProvider,
     minimum_similarity: UnitFraction,
 ) -> Result<Recall, Error> {
-    let vector = provider.embed(request.query.as_str().to_owned()).await?;
-    let model = provider.model();
+    let vector = provider.embed(&request.query).await?;
+    let model = provider.model().as_str();
 
-    if model.trim().is_empty() || !embedding::usable_vector(&vector) {
+    if !embedding::usable_vector(&vector) {
         return Err(Error::Refused("invalid query embedding"));
     }
 

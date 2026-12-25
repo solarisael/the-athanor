@@ -27,7 +27,7 @@ pub struct Fire {
 #[derive(Serialize)]
 struct Hit<'a> {
     lesson_id: i64,
-    revision: &'a str,
+    revision: i64,
     surface_index: usize,
     surface: &'static str,
     tool_name: Option<&'a str>,
@@ -53,8 +53,8 @@ pub async fn match_and_record(
         ));
     }
 
-    let rules: Vec<(i64, String, Json<TriggerSpec>)> = sqlx::query_as(
-        "SELECT id, xmin::text, trigger_spec->'trigger' FROM lessons
+    let rules: Vec<(i64, i64, Json<TriggerSpec>)> = sqlx::query_as(
+        "SELECT id, revision, trigger_spec->'trigger' FROM lessons
          WHERE scope IN ('house', $1) AND (project IS NULL OR project = $2)
            AND trigger_spec ? 'trigger' ORDER BY id",
     )
@@ -75,7 +75,7 @@ pub async fn match_and_record(
                 Outcome::Hit(matched) => {
                     hits.push(Hit::new(
                         *id,
-                        revision,
+                        *revision,
                         index,
                         surface,
                         matched,
@@ -97,7 +97,7 @@ pub async fn match_and_record(
 impl<'a> Hit<'a> {
     fn new(
         lesson_id: i64,
-        revision: &'a str,
+        revision: i64,
         surface_index: usize,
         surface: Surface<'a>,
         matched: Match<'a>,
@@ -134,13 +134,20 @@ async fn record(
     hits: &[Hit<'_>],
 ) -> Result<Vec<Fire>, Error> {
     let mut tx = pool.begin().await?;
-    // Parse outside the locks. Bind each hit to the exact tuple evaluated, then
-    // take a fresh READ COMMITTED snapshot for cooldown after any lock wait.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+
+    // Shared locks fence edits without excluding other rooms. Serialize room
+    // counts in lesson order, then read history in a fresh statement snapshot.
     let locked = sqlx::query(
-        "SELECT id FROM lessons JOIN jsonb_to_recordset($1) AS h(lesson_id bigint, revision text)
-           ON id = h.lesson_id AND xmin::text = h.revision ORDER BY id FOR UPDATE OF lessons",
+        "SELECT pg_advisory_xact_lock(hashtextextended('lesson-fire:' || $2::text, l.id))
+         FROM lessons l JOIN jsonb_to_recordset($1) AS h(lesson_id bigint, revision bigint)
+           ON l.id = h.lesson_id AND l.revision = h.revision
+         ORDER BY l.id FOR SHARE OF l",
     )
     .bind(Json(hits))
+    .bind(room.as_str())
     .execute(&mut *tx)
     .await?;
 

@@ -1,5 +1,29 @@
-use akasha::backup::{BackupError, backup, restore};
-use reqwest::Url;
+use std::{env, path::PathBuf};
+use substrate_ops::backup::{BackupError, PgResolution, backup, restore};
+use url::Url;
+
+fn clients() -> PathBuf {
+    if let Some(dir) = env::var_os("PG_BIN_DIR") {
+        return dir.into();
+    }
+
+    env::split_paths(&env::var_os("PATH").unwrap())
+        .find(|dir| {
+            dir.is_absolute()
+                && dir
+                    .join(format!("pg_dump{}", env::consts::EXE_SUFFIX))
+                    .is_file()
+        })
+        .expect("install PostgreSQL clients or set PG_BIN_DIR")
+}
+
+#[test]
+fn rejects_relative_client_directory() {
+    assert!(matches!(
+        PgResolution::new("postgresql://localhost/db", "bin".into()),
+        Err(BackupError::Refused("PG_BIN_DIR must be absolute"))
+    ));
+}
 use sqlx::PgPool;
 use std::{fs, num::NonZeroUsize};
 
@@ -10,7 +34,7 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
         .execute(&pool)
         .await?;
-    akasha::install(&pool).await?;
+    sqlx::raw_sql("CREATE FUNCTION probe_read(text,text) RETURNS SETOF memories LANGUAGE sql AS $$ SELECT * FROM memories WHERE room=$1 AND operator_key=$2 $$").execute(&pool).await?;
     sqlx::raw_sql(
         "INSERT INTO operators(operator_key,display_name) VALUES ('owner','Owner');
          INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('study','Study','owner');
@@ -30,8 +54,9 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
             .await?;
     let mut url = Url::parse(&std::env::var("DATABASE_URL")?)?;
     url.set_path(&name);
+    let pg = PgResolution::new(url.as_str(), clients())?;
     let dir = tempfile::tempdir()?;
-    let old = backup(url.as_str(), dir.path(), NonZeroUsize::MIN)?;
+    let old = backup(&pg, dir.path(), NonZeroUsize::MIN)?;
     let old_bundle = old.parent().unwrap();
     let saved = dir.path().join(format!(
         "{}.saved",
@@ -44,7 +69,7 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
         saved.join("database.dump"),
     )?;
 
-    let current = backup(url.as_str(), dir.path(), NonZeroUsize::MIN)?;
+    let current = backup(&pg, dir.path(), NonZeroUsize::MIN)?;
     assert!(
         !old_bundle.exists(),
         "retention must retire the previous backup"
@@ -56,7 +81,7 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
         .execute(&pool)
         .await?;
     assert!(matches!(
-        restore(url.as_str(), &current, "wrong_target"),
+        restore(&pg, &current, "wrong_target"),
         Err(BackupError::Refused(
             "confirmation does not match target database"
         ))
@@ -67,7 +92,7 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     changed["version"] = serde_json::json!(99);
     fs::write(&current, serde_json::to_vec(&changed)?)?;
     assert!(matches!(
-        restore(url.as_str(), &current, &name),
+        restore(&pg, &current, &name),
         Err(BackupError::Refused(
             "manifest version or database mismatch"
         ))
@@ -80,7 +105,7 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     corrupt[0] ^= 1;
     fs::write(&dump, corrupt)?;
     assert!(matches!(
-        restore(url.as_str(), &current, &name),
+        restore(&pg, &current, &name),
         Err(BackupError::Refused("dump size or checksum mismatch"))
     ));
     let untouched: String = sqlx::query_scalar("SELECT body FROM backup_probe")
@@ -93,11 +118,11 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
         .execute(&pool)
         .await?;
     assert!(matches!(
-        restore(url.as_str(), &current, &name),
+        restore(&pg, &current, &name),
         Err(BackupError::Command {
-            tool: "pg_restore",
+            tool: "pg_restore", stderr,
             ..
-        })
+        }) if String::from_utf8_lossy(&stderr.0).contains("dependent")
     ));
     let preserved: String = sqlx::query_scalar("SELECT body FROM dependent")
         .fetch_one(&pool)
@@ -105,12 +130,11 @@ async fn dump_roundtrip_preserves_extension_and_refuses_unsafe_restore(
     assert_eq!(preserved, "after backup");
     sqlx::query("DROP VIEW dependent").execute(&pool).await?;
 
-    restore(url.as_str(), &current, &name)?;
+    restore(&pg, &current, &name)?;
     // Restoring the tables alone would lose the read fence over their row types.
-    let visible: Vec<String> =
-        sqlx::query_scalar("SELECT body FROM akasha_recallable('study','owner')")
-            .fetch_all(&pool)
-            .await?;
+    let visible: Vec<String> = sqlx::query_scalar("SELECT body FROM probe_read('study','owner')")
+        .fetch_all(&pool)
+        .await?;
     assert_eq!(visible, ["private"]);
     let restored: (String, String) = sqlx::query_as("SELECT body, path::text FROM backup_probe")
         .fetch_one(&pool)
@@ -137,7 +161,7 @@ fn restore_rejects_ambiguous_targets_before_reading_a_manifest() {
     ] {
         let url = format!("postgresql://localhost/expected?{options}");
         assert!(matches!(
-            restore(&url, std::path::Path::new("missing"), "expected"),
+            PgResolution::new(&url, env::current_dir().unwrap()),
             Err(BackupError::Refused(
                 "unsupported PostgreSQL URL scheme or options"
             ))
@@ -155,7 +179,7 @@ fn restore_requires_a_single_explicit_endpoint() {
     ] {
         assert!(
             matches!(
-                restore(target, std::path::Path::new("missing"), "expected"),
+                PgResolution::new(target, env::current_dir().unwrap()),
                 Err(BackupError::Refused(_))
             ),
             "{target}"
@@ -172,19 +196,20 @@ async fn empty_archive_cannot_retire_a_usable_backup(
         .await?;
     let mut url = Url::parse(&std::env::var("DATABASE_URL")?)?;
     url.set_path(&name);
+    let pg = PgResolution::new(url.as_str(), clients())?;
     let dir = tempfile::tempdir()?;
 
     sqlx::query("CREATE TABLE only_table (id int)")
         .execute(&pool)
         .await?;
-    let saved = backup(url.as_str(), dir.path(), NonZeroUsize::MIN)?;
+    let saved = backup(&pg, dir.path(), NonZeroUsize::MIN)?;
     sqlx::query("DROP TABLE only_table").execute(&pool).await?;
 
     assert!(matches!(
-        backup(url.as_str(), dir.path(), NonZeroUsize::MIN),
+        backup(&pg, dir.path(), NonZeroUsize::MIN),
         Err(BackupError::Refused("archive has no restorable entries"))
     ));
-    restore(url.as_str(), &saved, &name)?;
+    restore(&pg, &saved, &name)?;
     let restored: bool = sqlx::query_scalar("SELECT to_regclass('only_table') IS NOT NULL")
         .fetch_one(&pool)
         .await?;
@@ -194,12 +219,10 @@ async fn empty_archive_cannot_retire_a_usable_backup(
 
 #[test]
 fn database_name_override_is_rejected_before_backup() {
-    let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
-        backup(
+        PgResolution::new(
             "postgresql://localhost/expected?%64bname=other",
-            dir.path(),
-            NonZeroUsize::MIN
+            env::current_dir().unwrap()
         ),
         Err(BackupError::Refused(
             "unsupported PostgreSQL URL scheme or options"

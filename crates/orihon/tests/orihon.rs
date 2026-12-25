@@ -1,10 +1,7 @@
 use std::{cmp::Ordering, future::poll_fn, task::Poll, time::Duration};
 
 use hearth_ids::RoomKey;
-use origami::{
-    Archive, Room,
-    orihon::{Entry, FileArchive, Gate, Key, PgArchive, Span},
-};
+use orihon::{Archive, Entry, FileArchive, Gate, Key, PgArchive, Span, View};
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -23,16 +20,10 @@ async fn pg_units_and_nodes_are_redacted_immutable_and_room_scoped(
     .await?;
     let first = RoomKey::parse("first-room")?;
     let second = RoomKey::parse("second-room")?;
-    let archive = PgArchive::new(Room {
-        pool: &pool,
-        key: &first,
-    });
-    let other = PgArchive::new(Room {
-        pool: &pool,
-        key: &second,
-    });
-    origami::install(&pool).await?;
-    origami::install(&pool).await?;
+    let archive = PgArchive::new(&pool, &first);
+    let other = PgArchive::new(&pool, &second);
+    orihon::install(&pool).await?;
+    orihon::install(&pool).await?;
     let root = tempfile::tempdir()?;
     let file = FileArchive::new(root.path(), &first);
     let second_file = FileArchive::new(root.path(), &second);
@@ -78,6 +69,33 @@ async fn pg_units_and_nodes_are_redacted_immutable_and_room_scoped(
     .await
     .unwrap_err();
     assert!(bad_span.to_string().contains("invalid Orihon span"));
+
+    for depth in [-1i16, 63, 64] {
+        let error = sqlx::query("SELECT orihon_source($1,$2,0,0)")
+            .bind(first.as_str())
+            .bind(depth)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid Orihon depth"));
+    }
+    sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room=$1")
+        .bind(first.as_str())
+        .execute(&pool)
+        .await?;
+    assert!(
+        archive
+            .save(&Entry::new(Key::Unit(2), "late")?)
+            .await
+            .is_err()
+    );
+    assert!(
+        archive
+            .save(&archive.load(Key::Unit(0)).await?)
+            .await
+            .is_err()
+    );
+    assert_eq!(archive.next_seq().await?, 2);
 
     // Simulate damaged storage after installation, not a supported write path.
     sqlx::raw_sql("ALTER TABLE orihon_units DISABLE TRIGGER orihon_unit_source;
@@ -137,6 +155,10 @@ async fn archive_tree(store: &impl Archive, other: &impl Archive) -> anyhow::Res
     }
 
     assert!(other.save(&entries[2]).await.is_err());
+    assert_eq!(store.next_seq().await?, 2);
+    assert_eq!(other.next_seq().await?, 0);
+    assert_eq!(store.load_range(0..2).await?, entries[..2]);
+    assert!(store.load_range(1..3).await.is_err());
     Ok(entries)
 }
 
@@ -165,7 +187,7 @@ async fn file_reopen_retains_duplicates_but_never_raw_credentials_or_corrupt_con
         ),
         (
             2,
-            "password: sensitive Authorization: Bearer private",
+            "password: \"sensitive\" Authorization: Bearer private",
             "password: [REDACTED] Authorization: Bearer [REDACTED]",
         ),
     ] {
@@ -229,7 +251,7 @@ async fn cancelling_a_writer_releases_overlapping_admission_without_marking_it_f
     let follower = tokio::time::timeout(Duration::from_secs(1), follower)
         .await
         .unwrap();
-    assert_eq!(follower.writes(), ["scope", second[2].as_str()]);
+    assert_eq!(follower.writes(), [second[0].as_str(), second[2].as_str()]);
     follower.served();
     assert!(gate.admit(&second, lifetime).await.writes().is_empty());
 
@@ -240,6 +262,77 @@ async fn cancelling_a_writer_releases_overlapping_admission_without_marking_it_f
     );
     assert_eq!(
         gate.admit(&second, Duration::ZERO).await.writes(),
-        ["scope", second[2].as_str()]
+        [second[0].as_str(), second[2].as_str()]
     );
+}
+
+#[test]
+fn code_is_not_an_assignment_of_credentials() -> anyhow::Result<()> {
+    let code = "if (accessToken === undefined) return; const refreshToken = await getRefreshToken(); const getToken = () => x; token: string; pub password: String,";
+    let entry = Entry::new(
+        Key::Unit(0),
+        &format!("{code} DB_PASSWORD=value Bearer abcdefghijklmnop"),
+    )?;
+    assert_eq!(
+        entry.text(),
+        format!("{code} DB_PASSWORD=[REDACTED] Bearer [REDACTED]")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_short_lifetime_does_not_evict_a_served_prefix() {
+    let a = Gate::chain("ab", &["c".into()]);
+    let b = Gate::chain("a", &["bc".into()]);
+    assert_ne!(a[1], b[1]);
+    let gate = Gate::default();
+    let ttl = Duration::from_secs(60);
+    gate.admit(&a, ttl).await.served();
+    gate.admit(&b, Duration::ZERO).await.served();
+    assert!(gate.admit(&a, ttl).await.writes().is_empty());
+    assert_eq!(gate.admit(&b, ttl).await.writes().len(), 2);
+}
+
+#[tokio::test]
+async fn oversized_bodies_fail_before_redaction_or_file_digest() -> anyhow::Result<()> {
+    let key = Key::Unit(0);
+    let raw = format!("TOKEN={}", "x".repeat(orihon::MAX_BODY_BYTES));
+    assert!(Entry::new(key, &raw).is_err());
+    let root = tempfile::tempdir()?;
+    let archive = FileArchive::new(root.path(), &RoomKey::parse("test-room")?);
+    archive.save(&Entry::new(key, "ok")?).await?;
+    let path = root.path().join("test-room/unit-0");
+    let stored = tokio::fs::read_to_string(&path).await?;
+    tokio::fs::write(path, format!("{stored}{raw}")).await?;
+    assert!(
+        archive
+            .load(key)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("body too large")
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_parent_keeps_compaction_live_and_cut_excludes_future_evidence() -> anyhow::Result<()> {
+    use hearth::machines::orihon::OrihonViewMode::*;
+    let left = Entry::leaf(&Entry::new(Key::Unit(0), "a")?, "left")?;
+    let right = Entry::leaf(&Entry::new(Key::Unit(1), "b")?, "right")?;
+    let parent = Entry::branch(&left, &right, "both")?;
+    let mut view = View::new("book".into());
+    assert!(view.add(right.clone()).is_err());
+    view.add(left)?;
+    view.add(right)?;
+    assert_eq!(view.merge_down(10, 5)?.len(), 1);
+    assert_eq!(view.mode(), Compacting);
+    assert!(view.merge_down(10, 5)?.is_empty());
+    view.add(parent)?;
+    assert_eq!(view.merge_down(12, 5)?.len(), 1);
+    assert_eq!(view.mode(), Growing);
+    assert_eq!(view.render(1)?, "left\n");
+    assert_eq!(view.render(2)?, "both\n");
+    assert!(view.cut(3).is_err());
+    Ok(())
 }

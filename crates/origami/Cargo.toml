@@ -13,14 +13,12 @@ hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 hmac = "0.12"
 protocol = { path = "../protocol" }
-regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-sqlx.workspace = true
-tempfile = "3"
+sqlx = { workspace = true, features = ["macros"] }
 tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-sqlx = { workspace = true, features = ["macros", "migrate"] }
+sqlx = { workspace = true, features = ["migrate"] }

@@ -194,6 +194,24 @@ Separately, `maintain` (`mod.rs:545-572`) delegates to `fit` (`mod.rs:517-542`) 
 
 ## Crane outbox
 
+### Clean-core M2
+
+Origami commits a private boat, immutable receipt and pending pointer together.
+Archival releases the active path without rewriting the old receipt. Wake checks
+identity and the 64 KiB UTF-8 limit. A room without an active boat gets no boat.
+The unboated tail reports truncation after 64 records.
+
+Each publish lease lasts 30 seconds. Retry returns to pending with a delay;
+an expired lease also waits before another attempt. At five attempts, recovery
+exhausts a leased row or takes a capped pending row through leased to dead letter
+without another publication. The relay collects each committed Hearth transition.
+
+The consumer acknowledges accepted and duplicate deliveries after commit.
+It records poison by room and stream sequence before terminating delivery.
+A transient failure requests delayed redelivery. An empty pull returns idle.
+
+### Legacy outbox
+
 ### What it is
 
 A paper-boat memory insert queues one outbound event in `crane_outbox`.

@@ -1,16 +1,16 @@
 //! Explicit, blocking PostgreSQL backups. Durable writes do not invoke this module.
 use chrono::{SecondsFormat, Utc};
 use percent_encoding::percent_decode_str;
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs, io,
+    fs, io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 use tempfile::TempPath;
+use url::Url;
 
 const DUMP: &str = "database.dump";
 const MANIFEST: &str = "manifest.json";
@@ -30,7 +30,17 @@ pub enum BackupError {
     Command {
         tool: &'static str,
         status: std::process::ExitStatus,
+        stderr: ToolDiagnostic,
     },
+}
+
+/// Server errors can include SQL and private records. Inspect only in a trusted context.
+pub struct ToolDiagnostic(pub Vec<u8>);
+
+impl std::fmt::Debug for ToolDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes of private stderr", self.0.len())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,11 +63,10 @@ struct Archive {
 /// The output directory must be trusted and accessible only to authorized operators.
 /// Publication and retention share a file lock per database endpoint.
 pub fn backup(
-    database_url: &str,
+    pg: &PgResolution,
     output: &Path,
     keep: NonZeroUsize,
 ) -> Result<PathBuf, BackupError> {
-    let pg = PgResolution::new(database_url)?;
     let endpoint = (&pg.host, pg.url.port().unwrap_or(5432), &pg.database);
     let endpoint = serde_json::to_vec(&endpoint)?;
     let prefix = format!("athanor-v1-{:x}-", Sha256::digest(&endpoint));
@@ -94,7 +103,7 @@ pub fn backup(
     let created = Utc::now();
     let manifest = Manifest {
         version: VERSION,
-        database: pg.database,
+        database: pg.database.clone(),
         created_at: created.to_rfc3339_opts(SecondsFormat::Nanos, true),
         archive: fingerprint(&dump)?,
     };
@@ -129,9 +138,7 @@ pub fn backup(
 /// Replace objects present in a trusted archive in one PostgreSQL transaction.
 /// The destination must already have the v1 extensions. Drain other writers first.
 /// The manifest checksum detects corruption, not authenticity.
-pub fn restore(database_url: &str, manifest_path: &Path, confirm: &str) -> Result<(), BackupError> {
-    let pg = PgResolution::new(database_url)?;
-
+pub fn restore(pg: &PgResolution, manifest_path: &Path, confirm: &str) -> Result<(), BackupError> {
     if confirm != pg.database {
         return Err(BackupError::Refused(
             "confirmation does not match target database",
@@ -242,7 +249,7 @@ fn rotate(
 
 // Owns the connection arguments and client executable directory for one operation.
 // Each child is waited before returning, so temporary paths outlive their consumers.
-struct PgResolution {
+pub struct PgResolution {
     bin: PathBuf,
     url: Url,
     host: String,
@@ -251,7 +258,11 @@ struct PgResolution {
 }
 
 impl PgResolution {
-    fn new(raw: &str) -> Result<Self, BackupError> {
+    /// Supply a trusted directory containing both PostgreSQL clients.
+    pub fn new(raw: &str, bin: PathBuf) -> Result<Self, BackupError> {
+        if !bin.is_absolute() {
+            return Err(BackupError::Refused("PG_BIN_DIR must be absolute"));
+        }
         let mut url =
             Url::parse(raw).map_err(|_| BackupError::Refused("invalid PostgreSQL URL"))?;
         let host = resolve_host(&url)?;
@@ -266,9 +277,7 @@ impl PgResolution {
         let password = url.password().map(decode_url_field).transpose()?;
         url.set_password(None)
             .map_err(|()| BackupError::Refused("invalid PostgreSQL URL authority"))?;
-        let bin = env::var_os("PG_BIN_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+
         Ok(Self {
             bin,
             url,
@@ -284,25 +293,19 @@ impl PgResolution {
         args: impl FnOnce(&mut Command),
     ) -> Result<Output, BackupError> {
         let mut cmd = Command::new(self.bin.join(tool));
-        cmd.stdin(Stdio::null())
-            .env_remove("PGSERVICE")
-            .env_remove("PGHOSTADDR")
-            .env_remove("PGHOST")
-            .env_remove("PGPORT")
-            .env_remove("PGDATABASE")
-            .stderr(Stdio::null())
-            .env("LC_ALL", "C");
+        // Inherit no libpq defaults, including options added by newer clients.
+        cmd.env_clear().stdin(Stdio::null()).env("LC_ALL", "C");
         if let Some(password) = &self.password {
             cmd.env("PGPASSWORD", password);
         }
         args(&mut cmd);
         let output = cmd.output()?;
 
-        // Server and tool diagnostics can contain arbitrary data; do not echo them.
         if !output.status.success() {
             return Err(BackupError::Command {
                 tool,
                 status: output.status,
+                stderr: ToolDiagnostic(output.stderr),
             });
         }
         Ok(output)

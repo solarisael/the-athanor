@@ -1,6 +1,6 @@
 use crate::{Actor, Error};
 use hearth::machines::{
-    StateAtom,
+    StateAtom, Transition,
     spirits::{self, SpiritLifecycle},
 };
 use hearth_ids::{NonEmptyText, Slug};
@@ -19,23 +19,29 @@ pub struct Spirit {
 pub struct PendingSpirit {
     tx: Transaction<'static, Postgres>,
     record: Spirit,
+    transition: Option<Transition>,
 }
 impl PendingSpirit {
     pub fn record(&self) -> &Spirit {
         &self.record
     }
-    pub async fn commit(mut self) -> Result<Spirit, Error> {
+    pub async fn commit(mut self) -> Result<(Spirit, Option<Transition>), Error> {
         sqlx::query("SELECT pg_notify('athanor_spirits',$1)")
             .bind(&self.record.room)
             .execute(&mut *self.tx)
             .await?;
         self.tx.commit().await?;
-        Ok(self.record)
+        Ok((self.record, self.transition))
     }
 }
 
 pub async fn active_spirits(pool: &PgPool) -> Result<Vec<Spirit>, Error> {
-    Ok(sqlx::query_as("SELECT room,spirit_name,operator_key,status FROM spirits WHERE status='active' ORDER BY room").fetch_all(pool).await?)
+    Ok(sqlx::query_as(
+        "SELECT room,spirit_name,operator_key,status FROM spirits WHERE status=$1 ORDER BY room",
+    )
+    .bind(SpiritLifecycle::Active.as_str())
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn begin_summon(
@@ -46,7 +52,11 @@ pub async fn begin_summon(
     let mut tx = pool.begin().await?;
     let record=sqlx::query_as("INSERT INTO spirits(room,operator_key,spirit_name) VALUES($1,$2,$3) RETURNING room,operator_key,spirit_name,status")
  .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(name.as_str()).fetch_one(&mut *tx).await?;
-    Ok(PendingSpirit { tx, record })
+    Ok(PendingSpirit {
+        tx,
+        record,
+        transition: None,
+    })
 }
 
 pub async fn begin_step(
@@ -67,10 +77,28 @@ pub async fn begin_step(
     .fetch_one(&mut *tx)
     .await?;
     let from = SpiritLifecycle::parse(&status).ok_or(Error::Refused("unknown spirit status"))?;
-    let (to, _) = spirits::step(room, from, step.event)
+    let (to, transition) = spirits::step(room, from, step.event)
         .map_err(|_| Error::Refused("illegal spirit transition"))?;
-    let record=sqlx::query_as("UPDATE spirits SET status=$2,retired_at=CASE WHEN $2='retired' THEN now() END WHERE room=$1 RETURNING room,operator_key,spirit_name,status").bind(room).bind(to.as_str()).fetch_one(&mut *tx).await?;
-    Ok(PendingSpirit { tx, record })
+    let retired_at = if to == SpiritLifecycle::Retired {
+        Some(chrono::Utc::now())
+    } else {
+        None
+    };
+
+    let record = sqlx::query_as(
+        "UPDATE spirits SET status=$2,retired_at=$3 WHERE room=$1
+         RETURNING room,operator_key,spirit_name,status",
+    )
+    .bind(room)
+    .bind(to.as_str())
+    .bind(retired_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(PendingSpirit {
+        tx,
+        record,
+        transition: Some(transition),
+    })
 }
 
 pub async fn append_text(
@@ -79,8 +107,8 @@ pub async fn append_text(
     kind: &Slug,
     body: &NonEmptyText<65536>,
 ) -> Result<String, Error> {
-    Ok(sqlx::query_scalar("INSERT INTO spirit_texts(room,doc_kind,body,sha256) SELECT room,$3,$4,encode(digest($4::text,'sha256'),'hex') FROM spirits WHERE room=$1 AND operator_key=$2 AND status='active' FOR SHARE RETURNING sha256")
- .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(kind.as_str()).bind(body.as_str()).fetch_one(pool).await?)
+    Ok(sqlx::query_scalar("INSERT INTO spirit_texts(room,doc_kind,body,sha256) SELECT room,$3,$4,encode(digest($4::text,'sha256'),'hex') FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$5 FOR SHARE RETURNING sha256")
+ .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(kind.as_str()).bind(body.as_str()).bind(SpiritLifecycle::Active.as_str()).fetch_one(pool).await?)
 }
 
 pub async fn latest_text(

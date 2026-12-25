@@ -6,10 +6,10 @@ mod worker;
 use hearth::machines::{IllegalTransition, StateAtom};
 use sqlx::PgPool;
 
-pub use queue::{Capture, EventStatus, Lease, Settlement, Source, SourceRole};
-pub use review::{
-    Candidate, CandidateDraft, CandidateScope, MemoryWriter, Promotion, PromotionReceipt, Review,
+pub use queue::{
+    Capture, Claim, EventStatus, Lease, QueueHealth, Scope, Settlement, Source, SourceRole,
 };
+pub use review::{Candidate, CandidateDraft, MemoryWriter, Promotion, PromotionReceipt, Review};
 pub use worker::{Classifier, ClassifierFailure, RecallReader, RoomWorker, RunOutcome};
 
 #[derive(Debug)]

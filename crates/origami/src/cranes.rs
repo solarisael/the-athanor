@@ -1,15 +1,18 @@
 use crate::{
     Room,
-    boats::{Boat, EVENT_KIND, source_identity},
+    boats::{Boat, EVENT_KIND, PAPER_BOAT_MAX_BODY_BYTES},
     sea::payload_digest,
 };
-use anyhow::{Context, Result, ensure};
+use CraneError::Poison;
+use anyhow::{Result, bail};
+use async_nats::jetstream::AckKind;
 use async_nats::jetstream::{
     self,
     consumer::{self, PullConsumer},
     stream,
 };
 use futures_util::StreamExt;
+use hearth::machines::Transition;
 use hearth::machines::{
     StateAtom,
     keeper_and_crane::{CraneOutboxEvent as Event, CraneOutboxState as State, step_crane},
@@ -19,7 +22,46 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::time::Duration;
 
-const MAX_ATTEMPTS: i32 = 5;
+pub const MAX_ATTEMPTS: i32 = 5;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum PoisonReason {
+    Oversize,
+    Malformed,
+    Version,
+    Room,
+    Lane,
+    Subject,
+    Pawprint,
+    UnavailableBoat,
+    CorruptBoat,
+}
+
+#[derive(Debug)]
+pub enum CraneError {
+    Poison(PoisonReason),
+    Transient(anyhow::Error),
+}
+
+impl From<sqlx::Error> for CraneError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Transient(error.into())
+    }
+}
+impl std::fmt::Display for CraneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for CraneError {}
+
+#[derive(Debug)]
+pub enum ReceiveOutcome {
+    Accepted(Boat),
+    Duplicate,
+    DeadLettered(PoisonReason),
+    Idle,
+}
 const MAX_BYTES: usize = 1024;
 
 #[derive(Serialize, Deserialize, sqlx::FromRow)]
@@ -70,84 +112,141 @@ impl Lease {
         })?)
     }
 
-    pub async fn settle(self, room: &Room<'_>, event: Event) -> Result<State> {
-        ensure!(self.pointer.room == room.key.as_str(), "foreign lease");
+    pub async fn settle(self, room: &Room<'_>, event: Event) -> Result<Transition> {
+        if self.pointer.room != room.key.as_str() {
+            bail!("foreign lease");
+        }
         let id = self.pointer.outbox_id;
-        let next = step_crane(id.to_string(), State::Leased, event)?.0;
-        sqlx::query("UPDATE crane_outbox SET state=$1 WHERE outbox_id=$2 AND room=$3 AND attempts=$4 AND state='leased' RETURNING outbox_id")
-            .bind(next.as_str()).bind(id).bind(room.key.as_str()).bind(self.attempt).fetch_one(room.pool).await?;
-        Ok(next)
+        let event = if event == Event::Retry && self.attempt >= MAX_ATTEMPTS {
+            Event::Exhaust
+        } else {
+            event
+        };
+        let (next, transition) = step_crane(id.to_string(), State::Leased, event)?;
+        let delay = if event == Event::Retry {
+            self.attempt
+        } else {
+            0
+        };
+
+        sqlx::query("UPDATE crane_outbox SET state=$1,available_at=clock_timestamp()+$5::int*interval '1 second'
+            WHERE outbox_id=$2 AND room=$3 AND attempts=$4 AND state='leased'
+            AND updated_at>clock_timestamp()-interval '30 seconds' RETURNING outbox_id")
+            .bind(next.as_str()).bind(id).bind(room.key.as_str()).bind(self.attempt).bind(delay).fetch_one(room.pool).await?;
+        Ok(transition)
     }
 }
 
+pub enum LeaseOutcome {
+    Ready(Lease),
+    Deferred,
+    Exhausted,
+    Idle,
+}
+
 impl Room<'_> {
-    pub async fn lease(&self) -> Result<Option<Lease>> {
+    pub async fn lease(&self, changes: &mut Vec<Transition>) -> Result<LeaseOutcome> {
         let mut tx = self.pool.begin().await?;
-        let row:Option<(i64,i32,String)>=sqlx::query_as("SELECT outbox_id,attempts,state FROM crane_outbox
-            WHERE room=$1 AND lane=$2 AND (state='pending' OR (state='leased' AND updated_at < clock_timestamp()-interval '30 seconds'))
-            ORDER BY outbox_id LIMIT 1 FOR UPDATE SKIP LOCKED")
-            .bind(self.key.as_str()).bind(EVENT_KIND).fetch_optional(&mut *tx).await?;
+        let row = sqlx::query_as::<_, (i64, i32, String)>(
+            "SELECT outbox_id,attempts,state FROM crane_outbox
+            WHERE room=$1 AND lane=$2 AND ((state='pending' AND available_at<=clock_timestamp())
+            OR (state='leased' AND updated_at<=clock_timestamp()-interval '30 seconds'))
+            ORDER BY outbox_id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(self.key.as_str())
+        .bind(EVENT_KIND)
+        .fetch_optional(&mut *tx)
+        .await?;
 
-        let Some((id, attempts, state)) = row else {
-            return Ok(None);
+        let Some((id, attempt, state)) = row else {
+            return Ok(LeaseOutcome::Idle);
         };
-        if state == State::Leased.as_str() {
-            let event = if attempts >= MAX_ATTEMPTS {
-                Event::Exhaust
-            } else {
-                Event::Retry
-            };
-            let next = step_crane(id.to_string(), State::Leased, event)?.0;
-            sqlx::query("UPDATE crane_outbox SET state=$1 WHERE outbox_id=$2")
-                .bind(next.as_str())
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+        let exhausted = attempt >= MAX_ATTEMPTS;
+        let mut edges = Vec::new();
+        // Hearth permits exhaustion only from leased. Reserve a capped pending row
+        // without counting a publish attempt or handing its pointer to a publisher.
+        if state == State::Pending.as_str() {
+            let (next, edge) = step_crane(id.to_string(), State::Pending, Event::Lease)?;
+            let count = if exhausted { attempt } else { attempt + 1 };
+            let pointer = sqlx::query_as(
+                "UPDATE crane_outbox SET state=$1,attempts=$2 WHERE outbox_id=$3
+                RETURNING room,lane,outbox_id,record_id,digest",
+            )
+            .bind(next.as_str())
+            .bind(count)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
 
-            if next == State::DeadLetter {
+            if !exhausted {
                 tx.commit().await?;
-                anyhow::bail!("crane {id} exhausted after lease expiry");
+                changes.push(edge);
+                return Ok(LeaseOutcome::Ready(Lease {
+                    pointer,
+                    attempt: count,
+                }));
             }
+            edges.push(edge);
         }
 
-        let next = step_crane(id.to_string(), State::Pending, Event::Lease)?.0;
-        let pointer=sqlx::query_as("UPDATE crane_outbox SET state=$1,attempts=attempts+1 WHERE outbox_id=$2 RETURNING room,lane,outbox_id,record_id,digest")
-            .bind(next.as_str()).bind(id).fetch_one(&mut *tx).await?;
+        let (event, outcome) = if exhausted {
+            (Event::Exhaust, LeaseOutcome::Exhausted)
+        } else {
+            (Event::Retry, LeaseOutcome::Deferred)
+        };
+        let (next, edge) = step_crane(id.to_string(), State::Leased, event)?;
+        sqlx::query("UPDATE crane_outbox SET state=$1,available_at=clock_timestamp()+interval '1 second' WHERE outbox_id=$2")
+            .bind(next.as_str()).bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(Some(Lease {
-            pointer,
-            attempt: attempts + 1,
-        }))
+        changes.append(&mut edges);
+        changes.push(edge);
+        Ok(outcome)
     }
 
-    /// A replay or delayed pointer never returns the body a second time.
-    pub async fn accept(&self, payload: &[u8], key: &[u8; 32]) -> Result<Option<Boat>> {
-        ensure!(payload.len() <= MAX_BYTES, "oversize crane");
-        let crane: Crane = serde_json::from_slice(payload)?;
+    pub async fn accept(
+        &self,
+        payload: &[u8],
+        key: &[u8; 32],
+    ) -> Result<ReceiveOutcome, CraneError> {
+        if payload.len() > MAX_BYTES {
+            return Err(Poison(PoisonReason::Oversize));
+        }
+        let crane: Crane =
+            serde_json::from_slice(payload).map_err(|_| Poison(PoisonReason::Malformed))?;
         let p = crane.pointer;
-        ensure!(crane.version == 1, "unknown crease");
-        ensure!(p.room == self.key.as_str(), "foreign crane");
-        ensure!(p.lane == EVENT_KIND, "wrong lane");
-        p.signature(key)?.verify_slice(&crane.pawprint)?;
+
+        if crane.version != 1 {
+            return Err(Poison(PoisonReason::Version));
+        }
+        if p.room != self.key.as_str() {
+            return Err(Poison(PoisonReason::Room));
+        }
+        if p.lane != EVENT_KIND {
+            return Err(Poison(PoisonReason::Lane));
+        }
+        p.signature(key)
+            .map_err(CraneError::Transient)?
+            .verify_slice(&crane.pawprint)
+            .map_err(|_| Poison(PoisonReason::Pawprint))?;
 
         let mut tx = self.pool.begin().await?;
-        let boat:Boat=sqlx::query_as("SELECT * FROM active_boats WHERE room=$1 AND id=$2 AND outbox_id=$3 AND digest=$4
-            AND created_at BETWEEN clock_timestamp()-interval '7 days' AND clock_timestamp() FOR SHARE")
-            .bind(&p.room).bind(p.record_id).bind(p.outbox_id).bind(&p.digest).fetch_one(&mut *tx).await?;
-        ensure!(
-            payload_digest(boat.body.as_bytes()) == p.digest,
-            "boat digest mismatch"
-        );
-        ensure!(
-            source_identity(&p.room, boat.operator_key.as_deref(), &boat.body) == boat.source_path,
-            "boat source mismatch"
-        );
+        let boat=sqlx::query_as::<_,Boat>("SELECT * FROM active_boats WHERE room=$1 AND id=$2 AND outbox_id=$3 AND digest=$4
+            AND octet_length(body)<=$5 AND created_at BETWEEN clock_timestamp()-interval '7 days' AND clock_timestamp() FOR SHARE")
+            .bind(&p.room).bind(p.record_id).bind(p.outbox_id).bind(&p.digest).bind(PAPER_BOAT_MAX_BODY_BYTES as i32)
+            .fetch_optional(&mut *tx).await?.ok_or(Poison(PoisonReason::UnavailableBoat))?;
+        boat.verify()
+            .map_err(|_| Poison(PoisonReason::CorruptBoat))?;
 
         let applied=sqlx::query("INSERT INTO boat_inbox(room,memory_id) VALUES($1,$2)
             ON CONFLICT(room) DO UPDATE SET memory_id=excluded.memory_id WHERE boat_inbox.memory_id<excluded.memory_id")
             .bind(p.room).bind(p.record_id).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
-        Ok((applied == 1).then_some(boat))
+
+        if applied == 1 {
+            Ok(ReceiveOutcome::Accepted(boat))
+        } else {
+            Ok(ReceiveOutcome::Duplicate)
+        }
     }
 }
 
@@ -193,11 +292,12 @@ impl<'a> Broker<'a> {
             )
             .await?;
         let config = &consumer.cached_info().config;
-        ensure!(config.filter_subject == subject, "consumer route mismatch");
-        ensure!(
-            config.ack_policy == consumer::AckPolicy::Explicit,
-            "consumer ack mismatch"
-        );
+        if config.filter_subject != subject {
+            bail!("consumer route mismatch");
+        }
+        if config.ack_policy != consumer::AckPolicy::Explicit {
+            bail!("consumer ack mismatch");
+        }
         Ok(Self {
             room,
             key,
@@ -207,9 +307,13 @@ impl<'a> Broker<'a> {
         })
     }
 
-    pub async fn relay(&self) -> Result<Option<u64>> {
-        let Some(lease) = self.room.lease().await? else {
-            return Ok(None);
+    pub async fn relay(&self, changes: &mut Vec<Transition>) -> Result<Option<u64>> {
+        let lease = loop {
+            match self.room.lease(changes).await? {
+                LeaseOutcome::Ready(lease) => break lease,
+                LeaseOutcome::Idle => return Ok(None),
+                LeaseOutcome::Deferred | LeaseOutcome::Exhausted => continue,
+            }
         };
         let payload = lease.encode(self.key)?;
         let mut headers = async_nats::HeaderMap::new();
@@ -225,29 +329,60 @@ impl<'a> Broker<'a> {
         .await;
         let event = match &sent {
             Ok(_) => Event::Publish,
-            Err(_) if lease.attempt >= MAX_ATTEMPTS => Event::Exhaust,
             Err(_) => Event::Retry,
         };
-        lease.settle(&self.room, event).await?;
+        changes.push(lease.settle(&self.room, event).await?);
         sent.map(Some)
     }
 
-    pub async fn receive(&self) -> Result<Option<Boat>> {
+    pub async fn receive(&self) -> Result<ReceiveOutcome, CraneError> {
         let mut batch = self
             .consumer
             .batch()
             .max_messages(1)
-            .expires(Duration::from_secs(5))
+            .expires(Duration::from_secs(1))
             .messages()
-            .await?;
-        let msg = batch
-            .next()
             .await
-            .context("no crane available")?
-            .map_err(anyhow::Error::from_boxed)?;
-        ensure!(msg.subject.as_str() == self.subject, "wrong subject");
-        let result = self.room.accept(&msg.payload, self.key).await?;
-        msg.double_ack().await.map_err(anyhow::Error::from_boxed)?;
-        Ok(result)
+            .map_err(|e| CraneError::Transient(e.into()))?;
+        let Some(message) = batch.next().await else {
+            return Ok(ReceiveOutcome::Idle);
+        };
+        let msg = message.map_err(|e| CraneError::Transient(anyhow::Error::from_boxed(e)))?;
+        let result = self.process(&msg).await;
+        let ack = match &result {
+            Ok(ReceiveOutcome::DeadLettered(_)) => msg.ack_with(AckKind::Term).await,
+            Ok(_) => msg.double_ack().await,
+            Err(_) => {
+                msg.ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
+                    .await
+            }
+        };
+        ack.map_err(|e| CraneError::Transient(anyhow::Error::from_boxed(e)))?;
+        result
+    }
+
+    async fn process(&self, msg: &jetstream::Message) -> Result<ReceiveOutcome, CraneError> {
+        let result = if msg.subject.as_str() != self.subject {
+            Err(Poison(PoisonReason::Subject))
+        } else {
+            self.room.accept(&msg.payload, self.key).await
+        };
+        let Err(Poison(reason)) = result else {
+            return result;
+        };
+        let info = msg
+            .info()
+            .map_err(|e| CraneError::Transient(anyhow::Error::from_boxed(e)))?;
+        sqlx::query(
+            "INSERT INTO crane_dead_letters(room,stream_sequence,payload_digest,reason)
+            VALUES ($1,$2,$3,$4) ON CONFLICT(room,stream_sequence) DO NOTHING",
+        )
+        .bind(self.room.key.as_str())
+        .bind(info.stream_sequence as i64)
+        .bind(payload_digest(&msg.payload))
+        .bind(format!("{reason:?}"))
+        .execute(self.room.pool)
+        .await?;
+        Ok(ReceiveOutcome::DeadLettered(reason))
     }
 }

@@ -1,4 +1,8 @@
-use crate::{Actor, Error};
+use crate::{Actor, Error, authority::Record};
+use hearth::{
+    StateAtom, Transition,
+    machines::{authority::RecordAuthority, spirits::SpiritLifecycle},
+};
 use hearth_ids::{Elevation, NonEmptyText, PositiveId};
 use protocol::commands::memory::CanonWrite;
 use sqlx::PgPool;
@@ -28,17 +32,21 @@ pub async fn read(pool: &PgPool, actor: &Actor, key: Lookup<'_>) -> Result<Vec<E
     Ok(sqlx::query_as("SELECT e.id,e.owner,e.subject,e.term_key,e.entity_type,e.summary,e.authority_state,s.id AS superseded_by
  FROM named_entities e LEFT JOIN named_entities s ON s.id=e.superseded_by AND s.owner=e.owner AND akasha_visible($2,s.subject,s.scope,s.min_elevation)
  WHERE e.owner IN ($1,'house') AND akasha_visible($2,e.subject,e.scope,e.min_elevation)
- AND (e.id=$3 OR (e.authority_state='active' AND lower(e.term_key)=lower($4))) ORDER BY e.id")
- .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(id).bind(name).fetch_all(pool).await?)
+ AND EXISTS (SELECT 1 FROM spirits WHERE room=$1 AND status=$5)
+ AND EXISTS (SELECT 1 FROM operators WHERE operator_key=$2)
+ AND (e.id=$3 OR (e.authority_state=$6 AND lower(e.term_key)=lower($4))) ORDER BY e.id")
+ .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(id).bind(name)
+ .bind(SpiritLifecycle::Active.as_str()).bind(RecordAuthority::Active.as_str()).fetch_all(pool).await?)
 }
 
 /// Host grants commons separately; ordinary room commands cannot select their authority.
+#[derive(Clone, Copy)]
 pub enum Authority<'a> {
     Room(&'a Actor),
     Commons,
 }
-impl Authority<'_> {
-    fn keys(&self) -> (&str, Option<&str>) {
+impl<'a> Authority<'a> {
+    pub(crate) fn keys(self) -> (&'a str, Option<&'a str>) {
         match self {
             Self::Room(a) => (a.room.as_str(), Some(a.operator.as_str())),
             Self::Commons => ("house", None),
@@ -50,7 +58,7 @@ pub async fn write(
     pool: &PgPool,
     authority: Authority<'_>,
     request: &CanonWrite,
-) -> Result<i64, Error> {
+) -> Result<(i64, Option<Transition>), Error> {
     let (owner, subject) = authority.keys();
 
     if owner != request.owner.as_str() {
@@ -59,14 +67,26 @@ pub async fn write(
 
     let mut tx = pool.begin().await?;
     // The trigger needs an active successor before the old row can release its unique name.
-    let id:i64=sqlx::query_scalar("INSERT INTO named_entities(owner,subject,scope,min_elevation,term_key,entity_type,summary)
- SELECT $1,$2,$3,$4,gen_random_uuid()::text,$5,$6 WHERE $1='house' OR EXISTS(SELECT FROM spirits WHERE room=$1 AND operator_key=$2 AND status='active' FOR SHARE) RETURNING id")
- .bind(owner).bind(subject).bind(request.scope.sql_scope()).bind(request.scope.min_elevation().map(Elevation::get)).bind(request.entity_type.as_str()).bind(request.summary.as_str()).fetch_one(&mut *tx).await?;
+    let id = sqlx::query_scalar(
+        "INSERT INTO named_entities(owner,subject,scope,min_elevation,term_key,entity_type,summary)
+         SELECT $1,$2,$3,$4,gen_random_uuid()::text,$5,$6
+         WHERE $2::text IS NULL OR EXISTS(
+            SELECT FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$7 FOR SHARE
+         ) RETURNING id",
+    )
+    .bind(owner)
+    .bind(subject)
+    .bind(request.scope.sql_scope())
+    .bind(request.scope.min_elevation().map(Elevation::get))
+    .bind(request.entity_type.as_str())
+    .bind(request.summary.as_str())
+    .bind(SpiritLifecycle::Active.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
 
-    if let Some(old) = request.supersedes {
-        sqlx::query("UPDATE named_entities SET authority_state='superseded',superseded_by=$1 WHERE id=$2 AND owner=$3 AND subject IS NOT DISTINCT FROM $4 AND authority_state='active' AND id<>$1 RETURNING id")
- .bind(id).bind(old.get()).bind(owner).bind(subject).fetch_one(&mut *tx).await?;
-    }
+    let receipt = Record::Canon(authority)
+        .supersede(&mut tx, request.supersedes, id)
+        .await?;
 
     sqlx::query("UPDATE named_entities SET term_key=$2 WHERE id=$1")
         .bind(id)
@@ -74,11 +94,13 @@ pub async fn write(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(id)
+    Ok((id, receipt))
 }
 
-pub async fn archive(pool: &PgPool, authority: Authority<'_>, id: PositiveId) -> Result<(), Error> {
-    let (owner, subject) = authority.keys();
-    sqlx::query("UPDATE named_entities SET authority_state='archived',archived_at=now() WHERE id=$1 AND owner=$2 AND subject IS NOT DISTINCT FROM $3 AND authority_state='active' RETURNING id").bind(id.get()).bind(owner).bind(subject).fetch_one(pool).await?;
-    Ok(())
+pub async fn archive(
+    pool: &PgPool,
+    authority: Authority<'_>,
+    id: PositiveId,
+) -> Result<Transition, Error> {
+    Record::Canon(authority).archive(pool, id).await
 }

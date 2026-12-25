@@ -1,101 +1,91 @@
-//! Conservative content-lane prefilter. Only PostgreSQL assigns scores.
-//! C-locale ASCII words use two left spaces and one right space. Encoding
-//! space + 36 folded symbols in base 37 fits each trigram in a u16.
+//! An extent cannot match more distinct query keys than the entire field.
+//! Space and 36 folded ASCII symbols fit in a base-37 u16 trigram.
 const RADIX: u16 = 37;
 const DOMAIN: usize = 37 * 37 * 37;
 
-fn trigrams(text: &str) -> impl Iterator<Item = u16> + '_ {
-    text.as_bytes()
-        .split(|b| !b.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .flat_map(|word| {
-            word.iter()
-                .map(|b| match b {
-                    b'0'..=b'9' => 27 + u16::from(b - b'0'),
-                    _ => 1 + u16::from(b.to_ascii_lowercase() - b'a'),
-                })
-                .chain(std::iter::once(0))
-                .scan(0_u16, |key, digit| {
-                    *key = (*key % (RADIX * RADIX)) * RADIX + digit;
-                    Some(*key)
-                })
-        })
+fn keys(word: &str) -> impl Iterator<Item = usize> + '_ {
+    let digits = word.bytes().map(|byte| match byte {
+        b'0'..=b'9' => 27 + u16::from(byte - b'0'),
+        _ => 1 + u16::from(byte.to_ascii_lowercase() - b'a'),
+    });
+    digits.chain(std::iter::once(0)).scan(0_u16, |key, digit| {
+        *key = (*key % (RADIX * RADIX)) * RADIX + digit;
+        Some(usize::from(*key))
+    })
 }
 
 pub(super) struct QueryTrigrams {
     member: Vec<bool>,
-    distinct: usize,
-    sequence: Vec<u16>,
-    counts: Vec<usize>,
+    required: usize,
+    matched: Vec<usize>,
 }
 
 impl QueryTrigrams {
     pub fn new(query: &str) -> Self {
         let mut member = vec![false; DOMAIN];
-        let mut distinct = 0;
-        for key in trigrams(query) {
-            distinct += usize::from(!std::mem::replace(&mut member[usize::from(key)], true));
+        let mut distinct = 0_usize;
+
+        for word in query.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if word.is_empty() {
+                continue;
+            }
+
+            for key in keys(word) {
+                if !member[key] {
+                    member[key] = true;
+                    distinct += 1;
+                }
+            }
         }
 
+        // Leave headroom below PostgreSQL's 0.30 floor for floating point rounding.
         Self {
             member,
-            distinct,
-            sequence: Vec::new(),
-            counts: vec![0; DOMAIN],
+            required: (distinct * 29).div_ceil(100),
+            matched: Vec::new(),
         }
     }
 
     pub fn candidate(&mut self, text: &str) -> bool {
-        // Locale-dependent word boundaries and multibyte trigrams belong to pg_trgm.
-        if !text.is_ascii() {
-            return true;
+        for key in self.matched.drain(..) {
+            self.member[key] = true;
         }
 
-        self.sequence.clear();
-        self.sequence.extend(trigrams(text));
-        // For n query keys, a window with m distinct matches and g distinct
-        // gaps scores m/(n+g). Use 0.29 below PostgreSQL's 0.30 floor to err
-        // on the side of rechecking. Each sweep can only tighten the bound.
-        let mut upper = self.distinct;
-        for _ in 0..4 {
-            let Some(budget) = (upper * 100 / 29).checked_sub(self.distinct) else {
-                return false;
-            };
-
-            let peak = self.peak_matches(budget);
-
-            if peak == upper {
-                break;
+        let mut uncertain = 0;
+        for word in text.split(|c: char| !c.is_alphanumeric()) {
+            if word.is_empty() {
+                continue;
             }
 
-            upper = peak;
+            if word.is_ascii() {
+                for key in keys(word) {
+                    if self.member[key] {
+                        self.member[key] = false;
+                        self.matched.push(key);
+                    }
+                }
+            } else {
+                // pg_trgm hashes multibyte keys and C may split this word.
+                // Allow a key and a trailing pad for every byte, never a gap.
+                uncertain += 2 * word.len();
+            }
+
+            if self.matched.len() + uncertain >= self.required {
+                return true;
+            }
         }
 
-        upper * 100 >= self.distinct * 29
+        false
     }
+}
 
-    fn peak_matches(&mut self, budget: usize) -> usize {
-        let (mut left, mut peak) = (0, 0);
-        let mut distinct = [0, 0]; // non-query gaps, query matches
-        for &key in &self.sequence {
-            let i = usize::from(key);
-            distinct[usize::from(self.member[i])] += usize::from(self.counts[i] == 0);
-            self.counts[i] += 1;
-
-            while distinct[0] > budget {
-                let j = usize::from(self.sequence[left]);
-                left += 1;
-                self.counts[j] -= 1;
-                distinct[usize::from(self.member[j])] -= usize::from(self.counts[j] == 0);
-            }
-
-            peak = peak.max(distinct[1]);
-        }
-
-        for &key in &self.sequence[left..] {
-            self.counts[usize::from(key)] = 0;
-        }
-
-        peak
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn typography_does_not_admit_unrelated_fields() {
+        let mut scan = super::QueryTrigrams::new("lighthouse beacon illumination");
+        assert!(!scan.candidate("“other” — unrelated"));
+        assert!(scan.candidate("“lighthouse”—beacon"));
+        assert!(scan.candidate("lighthouse illumination"));
     }
 }

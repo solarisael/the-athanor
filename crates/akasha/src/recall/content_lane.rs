@@ -4,7 +4,7 @@ use futures_util::TryStreamExt;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
 /// None means exact SQL scoring without a prefilter. An empty shortlist is
-/// different: only the semantic lane can still contribute a memory.
+/// different: only the trigram lane is excluded, not BM25F, date or cosine.
 pub(super) async fn shortlist(
     db: &mut PgConnection,
     actor: &Actor,

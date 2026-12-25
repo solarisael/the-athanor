@@ -4,10 +4,14 @@ Status: `census` (2026-12-23).
 
 ## Clean-core M2 archive rules
 
-Install `origami::install` after `schema_v1.sql`. Both archives append redacted units from zero without gaps in each room.
+Install `orihon::install` after `schema_v1.sql`. Both archives append redacted units from zero without gaps in each room.
 A leaf requires its unit. A branch requires its two ordered sibling nodes. The node digest binds the aligned span, exact source digests and summary.
 An exact retry succeeds; changed evidence, missing sources and stale summaries fail. The file archive checks the room and coordinate on reopen.
 The cache gate releases reservations on cancellation. Only a served call marks its writes fresh.
+Each prefix has its own freshness lifetime. Scope and block hashes use byte lengths.
+PostgreSQL saves lock an active spirit through insert. Units are limited to 1 MiB and summaries to 16 KiB. `next_seq` reports the exclusive end; `load_range` requires an exact half-open page of at most 64 units.
+
+`View` accepts ordered leaves and verified sibling parents. `merge_down` returns Hearth transitions: exceeding the byte budget starts compaction, and reaching the lower target resumes growth. Missing parents leave the view compacting. `cut` and `render` expand folds across an exclusive unit boundary without changing the live view.
 
 The census below describes the legacy stack. M2 archive storage covers units and nodes, not Host session policy, compaction jobs or persisted views.
 

@@ -1,6 +1,8 @@
 use hearth::machines::restart::RestartState as State;
 use hearth_ids::{NonEmptyText, RoomKey};
+use restart::{Capability, provision_capability};
 use restart::{Error, Issued, Keeper, Lease, Move, Session, advance, install, request, status};
+use restart::{active_for_workspace, preflight};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -14,15 +16,19 @@ async fn setup(pool: &PgPool) -> TestResult {
     install(pool).await?;
     sqlx::raw_sql(
         "INSERT INTO operators (operator_key,display_name) VALUES ('op','Operator');
-        INSERT INTO spirits (room,spirit_name,operator_key) VALUES ('room-one','Spirit','op');
-        INSERT INTO restart_capabilities (principal,room,operation,digest) VALUES
-        ('room-one','room-one','request',sha256(convert_to('request-key','UTF8'))),
-        ('room-one','room-one','exit',sha256(convert_to('exit-key','UTF8'))),
-        ('room-one','room-one','verify',sha256(convert_to('verify-key','UTF8'))),
-        ('work',NULL,'keeper',sha256(convert_to('keeper-key','UTF8')));",
+        INSERT INTO spirits (room,spirit_name,operator_key) VALUES ('room-one','Spirit','op');",
     )
     .execute(pool)
     .await?;
+    let identity = Identity::new();
+    for (scope, token) in [
+        (Capability::Request(&identity.room), "request-key"),
+        (Capability::Exit(&identity.room), "exit-key"),
+        (Capability::Verify(&identity.room), "verify-key"),
+        (Capability::Keeper(&identity.workspace), "keeper-key"),
+    ] {
+        provision_capability(pool, scope, token).await?;
+    }
     Ok(())
 }
 
@@ -469,7 +475,11 @@ async fn replay_expires_once_and_lost_keeper_cannot_block_the_workspace(
     let next = Uuid::new_v4();
     assert!(matches!(submit(next).await, Err(Error::WorkspaceBusy)));
     lapse(lost).await?;
-    assert_eq!(submit(next).await?.state, State::Requested);
+    let replacement = submit(next).await?;
+    assert_eq!(replacement.state, State::Requested);
+    let expiry = replacement.transition.unwrap();
+    assert_eq!(expiry.subject_id, lost.to_string());
+    assert_eq!(expiry.event, "expire");
     assert_eq!(
         status(&pool, lost, caller.workspace).await?.state,
         State::Expired
@@ -496,6 +506,136 @@ async fn replay_expires_once_and_lost_keeper_cannot_block_the_workspace(
     assert_eq!(
         status(&pool, next, caller.workspace).await?.state,
         State::Requested
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn preflight_cannot_replace_credentials_or_arm_an_exit(pool: PgPool) -> TestResult {
+    setup(&pool).await?;
+    let identity = Identity::new();
+    let caller = identity.caller();
+    let id = Uuid::new_v4();
+    let reason = NonEmptyText::parse("restart")?;
+    request(&pool, id, caller, "request-key", &reason, false).await?;
+    provision_capability(&pool, Capability::Exit(caller.room), "exit-key").await?;
+    assert!(matches!(
+        provision_capability(&pool, Capability::Exit(caller.room), "replacement").await,
+        Err(Error::Unauthorized)
+    ));
+    for token in ["replacement", "request-key", "exit-keY"] {
+        assert!(matches!(
+            preflight(&pool, id, caller, token).await,
+            Err(Error::Unauthorized)
+        ));
+    }
+    let other = NonEmptyText::parse("other process")?;
+    assert!(matches!(
+        preflight(
+            &pool,
+            id,
+            Session {
+                instance: &other,
+                ..caller
+            },
+            "exit-key"
+        )
+        .await,
+        Err(Error::Unauthorized)
+    ));
+    preflight(&pool, id, caller, "exit-key").await?;
+    let live = active_for_workspace(&pool, caller.workspace)
+        .await?
+        .unwrap();
+    assert_eq!(live.intent_id, id);
+    assert_eq!(live.state, State::Requested);
+    assert!(
+        active_for_workspace(&pool, &NonEmptyText::parse("another workspace")?)
+            .await?
+            .is_none()
+    );
+
+    advance(
+        &pool,
+        id,
+        Move::Arm {
+            caller,
+            capability: "exit-key",
+        },
+    )
+    .await?;
+    let keeper = identity.keeper();
+    let claim = advance(&pool, id, Move::Claim(keeper)).await?;
+    assert!(matches!(
+        preflight(&pool, id, caller, "exit-key").await,
+        Err(Error::Unauthorized)
+    ));
+    let Issued::Lease(token) = claim.issued else {
+        panic!("missing lease")
+    };
+    let lease = Lease {
+        keeper,
+        epoch: claim.receipt.claim_epoch,
+        token: &token,
+    };
+    let launch = |previous_attempt| {
+        advance(
+            &pool,
+            id,
+            Move::Relaunch {
+                lease,
+                previous_attempt,
+            },
+        )
+    };
+    let first = launch(0).await?;
+    assert_eq!(first.receipt.transition.unwrap().event, "begin_relaunch");
+    let retry = launch(first.receipt.attempt).await?;
+    assert!(retry.receipt.transition.is_none());
+    let exhausted = launch(retry.receipt.attempt).await?;
+    assert_eq!(exhausted.receipt.transition.unwrap().event, "fail");
+    assert!(matches!(exhausted.issued, Issued::None));
+    assert_eq!(
+        status(&pool, id, caller.workspace).await?.state,
+        State::Failed
+    );
+    assert!(
+        active_for_workspace(&pool, caller.workspace)
+            .await?
+            .is_none()
+    );
+    assert!(matches!(
+        launch(retry.receipt.attempt).await,
+        Err(Error::Unauthorized)
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn upgrade_preserves_unbound_history_without_granting_authority(pool: PgPool) -> TestResult {
+    sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
+        .execute(&pool)
+        .await?;
+    sqlx::raw_sql("INSERT INTO operators(operator_key,display_name) VALUES ('op','Operator');
+        INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('room-one','Spirit','op');
+        INSERT INTO restart_intents(intent_id,room,reason) VALUES (gen_random_uuid(),'room-one','legacy');
+        UPDATE restart_intents SET state='failed';
+        INSERT INTO restart_intents(intent_id,room,reason) VALUES (gen_random_uuid(),'room-one','pending');").execute(&pool).await?;
+    install(&pool).await?;
+    install(&pool).await?;
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM restart_intents WHERE workspace IS NULL ORDER BY state",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(states, ["failed", "requested"]);
+    let err = sqlx::query("UPDATE restart_intents SET state='exiting' WHERE reason='pending'")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.as_database_error().unwrap().code().as_deref(),
+        Some("P0001")
     );
     Ok(())
 }

@@ -147,8 +147,9 @@ pub async fn create_knock(
     room: &Room<'_>,
     id: UuidLower,
     command: &HallwayKnockCreate,
+    swept: &mut Vec<Transition>,
 ) -> Result<UuidLower> {
-    expire_overdue(room.pool).await?;
+    swept.extend(expire_overdue(room.pool).await?);
     let mut tx = room.pool.begin().await?;
     let sender = room.key.as_str();
     let target = command.target_room.as_str();
@@ -201,8 +202,12 @@ pub struct Delivery {
 }
 
 /// Poll the authenticated recipient's queue, optionally for a specific Knock.
-pub async fn claim_knock(room: &Room<'_>, id: Option<UuidLower>) -> Result<Option<Delivery>> {
-    expire_overdue(room.pool).await?;
+pub async fn claim_knock(
+    room: &Room<'_>,
+    id: Option<UuidLower>,
+    swept: &mut Vec<Transition>,
+) -> Result<Option<Delivery>> {
+    swept.extend(expire_overdue(room.pool).await?);
     let mut tx = room.pool.begin().await?;
     let candidate = sqlx::query_as::<_, (Uuid, String, String, String, DateTime<Utc>)>(
         "SELECT k.knock_id,k.status,k.from_room,k.prompt,k.expires_at FROM hallway_knocks k
@@ -253,12 +258,12 @@ pub async fn settle_knock(
     room: &Room<'_>,
     token: UuidLower,
     command: &HallwayKnockStep,
+    swept: &mut Vec<Transition>,
 ) -> Result<Transition> {
-    anyhow::ensure!(
-        !matches!(command.event, Event::Claim | Event::Expire),
-        "not a knock settlement event"
-    );
-    expire_overdue(room.pool).await?;
+    if matches!(command.event, Event::Claim | Event::Expire) {
+        anyhow::bail!("not a knock settlement event");
+    }
+    swept.extend(expire_overdue(room.pool).await?);
     let mut tx = room.pool.begin().await?;
     let id = command.knock_id.into_inner();
     let (status, sender): (String, String) = sqlx::query_as(

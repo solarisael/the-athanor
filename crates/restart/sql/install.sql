@@ -1,9 +1,10 @@
 ALTER TABLE restart_intents
-    ADD COLUMN IF NOT EXISTS workspace text NOT NULL,
-    ADD COLUMN IF NOT EXISTS requester_session text NOT NULL,
-    ADD COLUMN IF NOT EXISTS requester_instance text NOT NULL,
-    ADD COLUMN IF NOT EXISTS resume boolean NOT NULL,
-    ADD COLUMN IF NOT EXISTS deadline_at timestamptz NOT NULL,
+    -- Existing v1 rows have no authenticated process binding. Never invent one.
+    ADD COLUMN IF NOT EXISTS workspace text,
+    ADD COLUMN IF NOT EXISTS requester_session text,
+    ADD COLUMN IF NOT EXISTS requester_instance text,
+    ADD COLUMN IF NOT EXISTS resume boolean,
+    ADD COLUMN IF NOT EXISTS deadline_at timestamptz,
     ADD COLUMN IF NOT EXISTS lease_hash bytea,
     ADD COLUMN IF NOT EXISTS relaunch_attempt integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS successor_proof_hash bytea,
@@ -49,18 +50,30 @@ CREATE OR REPLACE TRIGGER restart_intent_event
     AFTER INSERT OR UPDATE ON restart_intents
     FOR EACH ROW EXECUTE FUNCTION restart_record_intent_event();
 
-CREATE OR REPLACE FUNCTION restart_refuse_event_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE TRIGGER restart_events_append_only
+BEFORE UPDATE OR DELETE OR TRUNCATE ON restart_intent_events
+FOR EACH STATEMENT EXECUTE FUNCTION athanor_reject_mutation();
+DROP FUNCTION IF EXISTS restart_refuse_event_mutation();
+
+CREATE OR REPLACE FUNCTION restart_digest_matches(expected bytea, supplied text) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+DECLARE
+    actual bytea := sha256(convert_to(supplied, 'UTF8'));
+    difference integer := 0;
 BEGIN
-    RAISE EXCEPTION 'restart_intent_events is append-only';
+    FOR i IN 0..31 LOOP
+        difference := difference | (get_byte(expected, i) # get_byte(actual, i));
+    END LOOP;
+    RETURN difference = 0;
 END;
 $$;
 
-CREATE OR REPLACE TRIGGER restart_events_append_only
-    BEFORE UPDATE OR DELETE OR TRUNCATE ON restart_intent_events
-    FOR EACH STATEMENT EXECUTE FUNCTION restart_refuse_event_mutation();
-
 CREATE OR REPLACE FUNCTION restart_guard_credentials() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF NEW.workspace IS NULL OR NEW.requester_session IS NULL OR NEW.requester_instance IS NULL
+       OR NEW.resume IS NULL OR NEW.deadline_at IS NULL THEN
+        RAISE EXCEPTION 'restart requires a workspace, requester, launch mode and deadline';
+    END IF;
     IF (NEW.state = 'relaunching') <> (NEW.successor_proof_hash IS NOT NULL)
         OR (NEW.state = 'verified') <> (NEW.successor_session IS NOT NULL)
        OR (NEW.state = 'verified') <> (NEW.successor_instance IS NOT NULL)

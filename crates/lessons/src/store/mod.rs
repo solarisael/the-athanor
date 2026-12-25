@@ -164,7 +164,7 @@ pub async fn set_trigger<'db>(
     .fetch_optional(db).await
 }
 
-/// Permanently remove the exact scoped lesson and its firing history.
+/// Permanently remove an exact scoped lesson. Firing history prevents deletion.
 pub async fn delete<'db>(
     db: impl PgExecutor<'db>,
     scope: &CommonsOrRoomKey,

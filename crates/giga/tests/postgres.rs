@@ -1,13 +1,13 @@
 use giga::{
-    CandidateDraft, CandidateScope, Capture, Classifier, ClassifierFailure, Error, MemoryWriter,
-    Promotion, PromotionReceipt, RecallReader, RoomWorker, RunOutcome, Settlement, Source,
-    SourceRole, Store,
+    CandidateDraft, Capture, Classifier, ClassifierFailure, Error, MemoryWriter, Promotion,
+    PromotionReceipt, RecallReader, RoomWorker, RunOutcome, Scope, Settlement, Source, SourceRole,
+    Store,
 };
 use hearth::machines::giga::{
     GigaQueueState as Queue, GigaReviewEvent as Event, GigaReviewState as Review,
     GigaWorkerEvent as Worker,
 };
-use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Sha256Hex, Slug};
+use hearth_ids::{NonEmptyText, OperatorKey, PositiveId, RoomKey, Sha256Hex, Slug};
 use protocol::commands::{memory::LessonWrite, planes::GigaReviewCommand};
 use sqlx::{PgConnection, PgPool};
 use std::num::NonZeroU16;
@@ -77,7 +77,13 @@ async fn capture_retries_are_scoped_and_stale_attempts_cannot_settle(pool: PgPoo
         store.capture(&east, &changed).await,
         Err(Error::InvalidInput)
     ));
-    assert_eq!(store.purge(&east, &[id, child, other]).await.unwrap(), 0);
+    assert_eq!(
+        store
+            .maintain(Scope::Room(&east), &[id, child, other])
+            .await
+            .unwrap(),
+        0
+    );
 
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("SELECT event_id FROM giga_events WHERE event_id = $1 FOR UPDATE")
@@ -85,26 +91,27 @@ async fn capture_retries_are_scoped_and_stale_attempts_cannot_settle(pool: PgPoo
         .execute(&mut *lock)
         .await
         .unwrap();
-    let second = store.claim(&east).await.unwrap().unwrap();
+    let second = store.claim(&east).await.unwrap().lease.unwrap();
     assert_eq!(second.event_id(), child);
     assert_eq!(
         store
             .settle(&east, second, Settlement::Retry)
             .await
-            .unwrap(),
+            .unwrap()
+            .0,
         Queue::Pending
     );
     lock.rollback().await.unwrap();
 
-    let old = store.claim(&east).await.unwrap().unwrap();
+    let old = store.claim(&east).await.unwrap().lease.unwrap();
     assert_eq!(old.event_id(), id);
-    assert_eq!(store.purge(&east, &[id]).await.unwrap(), 0);
+    assert_eq!(store.maintain(Scope::Room(&east), &[id]).await.unwrap(), 0);
     sqlx::query("UPDATE giga_events SET lease_until = '-infinity' WHERE event_id = $1")
         .bind(id)
         .execute(&pool)
         .await
         .unwrap();
-    let current = store.claim(&east).await.unwrap().unwrap();
+    let current = store.claim(&east).await.unwrap().lease.unwrap();
     assert_eq!(current.event_id(), id);
     assert_eq!(store.event_status(&east, id).await.unwrap().attempts, 2);
     assert!(matches!(
@@ -117,7 +124,8 @@ async fn capture_retries_are_scoped_and_stale_attempts_cannot_settle(pool: PgPoo
         store
             .settle(&east, current, Settlement::Complete(vec![]))
             .await
-            .unwrap(),
+            .unwrap()
+            .0,
         Queue::Done
     );
     let outcomes: Vec<String> = sqlx::query_scalar(
@@ -129,7 +137,13 @@ async fn capture_retries_are_scoped_and_stale_attempts_cannot_settle(pool: PgPoo
     .unwrap();
     assert_eq!(outcomes, ["lease_expired", "succeeded"]);
 
-    assert_eq!(store.purge(&east, &[id, child, other]).await.unwrap(), 1);
+    assert_eq!(
+        store
+            .maintain(Scope::Room(&east), &[id, child, other])
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(
         store.event_status(&west, other).await.unwrap().state,
         Queue::Pending
@@ -142,7 +156,7 @@ async fn abandoned_final_attempt_dead_letters_without_a_candidate(pool: PgPool) 
     let id = store.capture(&east, &capture("abandoned")).await.unwrap();
     let mut attempt = 1;
     loop {
-        let lease = store.claim(&east).await.unwrap().unwrap();
+        let lease = store.claim(&east).await.unwrap().lease.unwrap();
         assert_eq!(lease.event_id(), id);
         sqlx::query("UPDATE giga_events SET lease_until = '-infinity' WHERE event_id = $1")
             .bind(id)
@@ -160,13 +174,13 @@ async fn abandoned_final_attempt_dead_letters_without_a_candidate(pool: PgPool) 
         }
         attempt += 1;
     }
-    assert!(store.claim(&east).await.unwrap().is_none());
+    assert!(store.claim(&east).await.unwrap().lease.is_none());
     let status = store.event_status(&east, id).await.unwrap();
     assert_eq!(status.state, Queue::DeadLetter);
     assert_eq!(status.attempts, attempt);
     assert!(
         store
-            .candidates(CandidateScope::Room(&east), None, NonZeroU16::MIN)
+            .candidates(Scope::Room(&east), None, None, NonZeroU16::MIN)
             .await
             .unwrap()
             .is_empty()
@@ -184,12 +198,12 @@ async fn a_purged_turn_cannot_be_reclassified(pool: PgPool) -> Result<(), Error>
     let id = first?;
     assert_eq!(retry?, id);
 
-    let lease = store.claim(&room).await?.unwrap();
+    let lease = store.claim(&room).await?.lease.unwrap();
     store.install().await?;
     store
         .settle(&room, lease, Settlement::Complete(vec![]))
         .await?;
-    assert_eq!(store.purge(&room, &[id]).await?, 1);
+    assert_eq!(store.maintain(Scope::Room(&room), &[id]).await?, 1);
     assert_eq!(store.capture(&room, &original).await?, id);
 
     let mut changed = capture("one");
@@ -203,10 +217,10 @@ async fn a_purged_turn_cannot_be_reclassified(pool: PgPool) -> Result<(), Error>
         store.capture(&room, &changed).await,
         Err(Error::CaptureConflict)
     ));
-    assert!(store.claim(&room).await?.is_none());
+    assert!(store.claim(&room).await?.lease.is_none());
 
     let fresh = store.capture(&room, &capture("another-session")).await?;
-    assert_eq!(store.claim(&room).await?.unwrap().event_id(), fresh);
+    assert_eq!(store.claim(&room).await?.lease.unwrap().event_id(), fresh);
     Ok(())
 }
 
@@ -216,7 +230,7 @@ async fn expiry_during_candidate_insert_rolls_back_the_entire_settlement(
 ) -> Result<(), Error> {
     let (store, room, _) = setup(&pool).await;
     let id = store.capture(&room, &capture("expiring")).await?;
-    let lease = store.claim(&room).await?.unwrap();
+    let lease = store.claim(&room).await?.lease.unwrap();
 
     sqlx::raw_sql(
         "CREATE FUNCTION expire() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -234,7 +248,7 @@ async fn expiry_during_candidate_insert_rolls_back_the_entire_settlement(
     assert_eq!(store.event_status(&room, id).await?.state, Queue::Leased);
     assert!(
         store
-            .candidates(CandidateScope::Room(&room), None, NonZeroU16::MIN)
+            .candidates(Scope::Room(&room), None, None, NonZeroU16::MIN)
             .await?
             .is_empty()
     );
@@ -272,15 +286,17 @@ impl MemoryWriter for Writer {
         &self,
         db: &mut PgConnection,
         room: &RoomKey,
+        operator: &OperatorKey,
         title: &NonEmptyText<240>,
         body: &NonEmptyText<65536>,
     ) -> Result<PositiveId, Error> {
         let id = sqlx::query_scalar(
-            "INSERT INTO memories(room, title, body, operator_key) VALUES ($1, $2, $3, 'op') RETURNING id",
+            "INSERT INTO memories(room, title, body, operator_key) VALUES ($1, $2, $3, $4) RETURNING id",
         )
         .bind(room.as_str())
         .bind(title.as_str())
         .bind(body.as_str())
+.bind(operator.as_str())
         .fetch_one(db)
         .await?;
         if self.fail {
@@ -309,7 +325,8 @@ impl MemoryWriter for Writer {
 #[sqlx::test(migrations = false)]
 async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: PgPool) {
     let (store, east, west) = setup(&pool).await;
-    let mut worker = RoomWorker::new(east.clone());
+    let operator = OperatorKey::parse("op").unwrap();
+    let mut worker = RoomWorker::new(east.clone(), std::time::Duration::from_secs(5));
     let event_id = store.capture(&east, &capture("first")).await.unwrap();
     assert!(matches!(
         worker
@@ -318,35 +335,33 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
         Err(Error::InvalidState)
     ));
     worker.transition(Worker::Enable).unwrap();
-    assert_eq!(
-        worker
-            .run_once(&store, &Comparison, &Classify("turn-1"))
-            .await
-            .unwrap(),
-        RunOutcome::Settled {
-            event_id,
-            state: Queue::Done,
-            failure: None
-        }
+    let outcome = worker
+        .run_once(&store, &Comparison, &Classify("turn-1"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome,RunOutcome::Settled{event_id:id,state:Queue::Done,failure:None,transitions} if id==event_id && transitions[0].to=="leased" && transitions[1].to=="done")
     );
     let poisoned = store.capture(&east, &capture("second")).await.unwrap();
-    assert_eq!(
-        worker
-            .run_once(&store, &Comparison, &Classify("known-memory"))
-            .await
-            .unwrap(),
-        RunOutcome::Settled {
-            event_id: poisoned,
-            state: Queue::DeadLetter,
-            failure: Some(ClassifierFailure::InvalidEvidence)
-        }
+    let outcome = worker
+        .run_once(&store, &Comparison, &Classify("known-memory"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome,RunOutcome::Settled{event_id:id,state:Queue::DeadLetter,failure:Some(ClassifierFailure::InvalidEvidence),transitions} if id==poisoned && transitions[1].to=="dead_letter")
     );
     worker.transition(Worker::BeginClose).unwrap();
     worker.transition(Worker::Closed).unwrap();
-    assert_eq!(store.purge(&east, &[event_id, poisoned]).await.unwrap(), 1);
+    assert_eq!(
+        store
+            .maintain(Scope::Room(&east), &[event_id, poisoned])
+            .await
+            .unwrap(),
+        1
+    );
     let limit = NonZeroU16::MIN;
     let row = store
-        .candidates(CandidateScope::Room(&east), None, limit)
+        .candidates(Scope::Room(&east), None, None, limit)
         .await
         .unwrap()
         .pop()
@@ -356,14 +371,14 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
     assert_eq!(row.event_id, Some(event_id));
     assert!(
         store
-            .candidates(CandidateScope::Room(&west), None, limit)
+            .candidates(Scope::Room(&west), None, None, limit)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
         store
-            .candidates(CandidateScope::All, Some(id), limit)
+            .candidates(Scope::All, None, Some(id), limit)
             .await
             .unwrap()
             .is_empty()
@@ -398,13 +413,13 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
     };
     assert!(matches!(
         store
-            .promote(&east, id, None, &memory, &Writer { fail: true })
+            .promote(&east, &operator, id, None, &memory, &Writer { fail: true })
             .await,
         Err(Error::InvalidInput)
     ));
     assert_eq!(
         store
-            .candidates(CandidateScope::All, None, limit)
+            .candidates(Scope::All, None, None, limit)
             .await
             .unwrap()[0]
             .state,
@@ -420,7 +435,7 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
     sqlx::raw_sql("CREATE FUNCTION misroute() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.room = 'west'; RETURN NEW; END $$; CREATE TRIGGER misroute BEFORE INSERT ON memories FOR EACH ROW EXECUTE FUNCTION misroute();").execute(&pool).await.unwrap();
     assert!(matches!(
         store
-            .promote(&east, id, None, &memory, &Writer { fail: false })
+            .promote(&east, &operator, id, None, &memory, &Writer { fail: false })
             .await,
         Err(Error::InvalidState)
     ));
@@ -436,7 +451,7 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
     .unwrap();
     assert_eq!(counts, (0, 1));
     let (audit, receipt) = store
-        .promote(&east, id, None, &memory, &Writer { fail: false })
+        .promote(&east, &operator, id, None, &memory, &Writer { fail: false })
         .await
         .unwrap();
     let target: i64 =
@@ -451,19 +466,19 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
     );
     assert!(matches!(
         store
-            .promote(&east, id, None, &memory, &Writer { fail: false })
+            .promote(&east, &operator, id, None, &memory, &Writer { fail: false })
             .await,
         Err(Error::IllegalTransition { .. })
     ));
 
     store.capture(&west, &capture("third")).await.unwrap();
-    let lease = store.claim(&west).await.unwrap().unwrap();
+    let lease = store.claim(&west).await.unwrap().lease.unwrap();
     store
         .settle(&west, lease, Settlement::Complete(vec![draft("turn-1")]))
         .await
         .unwrap();
     let candidate = store
-        .candidates(CandidateScope::Room(&west), None, limit)
+        .candidates(Scope::Room(&west), None, None, limit)
         .await
         .unwrap()
         .pop()
@@ -477,6 +492,7 @@ async fn only_citable_sources_create_candidates_and_promotion_is_atomic(pool: Pg
     let (audit, receipt) = store
         .promote(
             &west,
+            &operator,
             PositiveId::parse(candidate.id).unwrap(),
             None,
             &lesson,
@@ -502,7 +518,7 @@ async fn direct_sql_cannot_rewrite_evidence_or_forge_review_authority(
 ) -> Result<(), Error> {
     let (store, room, _) = setup(&pool).await;
     store.capture(&room, &capture("private")).await?;
-    let lease = store.claim(&room).await?.unwrap();
+    let lease = store.claim(&room).await?.lease.unwrap();
 
     let refused = sqlx::query("UPDATE giga_events SET payload = '[]'")
         .execute(&pool)
@@ -564,8 +580,9 @@ async fn mismatched_destinations_roll_back_and_only_one_reviewer_can_promote(
     pool: PgPool,
 ) -> Result<(), Error> {
     let (store, room, _) = setup(&pool).await;
+    let operator = OperatorKey::parse("op").unwrap();
     store.capture(&room, &capture("destination")).await?;
-    let lease = store.claim(&room).await?.unwrap();
+    let lease = store.claim(&room).await?.lease.unwrap();
     store
         .settle(&room, lease, Settlement::Complete(vec![draft("turn-1")]))
         .await?;
@@ -595,7 +612,9 @@ async fn mismatched_destinations_roll_back_and_only_one_reviewer_can_promote(
     ).execute(&pool).await?;
     for request in [&lesson, &memory] {
         assert!(matches!(
-            store.promote(&room, id, None, request, &writer).await,
+            store
+                .promote(&room, &operator, id, None, request, &writer)
+                .await,
             Err(Error::InvalidState)
         ));
     }
@@ -609,7 +628,9 @@ async fn mismatched_destinations_roll_back_and_only_one_reviewer_can_promote(
          CREATE TRIGGER strip_author BEFORE INSERT ON memories FOR EACH ROW EXECUTE FUNCTION strip_author();",
     ).execute(&pool).await?;
     assert!(matches!(
-        store.promote(&room, id, None, &memory, &writer).await,
+        store
+            .promote(&room, &operator, id, None, &memory, &writer)
+            .await,
         Err(Error::InvalidState)
     ));
     sqlx::query("DROP TRIGGER strip_author ON memories")
@@ -617,8 +638,8 @@ async fn mismatched_destinations_roll_back_and_only_one_reviewer_can_promote(
         .await?;
 
     let (a, b) = tokio::join!(
-        store.promote(&room, id, None, &memory, &writer),
-        store.promote(&room, id, None, &lesson, &writer)
+        store.promote(&room, &operator, id, None, &memory, &writer),
+        store.promote(&room, &operator, id, None, &lesson, &writer)
     );
     assert!(matches!(
         (a, b),
@@ -642,7 +663,7 @@ async fn settlement_checks_nonce_and_time_after_lock(
     use std::time::Duration;
     let (store, room, _) = setup(&pool).await;
     let id = store.capture(&room, &capture("blocked")).await?;
-    let lease = store.claim(&room).await?.unwrap();
+    let lease = store.claim(&room).await?.lease.unwrap();
     let mut lock = pool.begin().await?;
     let pid: i32 =
         sqlx::query_scalar("SELECT pg_backend_pid() FROM giga_events WHERE event_id=$1 FOR UPDATE")
@@ -669,7 +690,7 @@ async fn settlement_checks_nonce_and_time_after_lock(
     );
     released?;
     assert!(matches!(result, Err(Error::StaleLease)));
-    let replacement = store.claim(&room).await?.unwrap();
+    let replacement = store.claim(&room).await?.lease.unwrap();
     sqlx::query("UPDATE giga_events SET lease_nonce=gen_random_uuid() WHERE event_id=$1")
         .bind(id)
         .execute(&pool)
@@ -685,5 +706,123 @@ async fn settlement_checks_nonce_and_time_after_lock(
             .await?,
         0
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn scoped_health_and_retention_exclude_live_and_referenced_work(
+    pool: PgPool,
+) -> Result<(), Error> {
+    let (store, east, west) = setup(&pool).await;
+    let failed = store.capture(&west, &capture("one")).await?;
+    store
+        .settle(
+            &west,
+            store.claim(&west).await?.lease.unwrap(),
+            Settlement::Exhaust,
+        )
+        .await?;
+    let referenced = store.capture(&east, &capture("two")).await?;
+    store
+        .settle(
+            &east,
+            store.claim(&east).await?.lease.unwrap(),
+            Settlement::Complete(vec![draft("turn-1")]),
+        )
+        .await?;
+    let live = store.capture(&east, &capture("three")).await?;
+    let limit = NonZeroU16::new(10).unwrap();
+    let health = store.health(Scope::All).await?;
+    assert_eq!(
+        (health.backlog, health.dead_letter, health.failure_streak),
+        (1, 1, 0)
+    );
+    assert!(health.oldest_age.is_some());
+    let west_health = store.health(Scope::Room(&west)).await?;
+    assert_eq!(
+        (west_health.failure_streak, west_health.oldest_age),
+        (1, None)
+    );
+    assert_eq!(store.list_purgable(Scope::All, limit).await?, [failed]);
+    assert!(
+        store
+            .list_purgable(Scope::Room(&east), limit)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .maintain(Scope::Room(&east), &[live, failed, referenced])
+            .await?,
+        0
+    );
+    assert_eq!(
+        store
+            .maintain(Scope::All, &[live, failed, referenced])
+            .await?,
+        1
+    );
+    assert_eq!(
+        store
+            .candidates(Scope::All, Some(Review::Pending), None, limit)
+            .await?[0]
+            .event_id,
+        Some(referenced)
+    );
+    assert!(
+        store
+            .candidates(Scope::All, Some(Review::Promoted), None, limit)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn wrong_operator_is_refused_at_write_and_deferred_commit(pool: PgPool) -> Result<(), Error> {
+    let (store, room, _) = setup(&pool).await;
+    store.capture(&room, &capture("binding")).await?;
+    let lease = store.claim(&room).await?.lease.unwrap();
+    store
+        .settle(&room, lease, Settlement::Complete(vec![draft("turn-1")]))
+        .await?;
+    let candidate = store
+        .candidates(Scope::Room(&room), None, None, NonZeroU16::MIN)
+        .await?
+        .remove(0);
+    let id = PositiveId::parse(candidate.id).unwrap();
+    let operator = OperatorKey::parse("op").unwrap();
+    let memory = Promotion::Memory {
+        title: NonEmptyText::parse("title").unwrap(),
+        body: NonEmptyText::parse("body").unwrap(),
+    };
+    sqlx::raw_sql("INSERT INTO operators(operator_key,display_name) VALUES ('other','Other');
+        CREATE FUNCTION wrong_operator() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.operator_key := 'other'; RETURN NEW; END $$;
+        CREATE TRIGGER wrong_operator BEFORE INSERT ON memories FOR EACH ROW EXECUTE FUNCTION wrong_operator();").execute(&pool).await?;
+    let writer = Writer { fail: false };
+    assert!(matches!(
+        store
+            .promote(&room, &operator, id, None, &memory, &writer)
+            .await,
+        Err(Error::InvalidState)
+    ));
+
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql("SET LOCAL athanor.giga_operator='op';
+        UPDATE giga_candidates SET review_state='promoted';
+        INSERT INTO memories(room,title,body,operator_key) VALUES ('east','title','body','op');
+        INSERT INTO giga_promotion_targets(review_id,memory_id) SELECT review_id,id FROM giga_reviews CROSS JOIN memories;").execute(&mut *tx).await?;
+    let error = tx.commit().await.unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().message(),
+        "GIGA promotion requires a matching review and scoped target"
+    );
+    sqlx::query("DROP TRIGGER wrong_operator ON memories")
+        .execute(&pool)
+        .await?;
+    store
+        .promote(&room, &operator, id, None, &memory, &writer)
+        .await?;
     Ok(())
 }

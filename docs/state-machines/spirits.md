@@ -1,6 +1,10 @@
 # Spirits registry and spirit texts
 
-Status: `census` (2026-12-23).
+## Clean core
+
+Akasha locks the registered room and operator before asking Hearth to retire an active spirit or reopen a retired one. `PendingSpirit::commit` notifies listeners and returns the spirit and transition together. A first summon has no previous state and returns no transition. Dropping the pending change rolls it back.
+
+## Historical census (2026-12-23)
 
 ## What it is
 

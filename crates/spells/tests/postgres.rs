@@ -240,14 +240,25 @@ async fn cast_cannot_bypass_room_disable_or_bounce_limit(pool: PgPool) {
 
     assert!(matches!(
         record_cast(&pool, &room, &cast(1, CastPhase::Delivered, 0), verified()).await,
-        Err(Error::Invalid(_))
+        Err(Error::SpellDisabled)
     ));
-    assert_eq!(
-        record_cast(&pool, &room, &cast(2, CastPhase::Refused, 2), verified())
+    for bounces in [0, 2] {
+        assert!(matches!(
+            record_cast(
+                &pool,
+                &room,
+                &cast(2, CastPhase::Refused, bounces),
+                verified()
+            )
+            .await,
+            Err(Error::SpellDisabled)
+        ));
+    }
+    assert!(
+        list_recent_casts(&pool, Some(&room), None, 10)
             .await
             .unwrap()
-            .registry_scope,
-        "forge"
+            .is_empty()
     );
     upsert_spell(&pool, &scope, &def, true).await.unwrap();
     assert!(matches!(
@@ -299,6 +310,15 @@ async fn evals_bind_to_scope_and_revision_and_keep_hearth_verdict(pool: PgPool) 
         "escalate"
     );
     run.id = uuid(2);
+    for (fp, base) in [(10_001, 0), (0, 10_001)] {
+        run.decision.fp_bps = fp;
+        run.decision.base_fp_bps = base;
+        assert!(matches!(
+            record_eval_run(&pool, &house, &run).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    run.decision = decision;
     run.git_sha = "abc1235";
     run.decision.fidelity_ok = false;
     assert_eq!(
@@ -311,10 +331,7 @@ async fn evals_bind_to_scope_and_revision_and_keep_hearth_verdict(pool: PgPool) 
         .unwrap();
     assert_eq!(selected.verdict, "escalate");
     assert_eq!(selected.registry_scope, house.as_str());
-    assert_eq!(
-        selected.scorecard["evidence"]["note"],
-        "reviewed 'baseline'"
-    );
+    assert_eq!(selected.scorecard.evidence["note"], "reviewed 'baseline'");
     assert_eq!(
         latest_eval_run(&pool, &house, &slug, None)
             .await
@@ -470,4 +487,61 @@ fn assert_db_code(error: Error, expected: &str) {
         panic!("expected PostgreSQL refusal: {error:?}");
     };
     assert_eq!(error.code().as_deref(), Some(expected));
+}
+
+#[sqlx::test(migrations = false)]
+async fn install_preserves_unscoped_history_without_claiming_it(pool: PgPool) {
+    sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO operators(operator_key,display_name) VALUES ('op','Operator');
+        INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('forge','Forge','op');
+        INSERT INTO spells(spell_id,scope,definition) VALUES ('survey','house','{}');
+        INSERT INTO spell_casts(cast_id,room,spell_id,honesty,phase,bounces,target_digest)
+        VALUES(gen_random_uuid(),'forge','survey','primary','delivered',0,repeat('a',64));
+        INSERT INTO spell_eval_runs(eval_id,spell_id,verdict,scorecard) VALUES(gen_random_uuid(),'survey','allow','{}')")
+        .execute(&pool).await.unwrap();
+    install(&pool).await.unwrap();
+    install(&pool).await.unwrap();
+    let preserved:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM spell_casts WHERE receipt IS NULL),(SELECT count(*) FROM spell_eval_runs WHERE git_sha IS NULL)").fetch_one(&pool).await.unwrap();
+    assert_eq!(preserved, (1, 1));
+    assert!(
+        list_recent_casts(&pool, None, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        latest_eval_run(
+            &pool,
+            &CommonsOrRoomKey::Commons,
+            &Slug::parse("survey").unwrap(),
+            None
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn sql_rejects_even_an_accurately_snapshot_disabled_policy(pool: PgPool) {
+    setup(&pool).await;
+    let def = definition("survey", "Survey");
+    let scope = CommonsOrRoomKey::Commons;
+    let insert="INSERT INTO spell_casts(cast_id,room,spell_id,honesty,phase,bounces,target_digest,registry_scope,receipt)
+        SELECT gen_random_uuid(),'forge','survey','primary','refused',4,repeat('b',64),registry_scope,
+            jsonb_build_object('policy',to_jsonb(p),'evidence',$1::jsonb,'decision',$2::jsonb)
+        FROM spell_cast_policy('forge','survey') p";
+    let write = || {
+        sqlx::query(insert)
+            .bind(json!(verified()))
+            .bind(json!({"outcome":"refused","reason":"bounce_limit"}))
+            .execute(&pool)
+    };
+    upsert_spell(&pool, &scope, &def, true).await.unwrap();
+    assert_eq!(write().await.unwrap().rows_affected(), 1);
+    upsert_spell(&pool, &scope, &def, false).await.unwrap();
+    assert_db_code(write().await.unwrap_err().into(), "23514");
 }

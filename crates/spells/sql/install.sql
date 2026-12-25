@@ -1,9 +1,9 @@
 ALTER TABLE spells ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true;
 ALTER TABLE spell_tier_chains ADD COLUMN IF NOT EXISTS strict_models boolean NOT NULL DEFAULT true;
-ALTER TABLE spell_casts ADD COLUMN IF NOT EXISTS registry_scope text NOT NULL
+ALTER TABLE spell_casts ADD COLUMN IF NOT EXISTS registry_scope text
     CHECK (registry_scope IN (room, 'house'));
-ALTER TABLE spell_eval_runs ADD COLUMN IF NOT EXISTS registry_scope text NOT NULL;
-ALTER TABLE spell_eval_runs ADD COLUMN IF NOT EXISTS git_sha text NOT NULL
+ALTER TABLE spell_eval_runs ADD COLUMN IF NOT EXISTS registry_scope text;
+ALTER TABLE spell_eval_runs ADD COLUMN IF NOT EXISTS git_sha text
     CHECK (git_sha ~ '^[0-9a-f]{7,40}$');
 
 DO $$ BEGIN
@@ -46,7 +46,7 @@ LANGUAGE sql STABLE AS $$
     FROM effective_spells(request_scope) s WHERE s.spell_id = requested_spell
 $$;
 
-ALTER TABLE spell_casts ADD COLUMN IF NOT EXISTS receipt jsonb NOT NULL;
+ALTER TABLE spell_casts ADD COLUMN IF NOT EXISTS receipt jsonb;
 
 
 CREATE OR REPLACE FUNCTION guard_spell_cast() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -58,7 +58,7 @@ DECLARE
     uncovered bigint := (evidence->>'not_covered')::bigint;
 BEGIN
     SELECT * INTO policy FROM spell_cast_policy(NEW.room, NEW.spell_id);
-    IF NOT FOUND OR NEW.registry_scope IS DISTINCT FROM policy.registry_scope
+    IF NOT FOUND OR NOT policy.enabled OR NEW.registry_scope IS DISTINCT FROM policy.registry_scope
        OR NEW.receipt->'policy' IS DISTINCT FROM to_jsonb(policy) THEN
         RAISE EXCEPTION 'cast policy changed or is not effective' USING ERRCODE = '23514';
     END IF;
@@ -68,27 +68,8 @@ BEGIN
         RAISE EXCEPTION 'invalid cast accounting' USING ERRCODE = '23514';
     END IF;
 
-    IF NEW.phase = 'refused' THEN
-        IF NEW.receipt #>> '{decision,reason}' IS DISTINCT FROM (CASE
-            WHEN NEW.honesty = 'silent_fallback' THEN 'silent_fallback'
-            WHEN NEW.honesty = 'unverifiable' AND policy.strict_models THEN 'unverifiable'
-            WHEN manifest = 0 THEN 'empty_manifest'
-            WHEN NEW.bounces > policy.max_bounces THEN 'bounce_limit'
-            ELSE NULL
-        END) OR NEW.receipt #>> '{decision,reason}' IS NULL THEN
-            RAISE EXCEPTION 'cast refusal reason mismatch' USING ERRCODE = '23514';
-        END IF;
-    ELSIF (policy.enabled AND NEW.bounces <= policy.max_bounces
-        AND NOT (policy.strict_models AND NEW.honesty = 'unverifiable')
-        AND manifest > 0 AND covered + uncovered = manifest
-        AND (NEW.phase = 'delivered') = (NEW.honesty = 'primary' AND uncovered = 0)
-        AND evidence->>'bad_quotes' = '0'
-        AND evidence #>> '{verifier,status}' = 'passed'
-        AND CASE WHEN (evidence->>'findings')::bigint = 0
-                 THEN (evidence #>> '{verifier,clean_sampled}')::bigint > 0
-                 ELSE (evidence #>> '{verifier,findings_sampled}')::bigint > 0 END
-    ) IS NOT TRUE THEN
-        RAISE EXCEPTION 'cast evidence does not allow delivery' USING ERRCODE = '23514';
+    IF (NEW.phase = 'refused') IS DISTINCT FROM (NEW.receipt #>> '{decision,reason}' IS NOT NULL) THEN
+        RAISE EXCEPTION 'invalid cast reason shape' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END $$;
@@ -100,13 +81,26 @@ DO $$ BEGIN
                    AND conname = 'spells_definition_identity') THEN
         ALTER TABLE spells ADD CONSTRAINT spells_definition_identity CHECK (
             definition->>'id' IS NOT DISTINCT FROM spell_id
-        );
+        ) NOT VALID;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'spell_eval_runs'::regclass
                    AND conname = 'spell_eval_hard_checks') THEN
         ALTER TABLE spell_eval_runs ADD CONSTRAINT spell_eval_hard_checks CHECK (
             (verdict = 'block' OR scorecard @> '{"fidelityOk":true,"coverageOk":true,"fallbackOk":true}')
             AND (verdict <> 'allow' OR coalesce((scorecard->>'trials')::bigint,0) > 0)
-        );
+        ) NOT VALID;
+    END IF;
+END $$;
+
+-- Append-only v1 rows lack provenance. Enforce it on new rows without inventing history.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'spell_eval_runs'::regclass AND conname = 'spell_eval_provenance') THEN
+        ALTER TABLE spell_eval_runs ADD CONSTRAINT spell_eval_provenance CHECK (
+            registry_scope IS NOT NULL AND git_sha IS NOT NULL
+            AND ((scorecard->>'fpBps')::bigint BETWEEN 0 AND 10000
+                AND (scorecard->>'baseFpBps')::bigint BETWEEN 0 AND 10000
+                AND (scorecard->>'recallBps')::bigint BETWEEN 0 AND 10000
+                AND (scorecard->>'baseRecallBps')::bigint BETWEEN 0 AND 10000) IS TRUE
+        ) NOT VALID;
     END IF;
 END $$;

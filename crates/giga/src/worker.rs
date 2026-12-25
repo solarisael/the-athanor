@@ -8,8 +8,6 @@ use hearth_ids::{NonEmptyText, RoomKey};
 
 use crate::{CandidateDraft, Error, Settlement, Source, Store, review::validate_drafts};
 
-const CLASSIFICATION_DEADLINE: Duration = Duration::from_secs(5);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassifierFailure {
     Temporary,
@@ -39,10 +37,11 @@ pub trait Classifier {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunOutcome {
-    NoClaim,
+    NoClaim(Vec<Transition>),
     Settled {
         event_id: i64,
         state: GigaQueueState,
+        transitions: Vec<Transition>,
         failure: Option<ClassifierFailure>,
     },
 }
@@ -51,13 +50,15 @@ pub enum RunOutcome {
 /// Dropping a run never detaches work; an unsettled durable lease is reclaimed on expiry.
 pub struct RoomWorker {
     room: RoomKey,
+    deadline: Duration,
     state: GigaWorkerState,
 }
 
 impl RoomWorker {
-    pub fn new(room: RoomKey) -> Self {
+    pub fn new(room: RoomKey, deadline: Duration) -> Self {
         Self {
             room,
+            deadline,
             state: GigaWorkerState::Idle,
         }
     }
@@ -81,13 +82,17 @@ impl RoomWorker {
             return Err(Error::InvalidState);
         }
 
-        let Some(lease) = queue_io(store.claim(&self.room)).await? else {
-            return Ok(RunOutcome::NoClaim);
+        let crate::Claim {
+            lease,
+            mut transitions,
+        } = queue_io(store.claim(&self.room)).await?;
+        let Some(lease) = lease else {
+            return Ok(RunOutcome::NoClaim(transitions));
         };
 
         let event_id = lease.event_id();
 
-        let result = tokio::time::timeout(CLASSIFICATION_DEADLINE, async {
+        let result = tokio::time::timeout(self.deadline, async {
             let mut known = recall.known_memory(&self.room, event_id).await?;
             known.truncate(8);
             let drafts = classifier.classify(lease.sources(), &known).await?;
@@ -97,8 +102,10 @@ impl RoomWorker {
         })
         .await;
         let (settlement, failure) = disposition(result.unwrap_or(Err(ClassifierFailure::Timeout)));
-        let state = queue_io(store.settle(&self.room, lease, settlement)).await?;
+        let (state, transition) = queue_io(store.settle(&self.room, lease, settlement)).await?;
+        transitions.push(transition);
         Ok(RunOutcome::Settled {
+            transitions,
             event_id,
             state,
             failure,

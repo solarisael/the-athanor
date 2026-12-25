@@ -1,21 +1,40 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 
 use super::{Entry, Key};
-use crate::{Archive, Room};
+use crate::Archive;
+use hearth_ids::RoomKey;
+use sqlx::PgPool;
 
-/// Requires `origami::install` after the base schema. Its insert triggers verify
+/// Requires `orihon::install` after the base schema. Its insert triggers verify
 /// the digest against the immutable predecessor or exact child pair in this room.
-pub struct PgArchive<'a>(Room<'a>);
+pub struct PgArchive<'a> {
+    pool: &'a PgPool,
+    key: &'a RoomKey,
+}
 
 impl<'a> PgArchive<'a> {
-    pub fn new(room: Room<'a>) -> Self {
-        Self(room)
+    pub fn new(pool: &'a PgPool, key: &'a RoomKey) -> Self {
+        Self { pool, key }
     }
 }
 
 impl Archive for PgArchive<'_> {
+    async fn next_seq(&self) -> Result<u64> {
+        let last: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(unit_seq),-1) FROM orihon_units WHERE room=$1")
+                .bind(self.key.as_str())
+                .fetch_one(self.pool)
+                .await?;
+        Ok(u64::try_from(i128::from(last) + 1)?)
+    }
     async fn save(&self, entry: &Entry) -> Result<()> {
-        let room = self.0.key.as_str();
+        let room = self.key.as_str();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND status='active' FOR SHARE")
+            .bind(room)
+            .fetch_one(&mut *tx)
+            .await?;
+
         let insert = match entry.key() {
             Key::Unit(seq) => sqlx::query(
                 "INSERT INTO orihon_units (room, unit_seq, body, sha256)
@@ -35,22 +54,21 @@ impl Archive for PgArchive<'_> {
         let result = insert
             .bind(entry.text())
             .bind(&entry.digest)
-            .execute(self.0.pool)
+            .execute(&mut *tx)
             .await?;
+
+        tx.commit().await?;
 
         // After a conflict a new statement sees the committed winner.
         if result.rows_affected() == 0 {
-            ensure!(
-                self.load(entry.key()).await? == *entry,
-                "Orihon key already holds different content"
-            );
+            entry.check_retry(&self.load(entry.key()).await?)?;
         }
 
         Ok(())
     }
 
     async fn load(&self, key: Key) -> Result<Entry> {
-        let room = self.0.key.as_str();
+        let room = self.key.as_str();
         let select = match key {
             Key::Unit(seq) => sqlx::query_as(
                 "SELECT body, NULL::text, sha256 FROM orihon_units
@@ -67,7 +85,7 @@ impl Archive for PgArchive<'_> {
             .bind(span.first() as i64)
             .bind(span.last() as i64),
         };
-        let (text, source, digest) = select.fetch_one(self.0.pool).await?;
+        let (text, source, digest) = select.fetch_one(self.pool).await?;
 
         Entry::verified(key, text, source, digest)
     }

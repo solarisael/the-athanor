@@ -1,10 +1,10 @@
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail};
 use hearth_ids::RoomKey;
 
 use super::{Entry, Key, branch_source};
@@ -29,29 +29,35 @@ impl FileArchive {
             Key::Node(span) => format!("node-{}-{}", span.level(), span.first()),
         };
 
-        ensure!(
-            self.directory.symlink_metadata()?.is_dir(),
-            "invalid Orihon room directory"
-        );
+        if !self.directory.symlink_metadata()?.is_dir() {
+            bail!("invalid Orihon room directory");
+        }
         Ok(self.directory.join(name))
     }
 
     fn read_entry(&self, key: Key) -> Result<Entry> {
         let path = self.path(key)?;
-        ensure!(
-            path.symlink_metadata()?.is_file(),
-            "invalid Orihon entry file"
-        );
 
-        let mut content = fs::read_to_string(&path)?;
+        if !path.symlink_metadata()?.is_file() {
+            bail!("invalid Orihon entry file");
+        }
+
+        let mut content = String::new();
+        let limit = crate::MAX_BODY_BYTES + 4096;
+        fs::File::open(&path)?
+            .take(limit as u64 + 1)
+            .read_to_string(&mut content)?;
+
+        if content.len() > limit {
+            anyhow::bail!("Orihon file too large");
+        }
         let (header, _) = content.split_once('\n').context("missing Orihon header")?;
         let (address, digest, source): (String, String, Option<String>) =
             serde_json::from_str(header)?;
 
-        ensure!(
-            address == address_of(&path)?,
-            "wrong Orihon room or coordinate"
-        );
+        if address != address_of(&path)? {
+            bail!("wrong Orihon room or coordinate");
+        }
         content.drain(..=header.len());
 
         Entry::verified(key, content, source, digest)
@@ -77,10 +83,9 @@ impl FileArchive {
             None => self.read_entry(Key::Unit(span.first()))?.digest,
         };
 
-        ensure!(
-            entry.source.as_ref() == Some(&expected),
-            "Orihon source mismatch"
-        );
+        if entry.source.as_ref() != Some(&expected) {
+            bail!("Orihon source mismatch");
+        }
         Ok(())
     }
 }
@@ -95,6 +100,28 @@ fn address_of(path: &Path) -> Result<String> {
 }
 
 impl Archive for FileArchive {
+    async fn next_seq(&self) -> Result<u64> {
+        let archive = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if !archive.directory.try_exists()? {
+                return Ok(0);
+            }
+            archive.path(Key::Unit(0))?;
+            let mut next = 0;
+            for file in fs::read_dir(&archive.directory)? {
+                let name = file?.file_name();
+                if let Some(seq) = name.to_string_lossy().strip_prefix("unit-") {
+                    next = next.max(u64::try_from(seq.parse::<i64>()?)? + 1);
+                }
+            }
+            if next > 0 {
+                archive.read_entry(Key::Unit(next - 1))?;
+            }
+            Ok(next)
+        })
+        .await?
+    }
+
     /// Once dispatched, the finite filesystem write may finish after caller cancellation.
     async fn save(&self, entry: &Entry) -> Result<()> {
         let archive = self.clone();
@@ -115,12 +142,11 @@ impl Archive for FileArchive {
             draft.as_file().sync_all()?;
 
             if let Err(err) = draft.persist_noclobber(&path) {
-                ensure!(err.error.kind() == ErrorKind::AlreadyExists, err.error);
-                let existing = archive.read_entry(entry.key)?;
-                ensure!(
-                    existing == entry,
-                    "Orihon key already holds different content"
-                );
+                if err.error.kind() != ErrorKind::AlreadyExists {
+                    return Err(err.error.into());
+                }
+
+                entry.check_retry(&archive.read_entry(entry.key)?)?;
             }
 
             #[cfg(unix)]

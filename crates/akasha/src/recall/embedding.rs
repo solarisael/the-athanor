@@ -4,19 +4,20 @@ use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 
 use crate::{EmbeddingProvider, Error};
+use hearth_ids::NonEmptyText;
 
 /// Passage evidence bound to the exact body sent to the configured model.
 pub struct Embedding {
-    pub(crate) model: String,
+    pub(crate) model: NonEmptyText<512>,
     pub(crate) values: Vec<f32>,
-    pub(crate) input: String,
+    pub(crate) input: NonEmptyText<65_536>,
 }
 
 /// A reusable Ollama embedding connection pool. The endpoint is Host configuration.
 pub struct EmbedClient {
     http: Client,
     endpoint: Url,
-    model: String,
+    model: NonEmptyText<512>,
     dimensions: NonZeroUsize,
 }
 
@@ -24,14 +25,12 @@ impl EmbedClient {
     /// Configure a full `/api/embed` URL. No network call is made here.
     pub fn new(
         endpoint: Url,
-        model: String,
+        model: NonEmptyText<512>,
         dimensions: NonZeroUsize,
         timeout: Duration,
     ) -> Result<Self, Error> {
-        if model.trim().is_empty() || timeout.is_zero() {
-            return Err(Error::Refused(
-                "embedding model and nonzero timeout are required",
-            ));
+        if timeout.is_zero() {
+            return Err(Error::Refused("embedding timeout must be nonzero"));
         }
 
         // A redirected POST must not send memory content to a different authority.
@@ -49,25 +48,21 @@ impl EmbedClient {
     }
 
     /// Embed stored content using the same model and dimensions as query embedding.
-    pub async fn passage(&self, body: &str) -> Result<Embedding, Error> {
-        let values = self.fetch_embedding("passage", body).await?;
+    pub async fn passage(&self, body: NonEmptyText<65_536>) -> Result<Embedding, Error> {
+        let values = self.fetch_embedding("passage", body.as_str()).await?;
         Ok(Embedding {
             model: self.model.clone(),
             values,
-            input: body.to_owned(),
+            input: body,
         })
     }
 
     async fn fetch_embedding(&self, role: &str, text: &str) -> Result<Vec<f32>, Error> {
-        if text.trim().is_empty() {
-            return Err(Error::Refused("embedding input is empty"));
-        }
-
         let response = self
             .http
             .post(self.endpoint.clone())
             .json(&EmbedRequest {
-                model: &self.model,
+                model: self.model.as_str(),
                 input: format!("{role}: {text}"),
             })
             .send()
@@ -86,7 +81,7 @@ impl EmbedClient {
             .try_into()
             .map_err(|_| Error::Refused("expected exactly one embedding"))?;
 
-        if model != self.model {
+        if model != self.model.as_str() {
             return Err(Error::Refused(
                 "embedding response came from a different model",
             ));
@@ -100,12 +95,12 @@ impl EmbedClient {
 }
 
 impl EmbeddingProvider for EmbedClient {
-    fn model(&self) -> &str {
+    fn model(&self) -> &NonEmptyText<512> {
         &self.model
     }
 
-    async fn embed(&self, input: String) -> Result<Vec<f32>, Error> {
-        self.fetch_embedding("query", &input).await
+    async fn embed(&self, input: &NonEmptyText<512>) -> Result<Vec<f32>, Error> {
+        self.fetch_embedding("query", input.as_str()).await
     }
 }
 

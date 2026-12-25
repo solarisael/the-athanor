@@ -35,10 +35,8 @@ CREATE TABLE IF NOT EXISTS giga_turn_identities (
     CONSTRAINT giga_capture_ordinal UNIQUE (room, capture_session, capture_key, ordinal)
 );
 
-CREATE OR REPLACE FUNCTION giga_record_capture(e giga_events) RETURNS void
+CREATE OR REPLACE FUNCTION giga_validate_capture(e giga_events) RETURNS void
 LANGUAGE plpgsql AS $$
-DECLARE
-    digest BYTEA := sha256(convert_to(e.payload::text, 'UTF8'));
 BEGIN
     IF e.source_kind <> 'conversation_window' OR jsonb_array_length(e.payload) NOT BETWEEN 1 AND 8
        OR EXISTS (
@@ -46,9 +44,17 @@ BEGIN
            WHERE item->>'sha256' IS DISTINCT FROM encode(sha256(convert_to(item->>'text','UTF8')), 'hex')
               OR item->>'text' IS NULL
        ) THEN
-        RAISE EXCEPTION 'invalid GIGA capture evidence';
+        RAISE EXCEPTION 'invalid GIGA capture evidence' USING ERRCODE = 'GG001';
     END IF;
 
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION giga_record_capture(e giga_events) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    digest BYTEA := sha256(convert_to(e.payload::text, 'UTF8'));
+BEGIN
     INSERT INTO giga_turn_identities
         (room, capture_session, capture_key, source_id, ordinal, event_id, capture_digest)
     SELECT e.room, e.capture_session, e.capture_key, item->>'id', n, e.event_id, digest
@@ -57,7 +63,7 @@ BEGIN
 END;
 $$;
 
-SELECT giga_record_capture(e) FROM giga_events e
+SELECT giga_validate_capture(e), giga_record_capture(e) FROM giga_events e
 WHERE e.capture_key IS NOT NULL AND NOT EXISTS (
     SELECT FROM giga_turn_identities t WHERE t.room = e.room
     AND t.capture_session = e.capture_session AND t.capture_key = e.capture_key AND t.ordinal = 1
@@ -66,11 +72,18 @@ WHERE e.capture_key IS NOT NULL AND NOT EXISTS (
 CREATE OR REPLACE FUNCTION giga_capture_insert() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM giga_record_capture(NEW);
+    IF TG_WHEN = 'BEFORE' THEN
+        PERFORM giga_validate_capture(NEW);
+    ELSE
+        PERFORM giga_record_capture(NEW);
+    END IF;
     RETURN NEW;
 END;
 $$;
 
+-- Validate even an ON CONFLICT retry, but record identities only for inserted rows.
+CREATE OR REPLACE TRIGGER giga_capture_validation BEFORE INSERT ON giga_events
+    FOR EACH ROW WHEN (NEW.capture_key IS NOT NULL) EXECUTE FUNCTION giga_capture_insert();
 CREATE OR REPLACE TRIGGER giga_capture_identity AFTER INSERT ON giga_events
     FOR EACH ROW WHEN (NEW.capture_key IS NOT NULL) EXECUTE FUNCTION giga_capture_insert();
 CREATE OR REPLACE TRIGGER giga_turn_identity_immutable
@@ -163,9 +176,24 @@ DROP TRIGGER IF EXISTS giga_candidate_settlement ON giga_candidates;
 CREATE CONSTRAINT TRIGGER giga_candidate_settlement AFTER INSERT ON giga_candidates
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION giga_check_candidate();
 
--- The caller can set a custom GUC. Only the v1 audit trigger nests this insert.
-CREATE OR REPLACE TRIGGER giga_reviews_no_direct_insert BEFORE INSERT ON giga_reviews
-    FOR EACH ROW WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION athanor_reject_mutation();
+DROP TRIGGER IF EXISTS giga_reviews_no_direct_insert ON giga_reviews;
+ALTER TABLE giga_reviews ADD COLUMN IF NOT EXISTS promotion_operator TEXT REFERENCES operators(operator_key);
+
+-- Bind the operator before the destination writer runs. A direct INSERT enters
+-- at depth one, even if the caller forged the v1 internal marker.
+CREATE OR REPLACE FUNCTION giga_bind_review() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF pg_trigger_depth() < 2 THEN
+        RAISE EXCEPTION 'GIGA audit requires a candidate transition';
+    END IF;
+    IF NEW.to_state = 'promoted' THEN
+        NEW.promotion_operator := nullif(current_setting('athanor.giga_operator', true), '');
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER giga_bind_review BEFORE INSERT ON giga_reviews
+    FOR EACH ROW EXECUTE FUNCTION giga_bind_review();
 
 CREATE OR REPLACE TRIGGER giga_target_immutable
     BEFORE UPDATE OR DELETE OR TRUNCATE ON giga_promotion_targets
@@ -181,7 +209,7 @@ BEGIN
         LEFT JOIN memories m ON m.id = t.memory_id
         LEFT JOIN lessons l ON l.id = t.lesson_id
         WHERE r.review_id = NEW.review_id AND r.to_state = 'promoted'
-          AND ((m.room = c.room AND m.operator_key IS NOT NULL) OR l.scope = c.room)
+          AND ((m.room = c.room AND m.operator_key = r.promotion_operator) OR l.scope = c.room)
     ) THEN
         RAISE EXCEPTION 'GIGA promotion requires a matching review and scoped target';
     END IF;
@@ -196,3 +224,7 @@ CREATE CONSTRAINT TRIGGER giga_promoted_requires_target AFTER INSERT ON giga_rev
 DROP TRIGGER IF EXISTS giga_target_requires_promotion ON giga_promotion_targets;
 CREATE CONSTRAINT TRIGGER giga_target_requires_promotion AFTER INSERT ON giga_promotion_targets
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION giga_check_promotion();
+
+CREATE OR REPLACE VIEW giga_unreferenced_events AS
+SELECT event_id, room, queue_state FROM giga_events e
+WHERE NOT EXISTS (SELECT FROM giga_candidates c WHERE c.event_id = e.event_id);

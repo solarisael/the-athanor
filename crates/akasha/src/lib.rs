@@ -1,14 +1,13 @@
 //! PostgreSQL-backed room memory. Host supplies authenticated room and operator, never command fields.
-use hearth_ids::{OperatorKey, RoomKey};
+use hearth_ids::{NonEmptyText, OperatorKey, RoomKey};
 use sqlx::PgPool;
 
-pub mod backup;
+mod authority;
 pub mod canon;
 pub mod documents;
 pub mod recall;
 pub mod remember;
 pub mod spirits;
-pub mod state;
 pub use recall::EmbedClient;
 
 pub struct Actor {
@@ -17,8 +16,11 @@ pub struct Actor {
 }
 
 pub trait EmbeddingProvider: Sync {
-    fn model(&self) -> &str;
-    fn embed(&self, input: String) -> impl Future<Output = Result<Vec<f32>, Error>> + Send;
+    fn model(&self) -> &NonEmptyText<512>;
+    fn embed(
+        &self,
+        input: &NonEmptyText<512>,
+    ) -> impl Future<Output = Result<Vec<f32>, Error>> + Send;
 }
 
 #[derive(Debug, thiserror::Error)]

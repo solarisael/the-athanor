@@ -4,7 +4,7 @@ use hearth::machines::{
     StateAtom, Transition,
     giga::{GigaReviewEvent as Event, GigaReviewState as State, step_review},
 };
-use hearth_ids::{NonEmptyText, PositiveId, RoomKey};
+use hearth_ids::{NonEmptyText, OperatorKey, PositiveId, RoomKey};
 use protocol::commands::{memory::LessonWrite, planes::GigaReviewCommand};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
@@ -16,12 +16,6 @@ use crate::{Error, Source, Store};
 pub struct CandidateDraft {
     pub summary: NonEmptyText<2048>,
     pub proof_ids: Vec<NonEmptyText<256>>,
-}
-
-/// All is a trusted Host capability, not a scope inferred from a room string.
-pub enum CandidateScope<'a> {
-    Room(&'a RoomKey),
-    All,
 }
 
 #[derive(Debug)]
@@ -64,6 +58,7 @@ pub trait MemoryWriter {
         &self,
         db: &mut PgConnection,
         room: &RoomKey,
+        operator: &OperatorKey,
         title: &NonEmptyText<240>,
         body: &NonEmptyText<65536>,
     ) -> impl Future<Output = Result<PositiveId, Error>> + Send;
@@ -78,19 +73,17 @@ pub trait MemoryWriter {
 impl Store {
     pub async fn candidates(
         &self,
-        scope: CandidateScope<'_>,
+        scope: crate::Scope<'_>,
+        state: Option<State>,
         before: Option<PositiveId>,
         limit: NonZeroU16,
     ) -> Result<Vec<Candidate>, Error> {
-        let room = match scope {
-            CandidateScope::Room(room) => Some(room.as_str()),
-            CandidateScope::All => None,
-        };
         let rows = sqlx::query_as(
             "SELECT candidate_id, room, event_id, summary, proof_ids, review_state FROM giga_candidates
              WHERE ($1::text IS NULL OR room = $1) AND ($2::bigint IS NULL OR candidate_id < $2)
+AND ($4::text IS NULL OR review_state=$4)
              ORDER BY candidate_id DESC LIMIT $3",
-        ).bind(room).bind(before.map(PositiveId::get)).bind(i64::from(limit.get().min(100)))
+        ).bind(scope.room()).bind(before.map(PositiveId::get)).bind(i64::from(limit.get().min(100))).bind(state.map(|value|value.as_str()))
             .fetch_all(&self.pool).await?;
         rows.into_iter().map(decode_candidate).collect()
     }
@@ -120,24 +113,31 @@ impl Store {
     pub async fn promote(
         &self,
         room: &RoomKey,
+        operator: &OperatorKey,
         id: PositiveId,
         note: Option<&NonEmptyText<2048>>,
         promotion: &Promotion,
         writer: &impl MemoryWriter,
     ) -> Result<(Review, PromotionReceipt), Error> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('athanor.giga_operator',$1,true)")
+            .bind(operator.as_str())
+            .execute(&mut *tx)
+            .await?;
         let review = move_review(&mut tx, room, id, Event::Promote, note).await?;
 
         // A returned id alone does not prove this transaction wrote the requested record.
         let (receipt, target) = match promotion {
             Promotion::Memory { title, body } => {
-                let id = writer.write_memory(&mut tx, room, title, body).await?;
+                let id = writer
+                    .write_memory(&mut tx, room, operator, title, body)
+                    .await?;
                 let target = sqlx::query(
                     "INSERT INTO giga_promotion_targets (review_id, memory_id)
                      SELECT $1, id FROM memories
                      WHERE id = $2 AND room = $3 AND title = $4 AND body = $5
                        AND kind = 'memory' AND scope = 'private' AND authority_state = 'active'
-                       AND operator_key IS NOT NULL
+                       AND operator_key = $6
                        AND xmin = pg_current_xact_id()::xid",
                 )
                 .bind(review.audit_id)
@@ -145,6 +145,7 @@ impl Store {
                 .bind(room.as_str())
                 .bind(title.as_str())
                 .bind(body.as_str())
+                .bind(operator.as_str())
                 .execute(&mut *tx)
                 .await?;
 

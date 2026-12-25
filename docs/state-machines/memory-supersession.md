@@ -1,6 +1,12 @@
 # Memory, canon, amendments, threads, and design-document supersession
 
-Status: `census` (2026-11-06; refreshed 2026-12-23 for operator canon, amendments, and thread archive).
+## Clean core
+
+Only the active room's registered operator can change its records. The Host grants commons canon separately. Canon reads require an active room and a known operator, then apply visibility to each record and its successor.
+
+Akasha locks the target memory, canon entity or design document before asking Hearth to supersede or archive it. Both states are terminal. Archive returns the transition. A write returns the new ID and, for replacements, the predecessor's transition. A memory write remains provisional until its caller commits. An amendment appends to an active memory without changing its authority.
+
+## Historical census (2026-11-06; refreshed 2026-12-23)
 
 ## What it is
 

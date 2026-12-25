@@ -45,13 +45,16 @@ pub(super) async fn settle(
     .await?;
 
     if let Some((closed, successor)) = prior {
-        let transition = closed
-            .then(|| replay(id.get(), QuestState::Submitted, event))
-            .transpose()?;
+        if !closed {
+            return Ok(Receipt::Reviewed {
+                transition: None,
+                successor: None,
+            });
+        }
 
         return Ok(Receipt::Reviewed {
-            transition,
-            successor: successor.filter(|_| closed),
+            transition: Some(replay(id.get(), QuestState::Submitted, event)?),
+            successor,
         });
     }
     if quest.state()? != QuestState::Submitted {

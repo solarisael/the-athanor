@@ -36,6 +36,86 @@ async fn setup(pool: &PgPool) -> Result<Actor, Error> {
 }
 
 #[sqlx::test(migrations = false)]
+async fn retirement_fences_records_and_canon_requires_a_known_reader(
+    pool: PgPool,
+) -> Result<(), Error> {
+    let a = setup(&pool).await?;
+    begin_summon(&pool, &a, &text("North"))
+        .await?
+        .commit()
+        .await?;
+    let request = CanonWrite {
+        owner: CommonsOrRoomKey::Room(a.room.clone()),
+        name: text("River"),
+        entity_type: Slug::parse("place").unwrap(),
+        summary: text("shared"),
+        scope: VisibilityScope::Company {},
+        supersedes: None,
+    };
+    let entity = id(canon::write(&pool, Authority::Room(&a), &request).await?.0);
+    let slug = Slug::parse("door").unwrap();
+    let design_id = id(write_design(&pool, &a, &slug, &text("Door"), &[1], None)
+        .await?
+        .0);
+    let mut db = pool.acquire().await?;
+    let memory = remember::insert(
+        &mut db,
+        &a,
+        &text("Title"),
+        &text("Body"),
+        VisibilityScope::Private {},
+        None,
+    )
+    .await?;
+    drop(db);
+    let change = AmendMemory {
+        target_id: memory,
+        changed: text("revision"),
+    };
+
+    assert_eq!(
+        canon::read(&pool, &actor("reader"), Lookup::Name(&request.name)).await?[0].id,
+        entity.get()
+    );
+    assert!(
+        canon::read(&pool, &actor("unknown"), Lookup::Name(&request.name))
+            .await?
+            .is_empty()
+    );
+
+    let mut step = SpiritStep {
+        target_room: a.room.clone(),
+        event: SpiritEvent::Retire,
+    };
+    let (_, receipt) = begin_step(&pool, &a, &step).await?.commit().await?;
+    assert_eq!(receipt.unwrap().to, "retired");
+    assert!(canon::read(&pool, &a, Lookup::Id(entity)).await?.is_empty());
+    assert!(remember::amend(&pool, &a, &change).await.is_err());
+    assert!(remember::archive(&pool, &a, memory).await.is_err());
+    assert!(
+        canon::archive(&pool, Authority::Room(&a), entity)
+            .await
+            .is_err()
+    );
+    assert!(archive_design(&pool, &a, design_id).await.is_err());
+
+    step.event = SpiritEvent::Reopen;
+    begin_step(&pool, &a, &step).await?.commit().await?;
+    assert_eq!(
+        canon::read(&pool, &a, Lookup::Id(entity)).await?[0].id,
+        entity.get()
+    );
+    remember::amend(&pool, &a, &change).await?;
+    assert_eq!(remember::archive(&pool, &a, memory).await?.to, "archived");
+    assert_eq!(
+        canon::archive(&pool, Authority::Room(&a), entity).await?.to,
+        "archived"
+    );
+    archive_design(&pool, &a, design_id).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn registry_rollback_and_retirement(pool: PgPool) -> Result<(), Error> {
     let a = setup(&pool).await?;
     drop(begin_summon(&pool, &a, &text("Abandoned")).await?);
@@ -75,7 +155,7 @@ async fn registry_rollback_and_retirement(pool: PgPool) -> Result<(), Error> {
     );
     step.event = SpiritEvent::Reopen;
     assert_eq!(
-        begin_step(&pool, &a, &step).await?.commit().await?.status,
+        begin_step(&pool, &a, &step).await?.commit().await?.0.status,
         "active"
     );
     Ok(())
@@ -96,7 +176,12 @@ async fn rejected_replacements_leave_no_new_authority(pool: PgPool) -> Result<()
         supersedes,
     };
     let mut tx = pool.begin().await?;
-    let original = id(remember::write(&mut tx, &a, &memory(None), None).await?);
+    assert!(
+        remember::write(&mut tx, &actor("reader"), &memory(None), None)
+            .await
+            .is_err()
+    );
+    let original = id(remember::write(&mut tx, &a, &memory(None), None).await?.0);
     tx.commit().await?;
     let change = AmendMemory {
         target_id: original,
@@ -115,7 +200,9 @@ async fn rejected_replacements_leave_no_new_authority(pool: PgPool) -> Result<()
             .await
             .is_err()
     );
-    let new = id(remember::write(&mut tx, &a, &replace, None).await?);
+    let (new, receipt) = remember::write(&mut tx, &a, &replace, None).await?;
+    assert_eq!(receipt.unwrap().subject_id, original.get().to_string());
+    let new = id(new);
     assert!(remember::write(&mut tx, &a, &replace, None).await.is_err());
     tx.commit().await?;
     assert!(remember::amend(&pool, &a, &change).await.is_err());
@@ -165,7 +252,7 @@ async fn canon_hides_private_successors(pool: PgPool) -> Result<(), Error> {
             .await
             .is_err()
     );
-    let old = id(canon::write(&pool, Authority::Room(&a), &request).await?);
+    let old = id(canon::write(&pool, Authority::Room(&a), &request).await?.0);
     assert_eq!(
         canon::read(&pool, &b, Lookup::Name(&text("river"))).await?[0].id,
         old.get()
@@ -178,7 +265,13 @@ async fn canon_hides_private_successors(pool: PgPool) -> Result<(), Error> {
     );
     request.supersedes = Some(old);
     request.scope = VisibilityScope::Private {};
-    let new = id(canon::write(&pool, Authority::Room(&a), &request).await?);
+    let (new, receipt) = canon::write(&pool, Authority::Room(&a), &request).await?;
+    assert_eq!(receipt.unwrap().to, "superseded");
+    let new = id(new);
+    assert!(matches!(
+        canon::archive(&pool, Authority::Room(&a), old).await,
+        Err(Error::Refused(_))
+    ));
     assert_eq!(
         canon::read(&pool, &b, Lookup::Id(old)).await?[0].superseded_by,
         None
@@ -212,13 +305,15 @@ async fn designs_and_settings_are_room_bound(pool: PgPool) -> Result<(), Error> 
     let b = actor("reader");
     let slug = Slug::parse("door").unwrap();
     let title = text("Title");
-    let old = id(write_design(&pool, &a, &slug, &title, &[1], None).await?);
+    let old = id(write_design(&pool, &a, &slug, &title, &[1], None).await?.0);
     assert!(
         write_design(&pool, &a, &slug, &title, &[2], None)
             .await
             .is_err()
     );
-    let new = id(write_design(&pool, &a, &slug, &title, &[3], Some(old)).await?);
+    let (new, receipt) = write_design(&pool, &a, &slug, &title, &[3], Some(old)).await?;
+    assert_eq!(receipt.unwrap().to, "superseded");
+    let new = id(new);
     assert!(
         write_design(&pool, &a, &slug, &title, &[4], Some(old))
             .await
@@ -229,7 +324,11 @@ async fn designs_and_settings_are_room_bound(pool: PgPool) -> Result<(), Error> 
         [3]
     );
     assert!(archive_design(&pool, &b, new).await.is_err());
-    archive_design(&pool, &a, new).await?;
+    assert_eq!(archive_design(&pool, &a, new).await?.to, "archived");
+    assert!(matches!(
+        archive_design(&pool, &a, new).await,
+        Err(Error::Refused(_))
+    ));
     assert!(design::<Vec<i32>>(&pool, &a, &slug).await?.is_none());
     let room = CommonsOrRoomKey::Room(a.room.clone());
     for n in [1, 2] {

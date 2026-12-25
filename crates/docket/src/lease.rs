@@ -94,7 +94,7 @@ pub(super) async fn claim(
     Ok(Claim {
         attempt_id,
         epoch: quest.claim_epoch,
-        token: Some(token),
+        token: Some(Sha256Hex::parse(token).map_err(|_| Error::InvalidState)?),
     })
 }
 
@@ -131,10 +131,6 @@ async fn authenticate(
 ) -> Result<Lease, Error> {
     let token = req.lease_token.ok_or(Error::StaleLease)?;
 
-    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Error::StaleLease);
-    }
-
     sqlx::query(
         "SELECT FROM docket_attempts WHERE attempt_id=$1 AND quest_id=$2 AND claim_epoch=$3
          AND room=$4 AND session_id=$5 AND docket_digest_matches(lease_digest,$6) FOR UPDATE",
@@ -144,7 +140,7 @@ async fn authenticate(
     .bind(quest.claim_epoch)
     .bind(req.actor.room.as_str())
     .bind(req.actor.session.as_str())
-    .bind(token)
+    .bind(token.as_str())
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::StaleLease)?;
@@ -223,7 +219,7 @@ impl Docket<'_> {
         .await?;
 
         if let Some((id, same)) = prior {
-            return same.then_some(id).ok_or(Error::Conflict);
+            return if same { Ok(id) } else { Err(Error::Conflict) };
         }
 
         sqlx::query("UPDATE docket_attempts SET lease_until=GREATEST(lease_until,clock_timestamp()+$2::text::interval) WHERE attempt_id=$1")

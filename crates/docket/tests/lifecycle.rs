@@ -1,5 +1,5 @@
 use docket::{Actor, Claim, Docket, Error, Receipt, Request, install, provision_capability};
-use hearth::machines::docket::{AcceptanceVerdict, GoalEvent};
+use hearth::machines::docket::{AcceptanceVerdict, AttemptState, GoalEvent, QuestState};
 use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Sha256Hex, Slug};
 use protocol::commands::planes::DocketAction;
 use sqlx::PgPool;
@@ -138,28 +138,44 @@ async fn restricted_quest_requires_an_independent_visible_reviewer(pool: PgPool)
         .await
         .unwrap();
 
-    sqlx::query("UPDATE docket_quests SET room='owner' WHERE quest_id=$1")
-        .bind(quest.get())
-        .execute(&pool)
+    assert!(matches!(
+        docket
+            .target_draft(&worker.request().actor, quest, Some(&worker.room))
+            .await,
+        Err(Error::Unauthorized)
+    ));
+    docket
+        .target_draft(&actor, quest, Some(&owner.room))
         .await
         .unwrap();
     assert!(matches!(
         docket.offer(&actor, quest, &criteria).await,
         Err(Error::Unauthorized)
     ));
-    sqlx::query("UPDATE docket_quests SET room='worker' WHERE quest_id=$1")
-        .bind(quest.get())
-        .execute(&pool)
+    docket.target_draft(&actor, quest, None).await.unwrap();
+    assert!(
+        docket.board(&owner.room, None).await.unwrap()[0]
+            .room
+            .is_none()
+    );
+    docket
+        .target_draft(&actor, quest, Some(&worker.room))
         .await
         .unwrap();
+    assert!(docket.board(&worker.room, None).await.unwrap().is_empty());
+
     let (_, items) = docket.offer(&actor, quest, &criteria).await.unwrap();
-    assert!(
-        sqlx::query("UPDATE docket_quests SET room=NULL WHERE quest_id=$1")
-            .bind(quest.get())
-            .execute(&pool)
-            .await
-            .is_err()
+    assert!(matches!(
+        docket.target_draft(&actor, quest, None).await,
+        Err(Error::InvalidTransition)
+    ));
+    assert_eq!(
+        docket.board(&worker.room, None).await.unwrap()[0]
+            .room
+            .as_ref(),
+        Some(&worker.room)
     );
+    assert!(docket.board(&outsider.room, None).await.unwrap().is_empty());
     assert!(
         sqlx::query("INSERT INTO docket_items (quest_id,criterion) VALUES ($1,'late')")
             .bind(quest.get())
@@ -211,7 +227,8 @@ async fn restricted_quest_requires_an_independent_visible_reviewer(pool: PgPool)
     assert_eq!(
         docket.attempts(&owner.room, quest, None).await.unwrap()[1]
             .summary
-            .as_deref(),
+            .as_ref()
+            .map(NonEmptyText::as_str),
         Some("private")
     );
     outsider_req.review_attempt = Some(attempt);
@@ -289,7 +306,8 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
     assert_eq!(
         docket.board(&guest.room, None).await.unwrap()[0]
             .acceptance_digest
-            .as_deref(),
+            .as_ref()
+            .map(Sha256Hex::as_str),
         Some(policy)
     );
 
@@ -311,6 +329,14 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
     let mut leased = worker.request();
     leased.lease_token = first.lease_token();
     let attempt_id = id(first.attempt_id);
+    let wrong = Sha256Hex::parse("0".repeat(64)).unwrap();
+    let mut impostor = worker.request();
+    impostor.lease_token = Some(&wrong);
+    assert!(matches!(
+        docket.progress(&impostor, quest, attempt_id, &body).await,
+        Err(Error::StaleLease)
+    ));
+
     let mut stolen = guest.request();
     stolen.lease_token = first.lease_token();
     assert!(matches!(
@@ -339,9 +365,9 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
         .progress_evidence(&owner.room, attempt_id, None)
         .await
         .unwrap();
-    assert_eq!(evidence[0].body, body.as_str());
+    assert_eq!(evidence[0].body, body);
     let digest = "cc7dc011458d17f6a6ff619b8819f56ca6f4964a989489bd61623f46db22aa3f";
-    assert_eq!(evidence[0].body_digest, digest);
+    assert_eq!(evidence[0].body_digest.as_str(), digest);
     assert_eq!(
         docket
             .progress(&leased, quest, attempt_id, &body)
@@ -362,7 +388,7 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
     ));
     assert_eq!(
         docket.board(&guest.room, None).await.unwrap()[0].state,
-        "claimed"
+        QuestState::Claimed
     );
     assert!(
         docket
@@ -491,28 +517,41 @@ async fn fenced_attempts_and_review_survive_reoffer(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        events.iter().map(|e| e.state.as_str()).collect::<Vec<_>>(),
-        ["draft", "offered"]
+        events
+            .iter()
+            .map(|e| (e.previous_state, e.state))
+            .collect::<Vec<_>>(),
+        [
+            (None, QuestState::Draft),
+            (Some(QuestState::Draft), QuestState::Offered)
+        ]
     );
     assert_eq!(
         docket.board(&worker.room, Some(quest)).await.unwrap()[0]
             .acceptance_digest
-            .as_deref(),
+            .as_ref()
+            .map(Sha256Hex::as_str),
         Some(policy)
     );
     let successor_row: (String,i64) = sqlx::query_as("SELECT state,(SELECT count(*) FROM docket_items WHERE quest_id=$1) FROM docket_quests WHERE quest_id=$1 AND predecessor_id=$2")
         .bind(successor).bind(quest.get()).fetch_one(&pool).await.unwrap();
     assert_eq!(successor_row, ("offered".into(), 2));
     let history = docket.attempts(&owner.room, quest, None).await.unwrap();
-    assert_eq!(history[0].state, "reclaimed");
-    assert_eq!(history[1].summary.as_deref(), Some("Actual evidence"));
-    assert_eq!(history[1].summary_digest.as_deref(), Some(digest));
+    assert_eq!(history[0].state, AttemptState::Reclaimed);
+    assert_eq!(
+        history[1].summary.as_ref().map(NonEmptyText::as_str),
+        Some("Actual evidence")
+    );
+    assert_eq!(
+        history[1].summary_digest.as_ref().map(Sha256Hex::as_str),
+        Some(digest)
+    );
     let verdicts = docket
         .items(&worker.room, quest, Some(id(reclaimed.attempt_id)), None)
         .await
         .unwrap();
-    assert_eq!(verdicts[0].verdict.as_deref(), Some("rejected"));
-    assert_eq!(verdicts[0].reviewer.as_deref(), Some("owner"));
+    assert_eq!(verdicts[0].verdict, Some(AcceptanceVerdict::Rejected));
+    assert_eq!(verdicts[0].reviewer.as_ref(), Some(&owner.room));
     assert!(verdicts[1].verdict.is_none());
 }
 

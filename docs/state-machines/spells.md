@@ -4,9 +4,11 @@ Status: `modeled` (2026-12-23; Bend2 reducer and formal laws proved in `laws/spe
 
 ## Clean-core M2
 
-`crates/spells` resolves each spell and tier independently, room before House. A disabled room spell still wins. Only explicit non-strict bindings for all roles let an unverifiable cast degrade; a missing binding keeps strict pinning on.
+`crates/spells` resolves each spell and tier independently, room before House. A disabled room spell still wins. Every attempt, including a refusal over the bounce cap, returns `Error::SpellDisabled` without a receipt. Only explicit non-strict bindings for all roles let an unverifiable cast degrade; a missing binding keeps strict pinning on.
 
 `record_cast` takes the terminal `SpellCastRecord` plus runner evidence. Hearth decides the phase from coverage, quotes, verifier samples, honesty and the effective bounce cap. A clean report needs a clean sample. Retry is not a terminal receipt. PostgreSQL checks the policy at insert and preserves the policy, evidence and decision, including the reason for refusal. Evaluations use the exact registry scope and Hearth's ratchet. Apply `crates/spells/sql/install.sql` after schema v1; v1 protects both ledgers against mutation and truncation.
+
+Both current and baseline recall and false-positive rates must be within 0–10,000 basis points. `EvalScorecard` preserves these inputs and evidence. Installation leaves immutable v1 history untouched: rows without registry provenance remain in PostgreSQL but cannot count as scoped evaluations or verified cast receipts. New writes require provenance.
 
 The following census describes the legacy stack, not the M2 storage API.
 

@@ -9,7 +9,7 @@ mod view;
 pub use view::{AttemptEvidence, ItemEvidence, ProgressEvidence, QuestEntry, QuestEventEntry};
 
 use hearth::machines::{StateAtom, Transition, docket::*};
-use hearth_ids::{NonEmptyText, PositiveId, RoomKey};
+use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Sha256Hex};
 use protocol::commands::planes::DocketAction;
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -23,7 +23,7 @@ pub struct Actor<'a> {
 pub struct Request<'a> {
     pub actor: Actor<'a>,
     pub retry_key: &'a NonEmptyText<256>,
-    pub lease_token: Option<&'a str>,
+    pub lease_token: Option<&'a Sha256Hex>,
     pub review_attempt: Option<PositiveId>,
 }
 
@@ -71,12 +71,12 @@ pub enum Receipt {
 pub struct Claim {
     pub attempt_id: i64,
     pub epoch: i64,
-    token: Option<String>,
+    token: Option<Sha256Hex>,
 }
 
 impl Claim {
-    pub fn lease_token(&self) -> Option<&str> {
-        self.token.as_deref()
+    pub fn lease_token(&self) -> Option<&Sha256Hex> {
+        self.token.as_ref()
     }
 }
 
@@ -190,6 +190,8 @@ impl Quest {
     async fn step(&mut self, tx: &mut Tx<'_>, event: QuestEvent) -> Result<Transition, Error> {
         let (state, transition) = step_quest(self.quest_id.to_string(), self.state()?, event)
             .map_err(|_| Error::InvalidTransition)?;
+
+        let increment = if event == QuestEvent::Claim { 1_i64 } else { 0 };
         self.claim_epoch = sqlx::query_scalar(
             "UPDATE docket_quests SET state=$2, claim_epoch=claim_epoch+$3,
                 acceptance_digest=CASE WHEN $4 THEN docket_policy_digest(quest_id) ELSE acceptance_digest END
@@ -197,7 +199,7 @@ impl Quest {
         )
         .bind(self.quest_id)
         .bind(state.as_str())
-        .bind(i64::from(event == QuestEvent::Claim))
+        .bind(increment)
         .bind(event == QuestEvent::Offer)
         .fetch_one(&mut **tx)
         .await?;

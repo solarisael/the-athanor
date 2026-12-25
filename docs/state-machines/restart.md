@@ -24,6 +24,12 @@ it must not accept those identities from the wire or maintain a second state.
   replay of a lapsed intent returns `expired`. `status` only reads; no timer
   runs in this crate. Each state change and launch writes one audit event.
 
+The trusted bootstrap calls `provision_capability` for each room operation and workspace keeper. Repeating a provision cannot replace a secret. Existing v1 intents lack authenticated workspace and process identities; installation preserves them as unbound history, not actionable requests.
+
+`active_for_workspace` returns the current intent ID and receipt, including overdue occupants until expiry. `preflight` checks the requesting process, exit capability, deadline and applicable storm limit without changing state. It does not replace the committed arm before exit.
+
+`Receipt.transition` reports the committed Hearth edge. For lazy expiry its subject identifies the expired occupant, not necessarily the new request. Reads, initial creation, unchanged replay and retry proof rotation have no state edge.
+
 ## Legacy census (origin/main)
 
 Status: `census` (2026-11-06).

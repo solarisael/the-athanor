@@ -12,6 +12,10 @@ Both rooms must be active. The recipient must admit the sender before
 creation, retry, claim, and start. A retry must match the original sender,
 target, prompt, and TTL. It cannot extend the deadline.
 
+Create, claim and settlement collect committed expiry transitions separately
+from the requested action. A refusal does not erase those transitions.
+A holder cannot shorten, clear or extend a deadline under the same token.
+
 A claim has a 30-second lease. Recovery replaces the token only after lease
 expiry. A started turn cannot change hands. Revocation prevents a new start,
 but the token holder can still settle a started turn. A second settlement

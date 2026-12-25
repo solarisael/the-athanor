@@ -127,8 +127,8 @@ async fn revocation_blocks_replay_and_start_but_not_finishing_an_open_turn(
         ttl_secs: NonZeroU32::new(300).context("fixture TTL")?,
     };
     set_knock_admission(&recipient, sender.key, true).await?;
-    let knock_id = create_knock(&sender, id(1)?, &command).await?;
-    let lease = claim_knock(&recipient, Some(knock_id))
+    let knock_id = create_knock(&sender, id(1)?, &command, &mut Vec::new()).await?;
+    let lease = claim_knock(&recipient, Some(knock_id), &mut Vec::new())
         .await?
         .context("claim")?;
     let mut step = HallwayKnockStep {
@@ -137,38 +137,45 @@ async fn revocation_blocks_replay_and_start_but_not_finishing_an_open_turn(
     };
 
     set_knock_admission(&recipient, sender.key, false).await?;
-    let replay = create_knock(&sender, knock_id, &command).await;
-    let start = settle_knock(&recipient, lease.claim_token, &step).await;
+    let replay = create_knock(&sender, knock_id, &command, &mut Vec::new()).await;
+    let start = settle_knock(&recipient, lease.claim_token, &step, &mut Vec::new()).await;
     assert_eq!((replay.is_ok(), start.is_ok()), (false, false));
 
     set_knock_admission(&recipient, sender.key, true).await?;
-    assert_eq!(create_knock(&sender, knock_id, &command).await?, knock_id);
+    assert_eq!(
+        create_knock(&sender, knock_id, &command, &mut Vec::new()).await?,
+        knock_id
+    );
     command.ttl_secs = NonZeroU32::new(301).context("changed TTL")?;
-    assert!(create_knock(&sender, knock_id, &command).await.is_err());
+    assert!(
+        create_knock(&sender, knock_id, &command, &mut Vec::new())
+            .await
+            .is_err()
+    );
 
     sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='sender'")
         .execute(&pool)
         .await?;
     assert!(
-        settle_knock(&recipient, lease.claim_token, &step)
+        settle_knock(&recipient, lease.claim_token, &step, &mut Vec::new())
             .await
             .is_err()
     );
     sqlx::query("UPDATE spirits SET status='active', retired_at=NULL WHERE room='sender'")
         .execute(&pool)
         .await?;
-    settle_knock(&recipient, lease.claim_token, &step).await?;
+    settle_knock(&recipient, lease.claim_token, &step, &mut Vec::new()).await?;
     assert!(
-        settle_knock(&recipient, lease.claim_token, &step)
+        settle_knock(&recipient, lease.claim_token, &step, &mut Vec::new())
             .await
             .is_err()
     );
 
     set_knock_admission(&recipient, sender.key, false).await?;
     step.event = KnockEvent::SettleCompleted;
-    settle_knock(&recipient, lease.claim_token, &step).await?;
+    settle_knock(&recipient, lease.claim_token, &step, &mut Vec::new()).await?;
     assert!(
-        settle_knock(&recipient, lease.claim_token, &step)
+        settle_knock(&recipient, lease.claim_token, &step, &mut Vec::new())
             .await
             .is_err()
     );
@@ -195,7 +202,14 @@ async fn a_refused_request_still_sweeps_every_overdue_knock(pool: PgPool) -> Res
         prompt: NonEmptyText::parse("not admitted")?,
         ttl_secs: NonZeroU32::new(60).context("fixture TTL")?,
     };
-    assert!(create_knock(&outsider, id(2)?, &command).await.is_err());
+    let mut swept = Vec::new();
+    assert!(
+        create_knock(&outsider, id(2)?, &command, &mut swept)
+            .await
+            .is_err()
+    );
+    assert_eq!(swept.len(), 101);
+    assert!(swept.iter().all(|edge| edge.to == "expired"));
     let expired: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM hallway_knocks WHERE status='expired' AND claim_token IS NULL",
     )
@@ -228,20 +242,44 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
         ttl_secs: NonZeroU32::new(300).context("fixture TTL")?,
     };
     let knock = id(1)?;
-    assert!(create_knock(&sender, knock, &command).await.is_err());
+    assert!(
+        create_knock(&sender, knock, &command, &mut Vec::new())
+            .await
+            .is_err()
+    );
     set_knock_admission(&recipient, sender.key, true).await?;
-    assert_eq!(create_knock(&sender, knock, &command).await?, knock);
-    assert_eq!(create_knock(&sender, knock, &command).await?, knock);
+    assert_eq!(
+        create_knock(&sender, knock, &command, &mut Vec::new()).await?,
+        knock
+    );
+    assert_eq!(
+        create_knock(&sender, knock, &command, &mut Vec::new()).await?,
+        knock
+    );
     command.prompt = NonEmptyText::parse("different request")?;
-    assert!(create_knock(&sender, knock, &command).await.is_err());
+    assert!(
+        create_knock(&sender, knock, &command, &mut Vec::new())
+            .await
+            .is_err()
+    );
     set_knock_admission(&recipient, sender.key, false).await?;
-    assert!(claim_knock(&recipient, None).await?.is_none());
+    assert!(
+        claim_knock(&recipient, None, &mut Vec::new())
+            .await?
+            .is_none()
+    );
     set_knock_admission(&recipient, sender.key, true).await?;
-    assert!(claim_knock(&outsider, Some(knock)).await?.is_none());
+    assert!(
+        claim_knock(&outsider, Some(knock), &mut Vec::new())
+            .await?
+            .is_none()
+    );
 
+    let mut a = Vec::new();
+    let mut b = Vec::new();
     let (left, right) = tokio::join!(
-        claim_knock(&recipient, None),
-        claim_knock(&recipient, Some(knock))
+        claim_knock(&recipient, None, &mut a),
+        claim_knock(&recipient, Some(knock), &mut b)
     );
     let first = match (left?, right?) {
         (Some(lease), None) | (None, Some(lease)) => lease,
@@ -256,6 +294,8 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
         "UPDATE hallway_knocks SET claim_token=gen_random_uuid()",
         "UPDATE hallway_knocks SET claim_until=claim_until+interval '1 minute'",
         "UPDATE hallway_knocks SET claim_token=NULL",
+        "UPDATE hallway_knocks SET claim_until=NULL",
+        "UPDATE hallway_knocks SET claim_until=clock_timestamp()-interval '1 second'",
     ] {
         assert!(
             sqlx::query(mutation).execute(&pool).await.is_err(),
@@ -263,63 +303,74 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
         );
     }
 
-    sqlx::query("UPDATE hallway_knocks SET claim_until=clock_timestamp()-interval '1 second' WHERE knock_id=$1")
-        .bind(knock.into_inner())
-        .execute(&pool)
-        .await?;
+    let completed = HallwayKnockStep {
+        knock_id: knock,
+        event: KnockEvent::SettleFailed,
+    };
+    settle_knock(&recipient, first.claim_token, &completed, &mut Vec::new()).await?;
+    let knock = id(5)?;
+    sqlx::query("INSERT INTO hallway_knocks(knock_id,from_room,to_room,prompt,created_at,expires_at)
+        VALUES($1,'sender','recipient','expired lease',now()-interval '1 minute',now()+interval '1 minute')")
+        .bind(knock.into_inner()).execute(&pool).await?;
+    sqlx::query("UPDATE hallway_knocks SET status='claimed',claim_token=$2,claim_until=now()-interval '1 second' WHERE knock_id=$1")
+        .bind(knock.into_inner()).bind(first.claim_token.into_inner()).execute(&pool).await?;
     let mut advance = HallwayKnockStep {
         knock_id: knock,
         event: KnockEvent::SettleStarted,
     };
     assert!(
-        settle_knock(&recipient, first.claim_token, &advance)
+        settle_knock(&recipient, first.claim_token, &advance, &mut Vec::new())
             .await
             .is_err()
     );
-    let recovered = claim_knock(&recipient, None)
+    let recovered = claim_knock(&recipient, None, &mut Vec::new())
         .await?
         .context("expired lease should redeliver")?;
     assert_eq!(recovered.knock_id, knock);
     assert_ne!(recovered.claim_token, first.claim_token);
     assert!(
-        settle_knock(&recipient, first.claim_token, &advance)
+        settle_knock(&recipient, first.claim_token, &advance, &mut Vec::new())
             .await
             .is_err()
     );
     assert!(
-        settle_knock(&outsider, recovered.claim_token, &advance)
+        settle_knock(&outsider, recovered.claim_token, &advance, &mut Vec::new())
             .await
             .is_err()
     );
     advance.event = KnockEvent::SettleCompleted;
     assert!(
-        settle_knock(&recipient, recovered.claim_token, &advance)
+        settle_knock(&recipient, recovered.claim_token, &advance, &mut Vec::new())
             .await
             .is_err()
     );
     advance.event = KnockEvent::SettleStarted;
-    settle_knock(&recipient, recovered.claim_token, &advance).await?;
-    assert!(claim_knock(&recipient, Some(knock)).await?.is_none());
+    settle_knock(&recipient, recovered.claim_token, &advance, &mut Vec::new()).await?;
+    assert!(
+        claim_knock(&recipient, Some(knock), &mut Vec::new())
+            .await?
+            .is_none()
+    );
     advance.event = KnockEvent::SettleCompleted;
-    settle_knock(&recipient, recovered.claim_token, &advance).await?;
+    settle_knock(&recipient, recovered.claim_token, &advance, &mut Vec::new()).await?;
     advance.event = KnockEvent::SettleFailed;
     assert!(
-        settle_knock(&recipient, recovered.claim_token, &advance)
+        settle_knock(&recipient, recovered.claim_token, &advance, &mut Vec::new())
             .await
             .is_err()
     );
 
     command.ttl_secs = NonZeroU32::new(1).context("short exchange")?;
-    create_knock(&sender, id(2)?, &command).await?;
-    let started = create_knock(&sender, id(3)?, &command).await?;
-    let lease = claim_knock(&recipient, Some(started))
+    create_knock(&sender, id(2)?, &command, &mut Vec::new()).await?;
+    let started = create_knock(&sender, id(3)?, &command, &mut Vec::new()).await?;
+    let lease = claim_knock(&recipient, Some(started), &mut Vec::new())
         .await?
         .context("second knock")?;
     let mut advance = HallwayKnockStep {
         knock_id: started,
         event: KnockEvent::SettleStarted,
     };
-    settle_knock(&recipient, lease.claim_token, &advance).await?;
+    settle_knock(&recipient, lease.claim_token, &advance, &mut Vec::new()).await?;
     sqlx::query("SELECT pg_sleep_until(expires_at) FROM hallway_knocks WHERE knock_id=$1")
         .bind(started.into_inner())
         .execute(&pool)
@@ -327,7 +378,7 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
     assert_eq!(expire_overdue(&pool).await?.len(), 2);
     advance.event = KnockEvent::SettleCompleted;
     assert!(
-        settle_knock(&recipient, lease.claim_token, &advance)
+        settle_knock(&recipient, lease.claim_token, &advance, &mut Vec::new())
             .await
             .is_err()
     );
@@ -335,7 +386,7 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
         sqlx::query_scalar("SELECT status FROM hallway_knocks ORDER BY knock_id")
             .fetch_all(&pool)
             .await?;
-    assert_eq!(states, ["completed", "expired", "failed"]);
+    assert_eq!(states, ["failed", "expired", "failed", "completed"]);
 
     sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='recipient'")
         .execute(&pool)
@@ -345,6 +396,10 @@ async fn knocks_recover_unstarted_claims_without_allowing_stale_or_cross_room_se
             .await
             .is_err()
     );
-    assert!(create_knock(&sender, id(4)?, &command).await.is_err());
+    assert!(
+        create_knock(&sender, id(4)?, &command, &mut Vec::new())
+            .await
+            .is_err()
+    );
     Ok(())
 }

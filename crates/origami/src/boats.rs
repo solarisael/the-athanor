@@ -1,6 +1,7 @@
 use crate::{Room, sea::payload_digest};
-use anyhow::{Result, ensure};
-use hearth_ids::OperatorKey;
+use anyhow::{Result, bail};
+use chrono::{DateTime, NaiveDate, Utc};
+use hearth_ids::{OperatorKey, PositiveId, RoomKey, Sha256Hex};
 use sha2::{Digest, Sha256};
 
 pub const MEMORY_KIND: &str = "paper-boat";
@@ -10,12 +11,52 @@ pub const PAPER_BOAT_MAX_UNBOATED: i64 = 64;
 
 #[derive(sqlx::FromRow, Debug)]
 pub struct Boat {
-    pub id: i64,
-    pub outbox_id: i64,
+    #[sqlx(try_from = "i64")]
+    pub id: PositiveId,
+    #[sqlx(try_from = "i64")]
+    pub outbox_id: PositiveId,
+    #[sqlx(try_from = "String")]
+    pub room: RoomKey,
+    pub title: String,
+    pub event_date: Option<NaiveDate>,
+    #[sqlx(rename = "memory_created_at")]
+    pub created_at: DateTime<Utc>,
     pub source_path: String,
     pub body: String,
     pub operator_key: Option<String>,
-    pub digest: String,
+    #[sqlx(try_from = "String")]
+    pub digest: Sha256Hex,
+}
+
+impl Boat {
+    pub(crate) fn verify(&self) -> Result<()> {
+        if self.body.len() > PAPER_BOAT_MAX_BODY_BYTES {
+            bail!("oversize boat");
+        }
+        if self.digest.as_str() != payload_digest(self.body.as_bytes()) {
+            bail!("boat digest mismatch");
+        }
+        if self.source_path
+            != source_identity(self.room.as_str(), self.operator_key.as_deref(), &self.body)
+        {
+            bail!("boat identity mismatch");
+        }
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow, Debug)]
+pub struct UnboatedMemory {
+    #[sqlx(try_from = "i64")]
+    pub id: PositiveId,
+    pub title: String,
+    pub event_date: Option<NaiveDate>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct Tail {
+    pub records: Vec<UnboatedMemory>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -46,8 +87,12 @@ pub fn source_identity(room: &str, author: Option<&str>, body: &str) -> String {
 impl Room<'_> {
     /// Serialize before allocating ids so concurrent casts cannot invert wake order.
     pub async fn sleep(&self, body: &str, operator: Option<&OperatorKey>) -> Result<Receipt> {
-        ensure!(!body.trim().is_empty(), "empty boat");
-        ensure!(body.len() <= PAPER_BOAT_MAX_BODY_BYTES, "oversize boat");
+        if body.len() > PAPER_BOAT_MAX_BODY_BYTES {
+            bail!("oversize boat");
+        }
+        if body.trim().is_empty() {
+            bail!("empty boat");
+        }
         let room = self.key.as_str();
         let author = operator.map(OperatorKey::as_str);
         let path = source_identity(room, author, body);
@@ -85,27 +130,30 @@ impl Room<'_> {
         Ok(receipt)
     }
 
-    pub async fn wake(&self) -> Result<Boat> {
-        let boat: Boat =
-            sqlx::query_as("SELECT * FROM active_boats WHERE room=$1 ORDER BY id DESC LIMIT 1")
-                .bind(self.key.as_str())
-                .fetch_one(self.pool)
-                .await?;
-        ensure!(
-            boat.digest == payload_digest(boat.body.as_bytes()),
-            "boat digest mismatch"
-        );
-        ensure!(
-            boat.source_path
-                == source_identity(self.key.as_str(), boat.operator_key.as_deref(), &boat.body),
-            "boat identity mismatch"
-        );
+    pub async fn wake(&self) -> Result<Option<Boat>> {
+        // Bound the transfer without skipping a damaged latest boat for an older one.
+        let boat = sqlx::query_as::<_, Boat>(
+            "SELECT room,id,outbox_id,title,event_date,memory_created_at,
+            operator_key,digest,source_path,left(body,$2) AS body FROM active_boats
+            WHERE room=$1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(self.key.as_str())
+        .bind(PAPER_BOAT_MAX_BODY_BYTES as i32 + 1)
+        .fetch_optional(self.pool)
+        .await?;
+
+        if let Some(value) = &boat {
+            value.verify()?;
+        }
         Ok(boat)
     }
 
-    pub async fn unboated_tail(&self) -> Result<Vec<(i64, String)>> {
-        Ok(sqlx::query_as("SELECT id,title FROM memories WHERE room=$1 AND authority_state='active' AND kind<>$2
+    pub async fn unboated_tail(&self) -> Result<Tail> {
+        let mut records=sqlx::query_as("SELECT id,title,event_date,created_at FROM memories WHERE room=$1 AND authority_state='active' AND kind<>$2
            AND id>coalesce((SELECT max(id) FROM active_boats WHERE room=$1),0) ORDER BY id DESC LIMIT $3")
-            .bind(self.key.as_str()).bind(MEMORY_KIND).bind(PAPER_BOAT_MAX_UNBOATED).fetch_all(self.pool).await?)
+            .bind(self.key.as_str()).bind(MEMORY_KIND).bind(PAPER_BOAT_MAX_UNBOATED+1).fetch_all(self.pool).await?;
+        let truncated = records.len() > PAPER_BOAT_MAX_UNBOATED as usize;
+        records.truncate(PAPER_BOAT_MAX_UNBOATED as usize);
+        Ok(Tail { records, truncated })
     }
 }

@@ -1,7 +1,54 @@
 CREATE TABLE IF NOT EXISTS paper_boats (
   memory_id bigint PRIMARY KEY REFERENCES memories(id),
   outbox_id bigint UNIQUE NOT NULL REFERENCES crane_outbox(outbox_id),
-  source_path text UNIQUE NOT NULL
+  source_path text NOT NULL
+);
+ALTER TABLE paper_boats DROP CONSTRAINT IF EXISTS paper_boats_source_path_key;
+CREATE OR REPLACE TRIGGER paper_boats_append_only BEFORE UPDATE OR DELETE ON paper_boats
+ FOR EACH ROW EXECUTE FUNCTION athanor_reject_mutation();
+CREATE OR REPLACE TRIGGER paper_boats_no_truncate BEFORE TRUNCATE ON paper_boats
+ FOR EACH STATEMENT EXECUTE FUNCTION athanor_reject_mutation();
+
+-- The immutable receipt survives archival; only its active path reservation expires.
+CREATE TABLE IF NOT EXISTS active_boat_paths (
+  source_path text PRIMARY KEY,
+  memory_id bigint UNIQUE NOT NULL REFERENCES paper_boats(memory_id)
+);
+INSERT INTO active_boat_paths
+ SELECT b.source_path,b.memory_id FROM paper_boats b JOIN memories m ON m.id=b.memory_id
+ WHERE m.authority_state='active' ON CONFLICT(memory_id) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION reserve_boat_path() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1 FROM memories WHERE id=NEW.memory_id AND authority_state='active' FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'a new boat needs an active memory';
+  END IF;
+  INSERT INTO active_boat_paths VALUES (NEW.source_path,NEW.memory_id);
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER reserve_boat_path AFTER INSERT ON paper_boats
+ FOR EACH ROW EXECUTE FUNCTION reserve_boat_path();
+
+CREATE OR REPLACE FUNCTION release_boat_path() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM active_boat_paths WHERE memory_id=OLD.id;
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER release_boat_path AFTER UPDATE OF authority_state ON memories
+ FOR EACH ROW WHEN (OLD.authority_state='active' AND NEW.authority_state<>'active')
+ EXECUTE FUNCTION release_boat_path();
+
+ALTER TABLE crane_outbox ADD COLUMN IF NOT EXISTS available_at timestamptz NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS crane_dead_letters (
+  room text NOT NULL,
+  stream_sequence bigint NOT NULL,
+  payload_digest text NOT NULL,
+  reason text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(room,stream_sequence)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS boat_memory_room ON memories(id,room);
 CREATE TABLE IF NOT EXISTS boat_inbox (
@@ -10,7 +57,8 @@ CREATE TABLE IF NOT EXISTS boat_inbox (
   FOREIGN KEY(memory_id,room) REFERENCES memories(id,room) ON UPDATE CASCADE
 );
 CREATE OR REPLACE VIEW active_boats AS
- SELECT m.room,m.id,m.body,m.operator_key,b.source_path,b.outbox_id,c.digest,c.created_at
+ SELECT m.room,m.id,m.body,m.operator_key,b.source_path,b.outbox_id,c.digest,c.created_at,
+        m.title,m.event_date,m.created_at AS memory_created_at
  FROM paper_boats b JOIN memories m ON m.id=b.memory_id
  JOIN crane_outbox c ON c.outbox_id=b.outbox_id AND c.room=m.room AND c.record_id=m.id
  WHERE m.kind='paper-boat' AND m.authority_state='active' AND m.scope='private' AND c.lane='boat.ready';
@@ -87,8 +135,8 @@ BEGIN
             IF NEW.status <> 'claimed' OR OLD.claim_until > clock_timestamp() THEN
                 RAISE EXCEPTION 'knock claim cannot change hands';
             END IF;
-        ELSIF NEW.claim_until > OLD.claim_until THEN
-            RAISE EXCEPTION 'a lease extension requires a fresh claim';
+        ELSIF OLD.claim_until IS DISTINCT FROM NEW.claim_until THEN
+            RAISE EXCEPTION 'a lease change requires a fresh claim';
         END IF;
     END IF;
 
@@ -104,59 +152,3 @@ CREATE INDEX IF NOT EXISTS hallway_knocks_delivery ON hallway_knocks (to_room, c
 CREATE INDEX IF NOT EXISTS hallway_knocks_expiration ON hallway_knocks (expires_at, knock_id)
     WHERE status IN ('pending', 'claimed', 'started');
 
--- Orihon's append-only keys let each write check just its immediate predecessors.
-CREATE OR REPLACE FUNCTION orihon_check_unit() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.sha256 <> encode(sha256(convert_to(NEW.body, 'UTF8')), 'hex') THEN
-        RAISE EXCEPTION 'Orihon unit digest mismatch';
-    END IF;
-    IF NEW.unit_seq > 0 AND NOT EXISTS (
-        SELECT FROM orihon_units WHERE room = NEW.room AND unit_seq = NEW.unit_seq - 1
-    ) THEN
-        RAISE EXCEPTION 'missing previous Orihon unit';
-    END IF;
-    RETURN NEW;
-END $$;
-
-CREATE OR REPLACE TRIGGER orihon_unit_source BEFORE INSERT ON orihon_units
-    FOR EACH ROW EXECUTE FUNCTION orihon_check_unit();
-
-CREATE OR REPLACE FUNCTION orihon_source(book text, depth smallint, lo bigint, hi bigint)
-RETURNS text LANGUAGE plpgsql AS $$
-DECLARE
-    width bigint := 1::bigint << depth;
-    middle bigint;
-BEGIN
-    IF depth NOT BETWEEN 0 AND 62 OR lo % width <> 0 OR hi - lo <> width - 1 THEN
-        RAISE EXCEPTION 'invalid Orihon span';
-    END IF;
-    IF depth = 0 THEN
-        RETURN (SELECT sha256 FROM orihon_units WHERE room = book AND unit_seq = lo);
-    END IF;
-
-    middle := lo + width / 2;
-    RETURN (
-        SELECT encode(sha256(convert_to(l.sha256 || ':' || r.sha256, 'UTF8')), 'hex')
-        FROM orihon_nodes l JOIN orihon_nodes r USING (room, level)
-        WHERE l.room = book AND l.level = depth - 1
-          AND l.start_seq = lo AND l.end_seq = middle - 1
-          AND r.start_seq = middle AND r.end_seq = hi
-    );
-END $$;
-
-CREATE OR REPLACE FUNCTION orihon_check_node() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    source text := orihon_source(NEW.room, NEW.level, NEW.start_seq, NEW.end_seq);
-    idx bigint := NEW.start_seq >> NEW.level;
-    body_hash text := encode(sha256(convert_to(NEW.summary, 'UTF8')), 'hex');
-    identity_text text := NEW.level || ':' || idx || ':' || source || ':' || body_hash;
-BEGIN
-    IF octet_length(NEW.summary) NOT BETWEEN 1 AND 16384 OR
-       NEW.sha256 IS DISTINCT FROM encode(sha256(convert_to(identity_text, 'UTF8')), 'hex') THEN
-        RAISE EXCEPTION 'Orihon node does not match its sources and summary';
-    END IF;
-    RETURN NEW;
-END $$;
-
-CREATE OR REPLACE TRIGGER orihon_node_sources BEFORE INSERT ON orihon_nodes
-    FOR EACH ROW EXECUTE FUNCTION orihon_check_node();

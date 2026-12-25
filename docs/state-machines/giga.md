@@ -8,6 +8,10 @@
 - A claim moves `pending` to `leased` and opens one attempt. Settlement checks the room, attempt, nonce and expiry under lock and checks the lease again after candidate insertion. Retry or expiry returns work to `pending` until the fifth attempt. `done` and `dead_letter` are terminal; there is no replay edge.
 - Candidates commit with completion and cite only captured sources, never Recall context. Evidence and candidate text cannot be rewritten. A `pending` or `curio` candidate may be dismissed or promoted. Only `Store::promote` commits the review, audit and exact room-scoped memory or lesson together.
 - Use `akasha::remember::insert` or `lessons::store::write` on the supplied connection. A nested savepoint has a different transaction ID. Private memories require an authenticated operator so Recall can return them.
+- The Host sets the classification deadline when constructing `RoomWorker`. Claims and runs report queue transitions in order, including recovery without a new lease.
+- `Scope::Room` limits health, candidate pages and maintenance to one room. Only an authorized Host may use `Scope::All`. Filter candidates by review state before pagination. `list_purgable` lists terminal IDs without candidates; `maintain` checks them again.
+- Health counts retained captures. Backlog includes pending and leased events. Oldest age is in seconds. The failure streak counts dead letters after the last completion in settlement timestamp and event ID order.
+- Promotion records the authenticated operator on the audit before the writer runs. Both the target insert and the deferred check require that exact operator for a private memory.
 - Only a `running` worker may claim. The Host owns scheduling, authorization and the classifier binding. Dropping a run leaves any unsettled lease for expiry and recovery.
 
 ## Legacy census

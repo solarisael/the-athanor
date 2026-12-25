@@ -79,7 +79,18 @@ async fn firing_is_project_bound_and_serializes_same_session(
     assert_eq!(specific.fired[0].lesson.id, ids[1]);
     let next = match_and_record(&pool, &alpha, "new", None, &surfaces[1..]).await?;
     assert_eq!(next.fired[0].fires, 2);
-    let other = match_and_record(&pool, &beta, "shared", None, &surfaces).await?;
+    let mut reader = pool.begin().await?;
+    sqlx::query("SELECT id FROM lessons WHERE id = $1 FOR SHARE")
+        .bind(ids[0])
+        .execute(&mut *reader)
+        .await?;
+    let other = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        match_and_record(&pool, &beta, "shared", None, &surfaces),
+    )
+    .await
+    .expect("a shared lesson reader must not block another room")?;
+    reader.rollback().await?;
     assert_eq!(
         other
             .fired
@@ -94,27 +105,51 @@ async fn firing_is_project_bound_and_serializes_same_session(
         repeat_cooldown_secs: std::num::NonZeroU32::new(60),
         ..spec
     };
+    let revision = || {
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM lessons WHERE id = $1").bind(id.get())
+    };
+    let previous = revision().fetch_one(&pool).await?;
     store::set_trigger(&pool, &house, id, Some(&timed)).await?;
+    assert!(revision().fetch_one(&pool).await? > previous);
     assert!(
         match_and_record(&pool, &alpha, "new", None, &surfaces)
             .await?
             .fired
             .is_empty()
     );
-    sqlx::query("UPDATE lesson_trigger_events SET fired_at = fired_at - interval '2 minutes' WHERE session_id = 'new'").execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO lesson_trigger_events
+            (lesson_id, room, session_id, fired_at, surface, pattern_kind, matched_pattern, urgency)
+         VALUES ($1, 'alpha', 'elapsed', clock_timestamp() - interval '2 minutes',
+                 'prose', 'regex', 'forbidden', 'block')",
+    )
+    .bind(id.get())
+    .execute(&pool)
+    .await?;
+    let repeat = match_and_record(&pool, &alpha, "elapsed", None, &surfaces).await?;
+    assert_eq!(repeat.fired[0].fires, 4);
+
+    for mutation in [
+        "UPDATE lesson_trigger_events SET urgency = 'remind'",
+        "DELETE FROM lesson_trigger_events",
+        "TRUNCATE lesson_trigger_events",
+    ] {
+        let err = sqlx::query(mutation).execute(&pool).await.unwrap_err();
+        assert!(err.to_string().contains("append-only"), "{err}");
+    }
+    let err = store::delete(&pool, &house, id).await.unwrap_err();
     assert_eq!(
-        match_and_record(&pool, &alpha, "new", None, &surfaces)
-            .await?
-            .fired[0]
-            .fires,
-        3
+        err.as_database_error().unwrap().constraint(),
+        Some("lesson_trigger_events_lesson_id_fkey"),
+        "{err}"
     );
-    store::delete(&pool, &house, id).await?;
-    let remaining: Vec<i64> =
-        sqlx::query_scalar("SELECT lesson_id FROM lesson_trigger_events ORDER BY lesson_id")
-            .fetch_all(&pool)
-            .await?;
-    assert_eq!(remaining, ids[1..]);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lesson_trigger_events WHERE lesson_id = $1 AND room = 'alpha'",
+    )
+    .bind(id.get())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(remaining, 4);
     Ok(())
 }
 

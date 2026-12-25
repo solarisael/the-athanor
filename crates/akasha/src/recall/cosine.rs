@@ -22,7 +22,8 @@ pub(super) async fn score(
         "SELECT e.memory_id, e.embedding FROM akasha_embeddings e
          JOIN akasha_recallable($1,$2) v ON v.id=e.memory_id
          WHERE e.model=$3 AND cardinality(e.embedding)=$4 AND array_ndims(e.embedding)=1
-           AND array_lower(e.embedding,1)=1 AND array_position(e.embedding,NULL) IS NULL",
+           AND array_lower(e.embedding,1)=1
+           AND CASE WHEN array_ndims(e.embedding)=1 THEN array_position(e.embedding,NULL) IS NULL ELSE false END",
     )
     .bind(actor.room.as_str())
     .bind(actor.operator.as_str())

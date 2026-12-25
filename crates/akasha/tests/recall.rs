@@ -290,12 +290,13 @@ async fn semantic_search_reads_committed_body_bound_passage_only_in_scope(
     sqlx::raw_sql(
         "WITH invalid AS (
         INSERT INTO memories(room,operator_key,title,body)
-        SELECT 'study','reader',i::text,'Orchard' FROM generate_series(1,7) i RETURNING id,title
+        SELECT 'study','reader',i::text,'Orchard' FROM generate_series(1,9) i RETURNING id,title
     ) INSERT INTO akasha_embeddings(memory_id,model,embedding)
       SELECT id, CASE WHEN title='1' THEN 'other' ELSE 'test:latest' END,
         CASE title WHEN '1' THEN '{3,4}' WHEN '2' THEN '{3,4,5}' WHEN '3' THEN '{0,0}'
                    WHEN '4' THEN '{NaN,4}' WHEN '5' THEN '{3,Infinity}'
-                   WHEN '6' THEN '{3,NULL}' ELSE '{-3,-4}' END::real[] FROM invalid",
+                   WHEN '6' THEN '{3,NULL}' WHEN '7' THEN '{-3,-4}'
+                   WHEN '8' THEN '{{1,2},{3,4}}' ELSE '[0:1]={3,4}' END::real[] FROM invalid",
     )
     .execute(&pool)
     .await?;

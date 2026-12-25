@@ -4,7 +4,7 @@ mod knocks;
 
 use crate::{
     PgHouse,
-    failure_map::{refuse, storage},
+    failure_map::{inactive_spirit, refuse, storage},
 };
 use chrono::{DateTime, Utc};
 use hearth::{
@@ -99,7 +99,10 @@ async fn review(house: &PgHouse, command: &GigaReviewCommand) -> Reply {
     let review = giga::Store::new(house.pool.clone())
         .review(&house.identity.room, command)
         .await
-        .map_err(storage)?;
+        .map_err(|error| match error {
+            giga::Error::InactiveSpirit => inactive_spirit(),
+            other => storage(other),
+        })?;
     house
         .record(std::slice::from_ref(&review.transition))
         .await?;
@@ -126,7 +129,10 @@ async fn record_cast(
     };
     let stored = spells::record_cast(&house.pool, &house.identity.room, cast, evidence)
         .await
-        .map_err(storage)?;
+        .map_err(|error| match error {
+            spells::Error::InactiveSpirit => inactive_spirit(),
+            other => storage(other),
+        })?;
 
     // The ledger returns the verified decision, not the transition it checked.
     let event = gate::decision_to_event(stored.receipt.decision);

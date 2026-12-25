@@ -3,6 +3,7 @@ use std::{collections::HashSet, future::Future, num::NonZeroU16};
 use hearth::machines::{
     StateAtom, Transition,
     giga::{GigaReviewEvent as Event, GigaReviewState as State, step_review},
+    spirits::SpiritLifecycle,
 };
 use hearth_ids::{NonEmptyText, OperatorKey, PositiveId, RoomKey};
 use protocol::commands::{memory::LessonWrite, planes::GigaReviewCommand};
@@ -97,6 +98,13 @@ AND ($4::text IS NULL OR review_state=$4)
             return Err(Error::PromotionRequired);
         }
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND status=$2 FOR SHARE")
+            .bind(room.as_str())
+            .bind(SpiritLifecycle::Active.as_str())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::InactiveSpirit)?;
+
         let review = move_review(
             &mut tx,
             room,

@@ -122,7 +122,8 @@ impl PgHouse {
                 Ok(R::OrihonModeSet { mode: request.mode })
             }
             _ => {
-                Self::require_active_spirit(&self.pool, &actor).await?;
+                // Admission only. The organ owns the lock through its write.
+                Self::require_active_spirit(&self.pool, &actor, false).await?;
                 planes::execute(self, frame).await
             }
         }
@@ -131,7 +132,7 @@ impl PgHouse {
     /// Lock the active operator binding for writes whose stores only take a room key.
     pub(crate) async fn begin(&self, actor: &Actor) -> F<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await.map_err(sql)?;
-        Self::require_active_spirit(&mut *tx, actor).await?;
+        Self::require_active_spirit(&mut *tx, actor, true).await?;
 
         Ok(tx)
     }
@@ -139,23 +140,22 @@ impl PgHouse {
     async fn require_active_spirit(
         db: impl sqlx::Executor<'_, Database = Postgres>,
         actor: &Actor,
+        lock: bool,
     ) -> F<()> {
-        sqlx::query(
-            "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE",
-        )
-        .bind(actor.room.as_str())
-        .bind(actor.operator.as_str())
-        .bind(SpiritLifecycle::Active.as_str())
-        .fetch_optional(db)
-        .await
-        .map_err(sql)?
-        .ok_or_else(|| {
-            refuse(
-                FailureClass::Forbidden,
-                "active_spirit_required",
-                "This operator has no active spirit in the room.",
-            )
-        })?;
+        let statement = if lock {
+            "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE"
+        } else {
+            "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3"
+        };
+
+        sqlx::query(statement)
+            .bind(actor.room.as_str())
+            .bind(actor.operator.as_str())
+            .bind(SpiritLifecycle::Active.as_str())
+            .fetch_optional(db)
+            .await
+            .map_err(sql)?
+            .ok_or_else(failure_map::inactive_spirit)?;
 
         Ok(())
     }

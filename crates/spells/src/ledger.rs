@@ -8,6 +8,7 @@ use hearth::machines::{
         CastDecision, CastDecisionInput, CastPhase, decision_to_event, evaluate_cast,
         evaluate_ratchet, step_cast,
     },
+    spirits::SpiritLifecycle,
 };
 use hearth_ids::{CommonsOrRoomKey, RoomKey, Slug};
 use protocol::commands::runtime::SpellCastRecord;
@@ -20,10 +21,18 @@ pub async fn record_cast(
     cast: &SpellCastRecord,
     evidence: CastEvidence,
 ) -> Result<StoredCast, Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND status=$2 FOR SHARE")
+        .bind(room.as_str())
+        .bind(SpiritLifecycle::Active.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::InactiveSpirit)?;
+
     let policy: CastPolicy = sqlx::query_as("SELECT * FROM spell_cast_policy($1, $2)")
         .bind(room.as_str())
         .bind(cast.spell_id().as_str())
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Invalid("spell not registered in this room"))?;
 
@@ -34,7 +43,7 @@ pub async fn record_cast(
         decision,
     };
 
-    Ok(sqlx::query_as(
+    let stored = sqlx::query_as(
         "INSERT INTO spell_casts
             (cast_id, room, spell_id, honesty, phase, bounces, target_digest, registry_scope, receipt)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -49,8 +58,11 @@ pub async fn record_cast(
     .bind(cast.target_digest().as_str())
     .bind(&receipt.policy.registry_scope)
     .bind(Json(&receipt))
-    .fetch_one(pool)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(stored)
 }
 
 fn check_cast(

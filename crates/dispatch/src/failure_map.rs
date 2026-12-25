@@ -7,6 +7,14 @@ pub(crate) fn refuse(class: FailureClass, code: &'static str, message: &'static 
     Failure::new(class, code, "dispatch", message)
 }
 
+pub(crate) fn inactive_spirit() -> Failure {
+    refuse(
+        FailureClass::Forbidden,
+        "active_spirit_required",
+        "This operator has no active spirit in the room.",
+    )
+}
+
 #[track_caller]
 pub(crate) fn storage(_: impl std::fmt::Debug) -> Failure {
     refuse(

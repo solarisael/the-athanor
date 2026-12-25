@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub enum Error {
+    InactiveSpirit,
     SpellDisabled,
     Invalid(&'static str),
     Database(sqlx::Error),
@@ -24,6 +25,7 @@ impl From<sqlx::Error> for Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InactiveSpirit => f.write_str("the room has no active spirit"),
             Self::SpellDisabled => f.write_str("spell is disabled in this room"),
             Self::Invalid(message) => f.write_str(message),
             Self::Database(_) => f.write_str("spell storage operation failed"),
@@ -34,7 +36,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Invalid(_) | Self::SpellDisabled => None,
+            Self::Invalid(_) | Self::SpellDisabled | Self::InactiveSpirit => None,
             Self::Database(error) => Some(error),
         }
     }

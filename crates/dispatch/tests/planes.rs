@@ -60,9 +60,44 @@ async fn reject_retired(
     east: &HouseBackend,
     request: &ClientEnvelope,
 ) -> Result<()> {
+    let mut retirement = pool.begin().await?;
+    let owner: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM spirits WHERE room='east' FOR UPDATE")
+            .fetch_one(&mut *retirement)
+            .await?;
     sqlx::query("UPDATE spirits SET status='retired', retired_at=now() WHERE room='east'")
-        .execute(pool)
+        .execute(&mut *retirement)
         .await?;
+
+    // Admission sees the last committed row. Observe the actual organ lock
+    // wait, not a sleep, a dispatch preflight lock or a foreign-key check.
+    let write = east.execute(request);
+    tokio::pin!(write);
+    let blocked = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING(pid)
+                 WHERE datname=current_database() AND xact_start < query_start
+                 AND relation='spirits'::regclass AND mode='RowShareLock' AND granted
+                 AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(owner)
+            .fetch_one(pool)
+            .await?;
+
+            if waiting {
+                return Ok::<_, sqlx::Error>(());
+            }
+
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        result = &mut write => bail!("write completed before retirement: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), blocked) => result??,
+    }
+    retirement.commit().await?;
+    assert_eq!(write.await.unwrap_err().class(), FailureClass::Forbidden);
 
     assert_eq!(
         east.execute(request).await.unwrap_err().class(),

@@ -14,6 +14,7 @@ pub use worker::{Classifier, ClassifierFailure, RecallReader, RoomWorker, RunOut
 
 #[derive(Debug)]
 pub enum Error {
+    InactiveSpirit,
     Storage(sqlx::Error),
     InvalidInput,
     CaptureConflict,

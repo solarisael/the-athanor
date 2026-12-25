@@ -309,7 +309,7 @@ mod platform {
         create_new_console: bool,
     ) -> io::Result<InteractiveChild> {
         let command = &command.command;
-        let application = nul_terminated(command.get_program(), "program")?;
+        let application = application_name(command.get_program())?;
         let mut command_line = command_line(command)?;
         let environment = environment_block(command)?;
         let current_dir = command
@@ -335,7 +335,7 @@ mod platform {
             };
         let created = unsafe {
             CreateProcessW(
-                application.as_ptr(),
+                application.as_ref().map_or(null(), |name| name.as_ptr()),
                 command_line.as_mut_ptr(),
                 null(),
                 null(),
@@ -377,6 +377,30 @@ mod platform {
                 status: None,
             },
         })
+    }
+
+    fn application_name(program: &OsStr) -> io::Result<Option<Vec<u16>>> {
+        let bytes = program.as_encoded_bytes();
+
+        if bytes.is_empty() || bytes.contains(&b'"') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid program",
+            ));
+        }
+
+        // Only a null application name enables Windows' native PATH and
+        // .exe search. Keep explicit paths pinned, including drive-relative ones.
+        if !bytes.iter().any(|b| matches!(b, b'/' | b'\\' | b':')) {
+            return Ok(None);
+        }
+
+        let mut path = std::path::PathBuf::from(program);
+        if path.extension().is_none() {
+            path.set_extension("exe");
+        }
+
+        nul_terminated(path.as_os_str(), "program").map(Some)
     }
 
     fn command_line(command: &std::process::Command) -> io::Result<Vec<u16>> {
@@ -430,7 +454,8 @@ mod platform {
         for (key, value) in command.get_envs() {
             let units = wide(key, "environment key")?;
 
-            if units.is_empty() || units.contains(&EQUALS) {
+            // cmd.exe includes hidden entries such as =C:=C:\work.
+            if units.is_empty() || units == [EQUALS] || units[1..].contains(&EQUALS) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "invalid environment key",
@@ -447,6 +472,48 @@ mod platform {
         }
         block.push(0);
         Ok(Some(block))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn hidden_keys_preserve_the_initial_equals_only() -> io::Result<()> {
+            for key in ["=C:", "=D:", "=ExitCode", "=::"] {
+                let mut command = std::process::Command::new("cmd");
+                command.env(key, "a=b");
+                let expected: Vec<_> = format!("{key}=a=b\0\0").encode_utf16().collect();
+                assert_eq!(environment_block(&command)?, Some(expected));
+            }
+
+            for key in ["", "=", "FOO=BAR", "=C:=", "x\0y"] {
+                let mut command = std::process::Command::new("cmd");
+                command.env(key, "value");
+                assert!(
+                    matches!(environment_block(&command), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+                );
+            }
+
+            Ok(())
+        }
+
+        #[test]
+        fn launches_bare_and_explicit_extensionless_commands() -> io::Result<()> {
+            let system = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+            let explicit = std::path::Path::new(&system).join("System32").join("cmd");
+
+            for program in [OsStr::new("cmd"), explicit.as_os_str()] {
+                let mut child = super::super::JobOwnedCommand::new(program)
+                    .env("SystemRoot", &system)
+                    .env("=ExitCode", "0")
+                    .args(["/d", "/c", "exit", "37"])
+                    .spawn()?;
+                assert_eq!(child.wait()?.code(), Some(37));
+            }
+
+            Ok(())
+        }
     }
 
     fn nul_terminated(value: &OsStr, field: &str) -> io::Result<Vec<u16>> {

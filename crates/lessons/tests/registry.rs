@@ -2,7 +2,7 @@ use hearth_ids::{CommonsOrRoomKey, PositiveId, Slug};
 use lessons::store::{self, Family};
 use lessons::triggers::{Match, Outcome, Surface, TriggerScope, TriggerSpec};
 use protocol::commands::{
-    commons::{LessonFamily, LessonGuard, LessonPatch, LessonUpdate, LessonsQuery},
+    commons::{LessonFamily, LessonGuard, LessonPatch, LessonUpdate, LessonsQuery, ToolName},
     memory::LessonWrite,
 };
 use serde_json::{Value, json};
@@ -321,7 +321,7 @@ async fn trigger_survives_rewrite_and_cannot_cross_scope(
         condition: vec!["do-not-copy".into()],
         ast_condition: vec!["danger($A)".into()],
         trigger_scope: vec![TriggerScope::NamedTool(
-            hearth_ids::NonEmptyText::parse("edit").unwrap(),
+            ToolName::try_from("edit".to_owned()).unwrap(),
         )],
         ..TriggerSpec::default()
     };

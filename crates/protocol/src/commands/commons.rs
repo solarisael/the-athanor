@@ -1,7 +1,8 @@
 //! Shared House surfaces: Hallway access and reading, and the lesson registry.
 
 use hearth_ids::{
-    CommonsOrRoomKey, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug, UuidLower,
+    CommonsOrRoomKey, DomainError, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug,
+    UuidLower,
 };
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
@@ -124,32 +125,49 @@ pub struct LessonPatch {
     pub trigger: Option<LessonTrigger>,
 }
 
+/// A harness tool name matching `^[a-z][a-z0-9_-]{0,63}$`. The wire spelling is
+/// never trimmed, so stray whitespace is refused instead of repaired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ToolName(String);
+
+impl ToolName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ToolName {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let valid = value.len() <= 64
+            && value.starts_with(|c: char| c.is_ascii_lowercase())
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+
+        if !valid {
+            return Err(DomainError::InvalidIdentifier {
+                kind: "tool name",
+                reason: "must match ^[a-z][a-z0-9_-]{0,63}$",
+            });
+        }
+
+        Ok(Self(value))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TriggerScope {
     Text,
     Tool,
-    NamedTool(NonEmptyText<64>),
+    NamedTool(ToolName),
     NamedToolPath {
-        tool: NonEmptyText<64>,
+        tool: ToolName,
         glob: NonEmptyText<256>,
     },
-}
-
-impl TriggerScope {
-    /// Tool identifiers allow underscores, unlike registry slugs. Check the
-    /// wire spelling before compiling either kind of named scope.
-    pub fn checked_tool_name(name: &NonEmptyText<64>) -> Result<&str, &'static str> {
-        let bytes = name.as_str().as_bytes();
-        if !bytes[0].is_ascii_lowercase()
-            || !bytes
-                .iter()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
-        {
-            return Err("invalid trigger tool name");
-        }
-        Ok(name.as_str())
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

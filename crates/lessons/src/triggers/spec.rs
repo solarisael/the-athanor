@@ -1,6 +1,6 @@
 use ast_grep_core::Pattern;
 use ast_grep_language::SupportLang::{self, JavaScript, Python, Rust, Tsx, TypeScript};
-use globset::{Glob, GlobMatcher};
+use globset::{GlobBuilder, GlobMatcher};
 use hearth_ids::Slug;
 use protocol::commands::commons::LessonTrigger;
 pub use protocol::commands::commons::{TriggerScope, Urgency};
@@ -113,10 +113,13 @@ impl<'a> Scope<'a> {
         Ok(match scope {
             Text => Self::Text,
             Tool => Self::Tool,
-            NamedTool(tool) => Self::Named(TriggerScope::checked_tool_name(tool)?),
+            NamedTool(tool) => Self::Named(tool.as_str()),
             NamedToolPath { tool, glob } => Self::Path(
-                TriggerScope::checked_tool_name(tool)?,
-                Glob::new(glob.as_str())
+                tool.as_str(),
+                // Candidate paths use `/` on every platform, so `\` always escapes.
+                GlobBuilder::new(glob.as_str())
+                    .backslash_escape(true)
+                    .build()
                     .map_err(|_| "invalid trigger path glob")?
                     .compile_matcher(),
             ),

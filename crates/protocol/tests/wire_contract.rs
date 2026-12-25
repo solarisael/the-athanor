@@ -14,6 +14,7 @@ use hearth_ids::{
 };
 use protocol::{
     commands::{
+        commons::TriggerScope,
         hallway::{HallwayKnockCreate, HallwayKnockStep, HallwayPost},
         memory::{AmendMemory, CanonWrite, LessonWrite, RecallQuery, RememberWrite},
         planes::{DocketAction, GigaReviewCommand, RestartAction},
@@ -223,6 +224,37 @@ fn unknown_fields_and_illegal_wire_states_are_rejected() {
         0,
         Sha256Hex::parse("a".repeat(64)).unwrap(),
     ).is_err());
+}
+
+#[test]
+fn trigger_tool_names_are_checked_without_trimming() {
+    let longest = "a".repeat(64);
+    let too_long = "a".repeat(65);
+    let cases = [
+        ("ast_grep-2", true),
+        (longest.as_str(), true),
+        (too_long.as_str(), false),
+        ("", false),
+        ("2edit", false),
+        ("edit\n", false),
+        ("\u{a0}edit", false),
+        ("edit\u{a0}", false),
+    ];
+
+    for (name, accepted) in cases {
+        for wire in [
+            serde_json::json!({"named_tool": name}),
+            serde_json::json!({"named_tool_path": {"tool": name, "glob": "src/*.rs"}}),
+        ] {
+            match serde_json::from_value::<TriggerScope>(wire.clone()) {
+                Ok(scope) => {
+                    assert!(accepted, "accepted {wire}");
+                    assert_eq!(serde_json::to_value(scope).unwrap(), wire);
+                }
+                Err(error) => assert!(!accepted, "refused {wire}: {error}"),
+            }
+        }
+    }
 }
 
 #[test]

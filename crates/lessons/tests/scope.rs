@@ -238,8 +238,16 @@ fn tool_names_admit_underscores_and_match_exactly() {
 }
 
 #[test]
-fn invalid_tool_names_are_refused_at_compile() {
+fn invalid_tool_names_are_refused_at_decode() {
+    let too_long = "a".repeat(65);
+
     for name in [
+        "",
+        " edit",
+        "edit ",
+        "edit\n",
+        "edit\u{a0}",
+        "\u{a0}edit",
         "Edit",
         "eDit",
         "edit write",
@@ -253,39 +261,25 @@ fn invalid_tool_names_are_refused_at_compile() {
         "edit.write",
         "tool:edit",
         "edit(**/*.rs)",
+        too_long.as_str(),
     ] {
         for scope in [json!({"named_tool": name}), path_scope(name, "**/*.rs")] {
-            assert!(
-                scoped(json!([scope])).compile().is_err(),
-                "accepted {scope}"
+            let decoded = serde_json::from_value::<TriggerSpec>(
+                json!({"condition": ["danger"], "trigger_scope": [&scope]}),
             );
-            assert!(
-                scoped(json!(["tool", {"named_tool": "edit"}, scope]))
-                    .compile()
-                    .is_err(),
-                "accepted {scope} behind valid scopes"
-            );
+            assert!(decoded.is_err(), "decoded {scope}");
         }
-    }
-
-    let too_long = "a".repeat(65);
-    for scope in [
-        json!({"named_tool": too_long}),
-        path_scope(&too_long, "**/*.rs"),
-    ] {
-        let decoded = serde_json::from_value::<TriggerSpec>(
-            json!({"condition": ["danger"], "trigger_scope": [scope]}),
-        );
-        assert!(
-            !decoded.is_ok_and(|spec| spec.compile().is_ok()),
-            "accepted a 65-character tool name"
-        );
     }
 }
 
 #[test]
 fn path_globs_admit_only_matching_paths() {
-    let cases: [(&str, &[&str], &[&str]); 5] = [
+    let cases: [(&str, &[&str], &[&str]); 6] = [
+        (
+            r"**/\*.rs",
+            &["*.rs", "/repo/src/*.rs", r"C:\repo\src\*.rs"],
+            &["a.rs", "/repo/src/a.rs", r"C:\repo\src\a.rs"],
+        ),
         (
             "**/*.wgsl",
             &[
@@ -496,11 +490,13 @@ async fn stored_path_scopes_fire_and_refused_ones_leave_the_trigger_intact(
         .await?
         .unwrap();
 
-    for refused in [path_scope("Edit", "**/*.rs"), path_scope("edit", "**/[")] {
-        let result = store::set_trigger(&pool, &scope, id, Some(&scoped(json!([refused])))).await;
+    // Invalid tool names cannot reach the store: they never decode.
+    for glob in ["**/[", r"**/*.rs\"] {
+        let refused = scoped(json!([path_scope("edit", glob)]));
+        let result = store::set_trigger(&pool, &scope, id, Some(&refused)).await;
         assert!(
             matches!(result, Err(lessons::Error::InvalidInput(_))),
-            "stored {refused}"
+            "stored {glob:?}"
         );
     }
 

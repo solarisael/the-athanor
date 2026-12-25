@@ -1,0 +1,26 @@
+[package]
+name = "origami"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+async-nats = { version = "=0.50.0", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
+chrono.workspace = true
+futures-util = "0.3"
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+hmac = "0.12"
+protocol = { path = "../protocol" }
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+sqlx.workspace = true
+tempfile = "3"
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }

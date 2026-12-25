@@ -1,10 +1,6 @@
 [workspace]
 resolver = "2"
-members = [
-    "crates/hearth-ids",
-    "crates/hearth",
-    "crates/protocol",
-]
+members = ["crates/*"]
 default-members = ["crates/*"]
 
 [workspace.package]
@@ -13,6 +9,8 @@ license = "Apache-2.0"
 version = "0.1.0"
 
 [workspace.dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "json", "uuid", "derive"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }
 chrono = { version = "0.4", default-features = false, features = ["alloc", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

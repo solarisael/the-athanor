@@ -1,0 +1,17 @@
+[package]
+name = "insula"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+sqlx.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }

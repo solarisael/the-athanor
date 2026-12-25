@@ -1,0 +1,24 @@
+[package]
+name = "lessons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+serde.workspace = true
+sqlx.workspace = true
+regex = "1"
+ast-grep-core = "=0.45.1"
+ast-grep-language = { version = "=0.45.1", default-features = false, features = [
+    "tree-sitter-rust",
+    "tree-sitter-typescript",
+    "tree-sitter-javascript",
+    "tree-sitter-python",
+] }
+
+[dev-dependencies]
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+tokio.workspace = true

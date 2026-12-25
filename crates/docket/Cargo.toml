@@ -1,0 +1,15 @@
+[package]
+name = "docket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+sqlx.workspace = true
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+tokio.workspace = true

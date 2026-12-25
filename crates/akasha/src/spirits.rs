@@ -1,0 +1,92 @@
+use crate::{Actor, Error};
+use hearth::machines::{
+    StateAtom,
+    spirits::{self, SpiritLifecycle},
+};
+use hearth_ids::{NonEmptyText, Slug};
+use protocol::commands::runtime::SpiritStep;
+use sqlx::{PgPool, Postgres, Transaction};
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct Spirit {
+    pub room: String,
+    pub spirit_name: String,
+    pub operator_key: String,
+    pub status: String,
+}
+
+#[must_use = "dropping rolls back the registry change"]
+pub struct PendingSpirit {
+    tx: Transaction<'static, Postgres>,
+    record: Spirit,
+}
+impl PendingSpirit {
+    pub fn record(&self) -> &Spirit {
+        &self.record
+    }
+    pub async fn commit(mut self) -> Result<Spirit, Error> {
+        sqlx::query("SELECT pg_notify('athanor_spirits',$1)")
+            .bind(&self.record.room)
+            .execute(&mut *self.tx)
+            .await?;
+        self.tx.commit().await?;
+        Ok(self.record)
+    }
+}
+
+pub async fn active_spirits(pool: &PgPool) -> Result<Vec<Spirit>, Error> {
+    Ok(sqlx::query_as("SELECT room,spirit_name,operator_key,status FROM spirits WHERE status='active' ORDER BY room").fetch_all(pool).await?)
+}
+
+pub async fn begin_summon(
+    pool: &PgPool,
+    actor: &Actor,
+    name: &NonEmptyText<160>,
+) -> Result<PendingSpirit, Error> {
+    let mut tx = pool.begin().await?;
+    let record=sqlx::query_as("INSERT INTO spirits(room,operator_key,spirit_name) VALUES($1,$2,$3) RETURNING room,operator_key,spirit_name,status")
+ .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(name.as_str()).fetch_one(&mut *tx).await?;
+    Ok(PendingSpirit { tx, record })
+}
+
+pub async fn begin_step(
+    pool: &PgPool,
+    actor: &Actor,
+    step: &SpiritStep,
+) -> Result<PendingSpirit, Error> {
+    if step.target_room != actor.room {
+        return Err(Error::Refused("wrong room"));
+    }
+    let mut tx = pool.begin().await?;
+    let room = actor.room.as_str();
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM spirits WHERE room=$1 AND operator_key=$2 FOR UPDATE",
+    )
+    .bind(room)
+    .bind(actor.operator.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    let from = SpiritLifecycle::parse(&status).ok_or(Error::Refused("unknown spirit status"))?;
+    let (to, _) = spirits::step(room, from, step.event)
+        .map_err(|_| Error::Refused("illegal spirit transition"))?;
+    let record=sqlx::query_as("UPDATE spirits SET status=$2,retired_at=CASE WHEN $2='retired' THEN now() END WHERE room=$1 RETURNING room,operator_key,spirit_name,status").bind(room).bind(to.as_str()).fetch_one(&mut *tx).await?;
+    Ok(PendingSpirit { tx, record })
+}
+
+pub async fn append_text(
+    pool: &PgPool,
+    actor: &Actor,
+    kind: &Slug,
+    body: &NonEmptyText<65536>,
+) -> Result<String, Error> {
+    Ok(sqlx::query_scalar("INSERT INTO spirit_texts(room,doc_kind,body,sha256) SELECT room,$3,$4,encode(digest($4::text,'sha256'),'hex') FROM spirits WHERE room=$1 AND operator_key=$2 AND status='active' FOR SHARE RETURNING sha256")
+ .bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(kind.as_str()).bind(body.as_str()).fetch_one(pool).await?)
+}
+
+pub async fn latest_text(
+    pool: &PgPool,
+    actor: &Actor,
+    kind: &Slug,
+) -> Result<Option<String>, Error> {
+    Ok(sqlx::query_scalar("SELECT body FROM spirit_texts JOIN spirits USING(room) WHERE room=$1 AND operator_key=$2 AND doc_kind=$3 ORDER BY id DESC LIMIT 1").bind(actor.room.as_str()).bind(actor.operator.as_str()).bind(kind.as_str()).fetch_optional(pool).await?)
+}

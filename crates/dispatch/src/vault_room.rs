@@ -4,7 +4,7 @@ use crate::{
     failure_map::{refuse, storage, vault},
 };
 use hearth_ids::{CommonsOrRoomKey, VisibilityScope};
-use protocol::commands::{library, research};
+use protocol::commands::library;
 use protocol::{
     ClientCommand as C, FailureClass, RecallHit, ServerResponse as R,
     commands::memory::{RecallQuery, RememberWrite},
@@ -23,7 +23,7 @@ pub struct VaultHouse {
     pub(crate) identity: RoomIdentity,
     notes: vault::VaultHouse,
     modes: Arc<recording::ModeLog>,
-    archive: orihon::FileArchive,
+    pub(crate) archive: orihon::FileArchive,
     transitions: Arc<AtomicU64>,
 }
 
@@ -100,14 +100,12 @@ impl VaultHouse {
                     },
                 }))
             }
-            C::Research(research::Command::OrihonRead(read)) => {
-                dispatch_research::read_archive(&self.archive, read)
-                    .await
-                    .map(R::Research)
-            }
+            C::Research(request) => dispatch_research::vault(
+                &self.archive, &self.modes, &self.identity.room, request,
+            ).await.map(R::Research),
             C::OrihonModeSet(request) => {
                 self.modes
-                    .set(request.mode)
+                    .set(request.mode, &self.archive)
                     .await
                     .map_err(crate::failure_map::recording)?;
                 self.count(1);

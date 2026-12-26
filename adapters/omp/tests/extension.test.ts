@@ -19,7 +19,7 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
   const cwd = process.cwd();
   const { extensions, runtime, errors } = await loadExtensions([entry], cwd);
   expect(errors).toEqual([]);
-  const { tools } = extensions[0];
+  const { tools, commands } = extensions[0];
   expect([...tools.keys()].sort()).toEqual(catalog.filter(t => t.surfaces.omp).map(t => t.name).sort());
 
   const auth = await AuthStorage.create(":memory:");
@@ -39,8 +39,12 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
     return tool.definition.execute(toolCallId, input, undefined, undefined, runner.createContext());
   }
 
+  // The Host refuses to set a mode that the room already has. This command accepts it.
+  const stopRecording = () => commands.get("orihon")?.handler("off", runner.createCommandContext());
+
   try {
     await runner.emit({ type: "session_start" });
+    await stopRecording();
     const prepared = await runner.emitBeforeAgentStart("lighthouse", undefined, []);
     expect(prepared?.messages?.[0]).toMatchObject({
       customType: "athanor.context", content: expect.stringContaining("Presence: room study"),
@@ -74,6 +78,7 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
       type: "custom", customType: "athanor.turn", data: { context: "Live", calls: SANDBOX_MODE === "vault" ? 6 : 7, orihon: "log" },
     });
   } finally {
+    await stopRecording();
     await runner.emit({ type: "session_shutdown" });
     auth.close();
   }

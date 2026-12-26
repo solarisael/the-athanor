@@ -221,7 +221,15 @@ The original source remains available for exact evidence unless the operator per
 
 Use the `lessons` organ when durable guidance matters to the current decision. Apply the smallest useful filter for the task.
 
-### Automatic delivery in OMP
+### Clean-core checks in OMP
+
+OMP checks the proposed text before an edit, write or shell command. PostgreSQL matches the room and House lessons against the tool, file and project. A matching `block` stops the tool and shows the lesson number, title and text. A `remind` notice does not stop the tool. A session cooldown suppresses repeat notices and ledger rows, not blocks.
+
+The file determines the project, even when OMP starts in another directory. Use a single project slug in `.athanor-project` to override the repository name. `ATHANOR_PROJECT` takes precedence. Start a new session after you change a project marker.
+
+The guard is not an access control. Vault has no lesson ledger. If the Host cannot answer, the tool can still run. The checks use public OMP hooks and do not change OMP's internal rule manager.
+
+### Legacy automatic delivery in OMP
 
 The Host reads the lesson registry for each turn (`crates/host/src/server/context_session/delivery.rs:1-166`).
 Manual queries still find lessons outside the current mode.
@@ -259,7 +267,7 @@ path never matches it. Windows separators are normalized to `/` for matching.
 If `language_keys` is set, the file must also match one of those keys.
 A new extension filter does not install an AST grammar.
 
-### Native guards
+### Legacy native guards
 
 Trigger fields are reviewed TTSR authoring data. A lesson enters native OMP enforcement only when its tags include `ttsr-approved`.
 

@@ -459,6 +459,10 @@ async fn wrong_operators_and_retired_rooms_cannot_read_or_change_research(
         json!({"action":"orihon_read","mode":"range","start":0}),
         json!({"action":"orihon_read","mode":"unfold","level":1,"first":0}),
         json!({"action":"orihon_read","mode":"view"}),
+        json!({"action":"orihon_read","mode":"search","query":"one"}),
+        json!({"action":"orihon_status"}),
+        json!({"action":"orihon_record","text":"not allowed"}),
+        json!({"action":"orihon_fold_view","budget_bytes":1024,"target_bytes":512,"tail_units":2}),
     ];
 
     for command in &commands {

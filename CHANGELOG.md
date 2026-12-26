@@ -24,6 +24,8 @@ the exact implementation record.
 - Recall searches all visible titles for fuzzy matches, then checks bodies only for title hits and the top 64 token matches. Semantic matches remain independent of this cutoff. Embedding settings reject URL fragments, dimensions above 16,384 and timeouts above 120 seconds.
 
 ### Added
+- Use `/orihon status`, `off`, `log` or `fold` in OMP. Both Vault and PostgreSQL can replace older exchanges in the prompt with offline summaries. Search the original room archive with `orihon`. Matching excerpts appear under **Past conversation notes**.
+- OMP checks code changes against PostgreSQL lesson triggers for the file's project. A cooldown silences repeated reminders but does not permit a blocked edit. Vault and an unavailable Host leave editing available.
 - PostgreSQL rooms can recall shared House memories and write to the commons with `room: "house"`. Memory visibility still applies. Vault refuses commons writes.
 - Recall uses indexed tokens and trigrams. An optional Ollama-compatible endpoint adds semantic matches and embeds newly saved memories. Provider failures leave lexical Recall and durable writes available.
 

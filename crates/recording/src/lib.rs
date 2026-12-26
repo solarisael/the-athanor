@@ -36,44 +36,54 @@ fn change(room: &RoomKey, current: &str, mode: Mode) -> Result<Transition, Error
     Ok(edge)
 }
 
-/// Capture the recording boundary before taking the write connection, even on a single-slot pool.
+/// Serialize the read of the mode and next sequence with append and mode changes,
+/// even before the first settings row exists. The caller owns the spirit fence.
+async fn lock_book(db: &mut sqlx::PgConnection, room: &RoomKey) -> Result<(), Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('orihon:' || $1::text, 0))")
+        .bind(room.as_str())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn current(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    room: &RoomKey,
+) -> Result<Mode, Error> {
+    lock_book(tx, room).await?;
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='orihon_mode'",
+    )
+    .bind(room.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Mode::parse(stored.as_deref().unwrap_or(Mode::Off.as_str())).ok_or(Error::InvalidState)
+}
+
+async fn backfill(mode: Mode, archive: &impl Archive) -> Result<(), Error> {
+    if mode == Mode::Fold {
+        orihon_fold::sync_folds(archive, &orihon_fold::ExtractiveCondenser).await?;
+    }
+    Ok(())
+}
+
+/// The fence uses its own pool: archive reads and writes still work on a single-slot store.
 pub async fn postgres(
     pool: &sqlx::PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     room: &RoomKey,
-    operator: &hearth_ids::OperatorKey,
     mode: Mode,
 ) -> Result<Transition, Error> {
-    let next = PgArchive::new(pool, room).next_seq().await?;
-    let start = i64::try_from(next).map_err(|_| Error::InvalidState)?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE")
-        .bind(room.as_str())
-        .bind(operator.as_str())
-        .bind(hearth::machines::spirits::SpiritLifecycle::Active.as_str())
-        .fetch_one(&mut *tx)
-        .await?;
-    sqlx::query(
-        "INSERT INTO room_settings(room,key,value_json)
-                  VALUES($1,'orihon_mode',jsonb_build_object('mode',$2::text))
-                  ON CONFLICT (room,key) DO NOTHING",
-    )
-    .bind(room.as_str())
-    .bind(Mode::Off.as_str())
-    .execute(&mut *tx)
-    .await?;
-    let current: String = sqlx::query_scalar(
-        "SELECT value_json->>'mode' FROM room_settings
-                                          WHERE room=$1 AND key='orihon_mode' FOR UPDATE",
-    )
-    .bind(room.as_str())
-    .fetch_one(&mut *tx)
-    .await?;
-    let edge = change(room, &current, mode)?;
+    let prior = current(&mut tx, room).await?;
+    let edge = change(room, prior.as_str(), mode)?;
+    let archive = PgArchive::new(pool, room);
+    let start = i64::try_from(archive.next_seq().await?).map_err(|_| Error::InvalidState)?;
+    backfill(mode, &archive).await?;
 
     sqlx::query(
-        "UPDATE room_settings SET updated_at=clock_timestamp(),
-                value_json=jsonb_build_object('mode',$2::text,'start_seq',$3::bigint)
-                WHERE room=$1 AND key='orihon_mode'",
+        "INSERT INTO room_settings(room,key,value_json)
+         VALUES($1,'orihon_mode',jsonb_build_object('mode',$2::text,'start_seq',$3::bigint))
+         ON CONFLICT (room,key) DO UPDATE SET updated_at=clock_timestamp(), value_json=excluded.value_json",
     )
     .bind(room.as_str())
     .bind(mode.as_str())
@@ -90,6 +100,20 @@ pub struct ModeLog {
     directory: PathBuf,
     archive: FileArchive,
     gate: tokio::sync::Mutex<()>,
+}
+
+/// Keep both locks alive through the archive operation, not just the mode read.
+pub struct LockedMode<'a> {
+    _gate: tokio::sync::MutexGuard<'a, ()>,
+    _file: fs::File,
+    next: u64,
+    mode: Mode,
+}
+
+impl LockedMode<'_> {
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
 }
 
 impl ModeLog {
@@ -117,25 +141,42 @@ impl ModeLog {
         })
     }
 
-    /// Serialize local callers and refuse contention from another open process.
-    pub async fn set(&self, mode: Mode) -> Result<Transition, Error> {
-        let _guard = self.gate.lock().await;
+    /// Queue local sessions before waiting for another Host, off the async executor.
+    pub async fn lock(&self) -> Result<LockedMode<'_>, Error> {
+        let gate = self.gate.lock().await;
         let lock_path = self.directory.join("settings.lock");
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock_path)?;
-        lock.try_lock().map_err(std::io::Error::from)?;
+        let lock = tokio::task::spawn_blocking(move || {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(lock_path)?;
+            file.lock()?;
+            Ok::<_, std::io::Error>(file)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
 
         let next = self.archive.next_seq().await?;
-        let edge = if next == 0 {
-            change(&self.room, Mode::Off.as_str(), mode)?
+        let mode = if next == 0 {
+            Mode::Off
         } else {
             let previous = self.archive.load(Key::Unit(next - 1)).await?;
-            change(&self.room, previous.text(), mode)?
+            Mode::parse(previous.text()).ok_or(Error::InvalidState)?
         };
-        let entry = Entry::new(Key::Unit(next), mode.as_str())?;
+        Ok(LockedMode {
+            _gate: gate,
+            _file: lock,
+            next,
+            mode,
+        })
+    }
+
+    pub async fn set(&self, mode: Mode, book: &FileArchive) -> Result<Transition, Error> {
+        let guard = self.lock().await?;
+        let edge = change(&self.room, guard.mode.as_str(), mode)?;
+        backfill(mode, book).await?;
+        let entry = Entry::new(Key::Unit(guard.next), mode.as_str())?;
         self.archive.save(&entry).await?;
 
         Ok(edge)

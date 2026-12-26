@@ -188,9 +188,9 @@ Familiar precedence runs requester room, then `house`, then other rooms; contest
 `SpellbookWrite` replaces the room's own page or the `house` page atomically (`crates/host/src/routing/spellbook.rs`).
 
 **Orihon live fold tree.**
-Orihon stores an append-only conversation book per room for provenance, never authority (`crates/origami/src/orihon/`).
-The live Orihon engine builds a deterministic message-level binary tree of one-line summary nodes (`crates/origami/src/orihon/live/`).
-The compactor in `crates/akasha/src/orihon_folder/` generates node summaries through local Ollama or the operator's hosted OMP gateway.
+Orihon keeps an append-only book for each room. It provides evidence, not authority.
+Vault and PostgreSQL use the same offline summaries. A leaf covers one turn. A branch covers two adjacent siblings.
+The [live view](state-machines/orihon-mode.md#clean-core-live-view) keeps recent text separate from the stable prefix.
 
 **Spells runtime and formal gatekeeper.**
 A spell is a reusable House workflow split between Git and PostgreSQL ([Spells](./SPELLS.md)).

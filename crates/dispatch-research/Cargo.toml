@@ -6,12 +6,14 @@ license.workspace = true
 
 [dependencies]
 akasha = { path = "../akasha" }
-anyhow = "1"
 dispatch-context = { path = "../dispatch-context" }
 giga = { path = "../giga" }
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 lessons = { path = "../lessons" }
 orihon = { path = "../orihon" }
+orihon-fold = { path = "../orihon-fold" }
+presence = { path = "../presence" }
+recording = { path = "../recording" }
 protocol = { path = "../protocol" }
 sqlx.workspace = true

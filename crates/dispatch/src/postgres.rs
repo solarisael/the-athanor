@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use akasha::{Actor, EmbedClient, canon, remember, spirits};
-use dispatch_context::Context;
+use dispatch_context::{Context, require_active_spirit};
 use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
 use hearth_ids::{CommonsOrRoomKey, Slug};
 use protocol::{
@@ -123,10 +123,10 @@ impl PgHouse {
                 Ok(R::WorkerStep { phase })
             }
             C::OrihonModeSet(request) => {
-                let edge =
-                    recording::postgres(&self.pool, &actor.room, &actor.operator, request.mode)
-                        .await
-                        .map_err(failure_map::recording)?;
+                let fence = self.fence(&actor, true).await?;
+                let edge = recording::postgres(&self.pool, fence, &actor.room, request.mode)
+                    .await
+                    .map_err(failure_map::recording)?;
                 self.record(&[edge]).await?;
                 Ok(R::OrihonModeSet { mode: request.mode })
             }
@@ -140,7 +140,7 @@ impl PgHouse {
             | C::DocketSettleItem { .. } => self.organ(&actor, frame).await,
             _ => {
                 // Admission only. The organ owns the lock through its write.
-                Self::require_active_spirit(&self.pool, &actor, false).await?;
+                require_active_spirit(&self.pool, &actor, false).await?;
                 planes::execute(self, frame).await
             }
         }
@@ -149,13 +149,12 @@ impl PgHouse {
     async fn organ(&self, actor: &Actor, frame: &ClientEnvelope) -> F<R> {
         // Sleep and RoomStateSet take their own operator-bound exclusive locks.
         // Holding a second SHARE lock here would deadlock those transactions.
-        let mut fence = self.fences.begin().await.map_err(sql)?;
         let lock = match &frame.command {
             C::Continuity(protocol::commands::continuity::Command::Sleep { .. }) => false,
             C::Library(command) => !command.owns_spirit_lock(),
             _ => true,
         };
-        Self::require_active_spirit(&mut *fence, actor, lock).await?;
+        let mut fence = self.fence(actor, lock).await?;
         let ctx = Context {
             pool: &self.pool,
             actor,
@@ -174,7 +173,7 @@ impl PgHouse {
                 .await
                 .map(R::Library),
             C::Magic(command) => dispatch_magic::execute(&ctx, command).await.map(R::Magic),
-            C::Research(command) => dispatch_research::execute(&ctx, command)
+            C::Research(command) => dispatch_research::execute(&ctx, command, &mut fence)
                 .await
                 .map(R::Research),
             _ => planes::quests(self, &ctx).await,
@@ -186,32 +185,21 @@ impl PgHouse {
     /// Lock the active operator binding for writes whose stores only take a room key.
     pub(crate) async fn begin(&self, actor: &Actor) -> F<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await.map_err(sql)?;
-        Self::require_active_spirit(&mut *tx, actor, true).await?;
+        require_active_spirit(&mut *tx, actor, true).await?;
 
         Ok(tx)
     }
 
-    async fn require_active_spirit(
-        db: impl sqlx::Executor<'_, Database = Postgres>,
-        actor: &Actor,
-        lock: bool,
-    ) -> F<()> {
-        let statement = if lock {
-            "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE"
-        } else {
-            "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3"
-        };
+    async fn fence(&self, actor: &Actor, lock: bool) -> F<Transaction<'static, Postgres>> {
+        let mut fence = self.fences.begin().await.map_err(sql)?;
+        require_active_spirit(&mut *fence, actor, lock).await?;
+        Ok(fence)
+    }
 
-        sqlx::query(statement)
-            .bind(actor.room.as_str())
-            .bind(actor.operator.as_str())
-            .bind(SpiritLifecycle::Active.as_str())
-            .fetch_optional(db)
-            .await
-            .map_err(sql)?
-            .ok_or_else(failure_map::inactive_spirit)?;
-
-        Ok(())
+    pub(crate) async fn past(&self, query: &str) -> F<Vec<presence::PastTurn>> {
+        let actor = self.actor()?;
+        let _fence = self.fence(&actor, true).await?;
+        dispatch_research::past(&orihon::PgArchive::new(&self.pool, &actor.room), query).await
     }
 
     async fn remember(&self, actor: &Actor, write: &RememberWrite) -> F<R> {

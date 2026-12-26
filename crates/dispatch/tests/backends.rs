@@ -221,6 +221,63 @@ async fn setup(pool: &PgPool) -> Result<HouseBackend> {
     postgres(pool, "north")
 }
 
+// An identical archive retry at one coordinate is idempotent. Two real turns
+// with the same text must still reserve two different coordinates.
+async fn simultaneous_turns(a: &HouseBackend, b: &HouseBackend) -> Result<()> {
+    use protocol::commands::research::Reply;
+    a.execute(&frame(
+        "north",
+        json!({"type":"orihon_mode_set","mode":"fold"}),
+    )?)
+    .await?;
+    let record = || {
+        frame(
+            "north",
+            json!({"type":"research","action":"orihon_record","text":"again"}),
+        )
+    };
+    let (first, second) = (record()?, record()?);
+    let (left, right) = tokio::try_join!(a.execute(&first), b.execute(&second))?;
+    let seq = |reply| match reply {
+        R::Research(Reply::OrihonRecord { seq, .. }) => Ok(seq),
+        other => bail!("missing recording receipt: {other:?}"),
+    };
+    let mut ids = [seq(left)?, seq(right)?];
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 1]);
+    let nodes = frame(
+        "north",
+        json!({"type":"research","action":"orihon_read","mode":"unfold","level":1,"first":0}),
+    )?;
+    let R::Research(Reply::OrihonRead { end, entries, .. }) = a.execute(&nodes).await? else {
+        bail!("missing root")
+    };
+    assert_eq!((end, entries.len()), (2, 2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn vault_sessions_serialize_turns() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = || -> Result<HouseBackend> {
+        Ok(HouseBackend::Vault(VaultHouse::open(
+            dir.path(),
+            RoomIdentity {
+                room: RoomKey::parse("north")?,
+                operator: None,
+            },
+        )?))
+    };
+    simultaneous_turns(&open()?, &open()?).await
+}
+
+#[sqlx::test(migrations = false)]
+async fn distinct_postgres_hosts_serialize_turns(pool: PgPool) -> Result<()> {
+    let a = setup(&pool).await?;
+    let b = postgres(&pool, "north")?;
+    simultaneous_turns(&a, &b).await
+}
+
 #[sqlx::test(migrations = false)]
 async fn worker_locks_scope_and_final_retirement(pool: PgPool) -> Result<()> {
     let north = setup(&pool).await?;

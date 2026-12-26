@@ -1,4 +1,4 @@
-export type Stage = "SessionStart" | "PreInvocation" | "ToolCall" | "PostTurn" | "Shutdown";
+export type Stage = "SessionStart" | "PreInvocation" | "ToolCall" | "Command" | "PostTurn" | "Shutdown";
 
 // OMP can issue several tool calls before the previous hook has settled. A
 // rejected stage belongs to its caller, not to the next job in the queue.

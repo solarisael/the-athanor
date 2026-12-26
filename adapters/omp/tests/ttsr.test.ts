@@ -1,0 +1,236 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionContext, ToolCallEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { normalizeToolEventInput } from "@oh-my-pi/pi-coding-agent/extensibility/tool-event-input";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { parseTool } from "../../core/src/catalog.ts";
+import { HostFailure } from "../../core/src/client.ts";
+import type { ServerResponse } from "../../core/src/wire.ts";
+import { LessonGuard } from "../ttsr.ts";
+
+type Evaluation = Extract<ServerResponse, { action: "lessons_evaluate" }>;
+type Sent = { project?: string; surfaces: { surface: string; name?: string; path?: string; text: string }[] };
+type Answer = Evaluation | Error | "hang";
+
+// This variable overrides every directory lookup below.
+delete process.env.ATHANOR_PROJECT;
+
+let root: string;
+let room: string;
+let reef: string;
+let shoal: string;
+
+beforeAll(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "omp-ttsr-")));
+  room = join(root, "room");
+  reef = join(root, "reef");
+  shoal = join(root, "shoal");
+  mkdirSync(room);
+  for (const repository of [reef, shoal]) mkdirSync(join(repository, ".git"), { recursive: true });
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+function fires(...lessons: [id: number, urgency: "block" | "remind"][]): Evaluation {
+  return {
+    type: "commons", action: "lessons_evaluate", ast_unavailable: 0,
+    fired: lessons.map(([lesson_id, urgency]) => ({
+      lesson_id, urgency, family: "coding", title: `Title ${lesson_id}`, body: `Body ${lesson_id}`,
+      pattern_kind: "regex", matched_pattern: "x", fires: 1,
+    })),
+  };
+}
+
+/** One OMP session in the room. The Host gives the listed answers in order, then finds nothing. */
+function open(answers: Answer[] = [], timeoutMs?: number) {
+  const guard = new LessonGuard(timeoutMs);
+  const sent: Sent[] = [];
+  const notices: string[] = [];
+  const ctx = {
+    cwd: room,
+    sessionManager: SessionManager.inMemory(room),
+    ui: { notify: (message: string) => { notices.push(message); } },
+  };
+  // The guard uses only these three members.
+  const context = ctx as unknown as ExtensionContext;
+
+  async function request(name: string, raw: unknown): Promise<ServerResponse> {
+    // The real schema refuses everything that the Host would refuse.
+    sent.push(parseTool(name, raw) as unknown as Sent);
+    const answer = answers.shift() ?? fires();
+
+    if (answer === "hang") return new Promise(() => {});
+    if (answer instanceof Error) throw answer;
+
+    return answer;
+  }
+
+  return {
+    ctx, sent, notices,
+    call: (toolName: string, input: Record<string, unknown>) => guard.tool({
+      type: "tool_call", toolCallId: crypto.randomUUID(), toolName, input: normalizeToolEventInput(toolName, input),
+    } as ToolCallEvent, context, request),
+    prose: (text: string) => guard.prose(text, context, request),
+  };
+}
+
+describe("an edit sends only its new text, under each file it changes", () => {
+  const at = "@" + "@:";
+  const formats: [name: string, input: Record<string, unknown>, files: Record<string, string>][] = [
+    ["replace", { path: "a.ts", old_string: "OLD", new_string: "new" }, { "a.ts": "new" }],
+    ["replace batch", {
+      file_path: "a.ts", edits: [{ old_string: "OLD", new_string: "one" }, { oldText: "OLD", newText: "two" }],
+    }, { "a.ts": "one\ntwo" }],
+    ["unified diff", { path: "a.ts", diff: "--- a/OLD\n+++ b/OLD\n@@ OLD\n OLD\n-OLD\n+new" }, { "a.ts": "new" }],
+    ["patch entries", {
+      path: "a.ts", edits: [{ op: "update", diff: "@@ OLD\n-OLD\n+one" }, { op: "create", diff: "two\nthree" }],
+    }, { "a.ts": "one\ntwo\nthree" }],
+    ["apply_patch", {
+      input: "*** Begin Patch\n*** Add File: a.ts\n+one\n+*** Update File: quoted\n*** Update File: b.ts\n*** Move to: c.ts\n"
+        + "@@ OLD\n OLD\n-OLD\n+two\n*** Delete File: OLD\n*** End Patch",
+    }, { "a.ts": "one\n*** Update File: quoted", "b.ts": "two" }],
+    ["hashline", {
+      input: "[a.ts#A1B2]\nPUT 1.=2:\n+one\n+[quoted#A1B2]\nCUT 4.=5\n[\"b c.ts\"#3C4D]\nPUT >2:\n++two",
+    }, { "a.ts": "one\n[quoted#A1B2]", "b c.ts": "+two" }],
+    ["find and replace blocks", {
+      input: "*** Edit File: a.ts\n*** Find\nOLD\n*** Replace\none\n+two\n*** Find all\nOLD\n*** Cut\n*** Find\nOLD\n*** Paste After\n"
+        + "*** Edit File: b.ts\n*** Replace Block: if (OLD) {\nif (three) {\n}\n*** Delete Block: function OLD(",
+    }, { "a.ts": "one\n+two", "b.ts": "if (three) {\n}" }],
+    ["find and rep markers", {
+      input: `${at}open a.ts\n${at}find\nOLD\n${at}rep\none\n*** Find\n\\${at}find\n${at}find\nOLD\n${at}repn\ntwo\n`
+        + `${at}open b.ts\n${at}find\nOLD\n${at}before\nthree\n${at}find\nOLD\n${at}rep`,
+    }, { "a.ts": `one\n*** Find\n${at}find\ntwo`, "b.ts": "three" }],
+    ["entries with their own paths", {
+      _path: "a.ts", edits: [
+        { old_string: "OLD", new_string: "one" }, { path: "b.ts", new_string: "two" }, { file: "b.ts", newText: "three" },
+      ],
+    }, { "a.ts": "one", "b.ts": "two\nthree" }],
+    ["plain text as a diff", { path: "a.ts", diff: "one\ntwo" }, { "a.ts": "one\ntwo" }],
+    ["plain text as a patch", { path: "a.ts", input: "one\ntwo" }, { "a.ts": "one\ntwo" }],
+    ["a diff that only removes", { path: "a.ts", diff: "-OLD" }, {}],
+  ];
+
+  test.each(formats)("%s", async (_, input, files) => {
+    const omp = open();
+    await omp.call("edit", input);
+
+    expect(omp.sent.flatMap(({ surfaces }) => surfaces)).toEqual(Object.entries(files).map(([file, text]) => ({
+      surface: "tool", name: "edit", path: join(room, file), text,
+    })));
+  });
+});
+
+test("each file in one edit is checked against its own project, and a shared lesson shows once", async () => {
+  const omp = open([fires([1, "block"], [2, "block"]), fires([1, "block"], [3, "remind"])]);
+  const result = await omp.call("edit", {
+    input: `[${reef}/a.wgsl#A1B2]\nPUT 1.=1:\n+one\n[${shoal}/new/b.wgsl#A1B2]\nPUT 1.=1:\n+two`,
+  });
+
+  expect(omp.sent.map(({ project, surfaces }) => [project, surfaces.map(({ path }) => path)])).toEqual([
+    ["reef", [`${reef}/a.wgsl`]],
+    ["shoal", [`${shoal}/new/b.wgsl`]],
+  ]);
+  expect(result?.block).toBe(true);
+  expect(Array.from(result?.reason.matchAll(/Title \d/g) ?? [], ([title]) => title)).toEqual(["Title 1", "Title 2"]);
+  expect(omp.notices).toEqual([expect.stringContaining("Title 3")]);
+});
+
+test("an AST rewrite checks replacements in each named repository, not the search pattern", async () => {
+  const omp = open();
+  await omp.call("ast_edit", {
+    paths: [join(reef, "a.ts"), join(shoal, "b.ts")],
+    ops: [{ pat: "old($X)", out: "safe($X)" }],
+  });
+
+  expect(omp.sent.map(({ project, surfaces }) => [project, surfaces[0].name, surfaces[0].text])).toEqual([
+    ["reef", "ast_edit", "safe($X)"],
+    ["shoal", "ast_edit", "safe($X)"],
+  ]);
+});
+
+test("a call that names no place follows the last one touched, not the session directory", async () => {
+  const omp = open();
+  omp.ctx.cwd = shoal;
+  await omp.call("bash", { command: "ls" });
+  await omp.call("write", { path: join(reef, "a.ts"), content: "one" });
+  await omp.call("bash", { command: "cargo test" });
+  await omp.call("edit", { old_string: "OLD", new_string: "two" });
+  await omp.call("write", { path: "ssh://tower/shoal/a.ts", content: "three" });
+  await omp.prose("Reef is done.");
+  await omp.call("bash", { command: `cd ${room} && ls` });
+  await omp.prose("The room has no project.");
+  omp.ctx.sessionManager = SessionManager.inMemory(room);
+  await omp.prose("A new session.");
+
+  expect(omp.sent.map(({ project, surfaces: [{ path }] }) => [project, path])).toEqual([
+    ["shoal", `${shoal}/`],
+    ["reef", `${reef}/a.ts`],
+    ["reef", `${shoal}/`],
+    ["reef", `${reef}/a.ts`],
+    [undefined, "ssh://tower/shoal/a.ts"],
+    ["reef", undefined],
+    [undefined, `${room}/`],
+    [undefined, undefined],
+    ["shoal", undefined],
+  ]);
+});
+
+test("text beyond the wire limits still arrives whole", async () => {
+  const omp = open();
+  const lines = "// a line of source\n".repeat(70_000);
+  const oneLine = `${"x".repeat(65_535)}😀 end`;
+  await omp.call("write", { path: "lines.ts", content: lines });
+  const linePieces = omp.sent.splice(0).flatMap(({ surfaces }) => surfaces);
+  await omp.call("write", { path: "one-line.ts", content: oneLine });
+  await omp.call("write", { path: `/${"deep/".repeat(120)}a.wgsl`, content: "tab\tbell\x07 half \ud83d" });
+  const [first, second, odd] = omp.sent.flatMap(({ surfaces }) => surfaces);
+
+  // The schema trims each piece, so compare whole lines.
+  expect(linePieces.flatMap(({ text }) => text.split("\n"))).toHaveLength(70_000);
+  expect(first.text + second.text).toBe(oneLine);
+  expect(odd.text).toBe("tab\tbell\ufffd half \ufffd");
+  expect(odd.path).toEndWith("deep/a.wgsl");
+});
+
+describe("a failed check never blocks", () => {
+  const refused = (code: string) => new HostFailure({
+    class: "configuration", code, message: "refused", retryable: false, hop: { layer: "host", file: "room.rs", line: 1 },
+  });
+  const write = { path: "a.ts", content: "one" };
+
+  test("a lost or hung Host is reported once for each outage", async () => {
+    const lost = new Error("Host connection lost");
+    const omp = open([lost, "hang", fires(), lost], 20);
+
+    for (let call = 0; call < 2; call++) expect(await omp.call("write", write)).toBeUndefined();
+    expect(omp.notices).toHaveLength(1);
+
+    for (let call = 0; call < 2; call++) expect(await omp.call("write", write)).toBeUndefined();
+    expect(omp.notices).toHaveLength(2);
+  });
+
+  test("a Vault House stays quiet, while other refusals are reported", async () => {
+    const omp = open([refused("postgres_required"), refused("spirit_not_bound")]);
+
+    expect(await omp.call("write", write)).toBeUndefined();
+    expect(omp.notices).toEqual([]);
+    expect(await omp.call("write", write)).toBeUndefined();
+    expect(omp.notices).toHaveLength(1);
+  });
+
+  test("a block already received survives a failure on the next file", async () => {
+    const omp = open([fires([1, "block"]), new Error("Host connection lost")]);
+
+    expect(await omp.call("edit", {
+      input: `[${reef}/a.ts#A1B2]\nPUT 1.=1:\n+one\n[${shoal}/b.ts#A1B2]\nPUT 1.=1:\n+two`,
+    })).toMatchObject({ block: true, reason: expect.stringContaining("Body 1") });
+  });
+});
+
+test("a block lesson in prose, which nothing can block, still reaches the operator", async () => {
+  const omp = open([fires([1, "block"])]);
+  await omp.prose("All done.");
+
+  expect(omp.notices).toEqual([expect.stringContaining("Title 1")]);
+});

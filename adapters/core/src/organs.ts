@@ -1,9 +1,10 @@
 import { z } from "zod/v4";
 import {
     calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonTrigger, nonnegative,
-    nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, uuid, verdict,
+    nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, toolName,
+    uuid, verdict,
 } from "./inputs.ts";
-import { shared, tool } from "./tool.ts";
+import { ompOnly, shared, tool } from "./tool.ts";
 
 const memoryIds = positiveId.array().min(1);
 
@@ -41,19 +42,26 @@ const anamnesisWrite = z.strictObject({
 }, "add needs kind, fidelity, activation and ramp, and takes seed_rep instead of rep. append_rep accepts only title, rep and source_paths, all required.");
 
 const orihonRead = z.strictObject({
-    mode: z.enum(["range", "unfold", "view"]),
+    mode: z.enum(["range", "unfold", "view", "search"]),
     start: nonnegative.optional(),
     limit: nonzeroU16.nullish(),
     level: nonnegative.max(255).optional(),
     first: nonnegative.optional(),
     end: nonnegative.nullish(),
+    query: text(512).optional(),
 }).refine(value => {
     switch (value.mode) {
         case "range": return value.start !== undefined && onlyFields(value, ["mode", "start", "limit"]);
         case "unfold": return value.level !== undefined && value.first !== undefined && onlyFields(value, ["mode", "level", "first"]);
         case "view": return onlyFields(value, ["mode", "start", "end"]);
+        case "search": return value.query !== undefined && onlyFields(value, ["mode", "query", "limit"]);
     }
-}, "range needs start and accepts limit. unfold needs level and first. view accepts start and end.");
+}, "range needs start and accepts limit. unfold needs level and first. view accepts start and end. search needs query and accepts limit.");
+
+const lessonSurface = z.discriminatedUnion("surface", [
+    z.strictObject({ surface: z.literal("prose"), text: text(65_536) }),
+    z.strictObject({ surface: z.literal("tool"), name: toolName, path: text(512).nullish(), text: text(65_536) }),
+]);
 
 const promotion = { candidate_id: positiveId, note: text(2_048).nullish() };
 const readScope = { scope: z.enum(["room", "house"]).optional() };
@@ -150,6 +158,11 @@ export const organTools = [
             family: lessonFamily, id: positiveId, expected_title: text(1_024),
         })),
 
+    tool("lessons_evaluate", "Check 1 to 16 pieces of prose or tool input against this room's lesson triggers and record what fires. Only the named project's lessons and universal lessons apply.", ompOnly,
+        { type: "commons", action: "lessons_evaluate" }, z.strictObject({
+            session_id: text(128), project: slug.nullish(), surfaces: lessonSurface.array().min(1).max(16),
+        })),
+
     tool("giga_candidate_list", "List this room's GIGA candidates, newest first. Limit defaults to 50, at most 100.", shared,
         { type: "research", action: "giga_candidate_list" }, z.strictObject({
             state: reviewState.nullish(), before: positiveId.nullish(), limit: nonzeroU16.nullish(),
@@ -181,8 +194,16 @@ export const organTools = [
                 project: slug, slug, title: text(200), body: text(16_384),
             }),
         })),
-    tool("orihon", "Read archived turns by range, open one fold, or view the widest folds over a span. A range returns at most 64 entries.", shared,
+    tool("orihon", "Read archived turns by range, search them for excerpts, open one fold, or view the widest folds over a span. A range returns at most 64 entries.", shared,
         { type: "research", action: "orihon_read" }, orihonRead),
+    tool("orihon_status", "Read this room's Orihon capture mode.", ompOnly,
+        { type: "research", action: "orihon_status" }, z.strictObject({})),
+    tool("orihon_record", "Archive one finished turn. Refused while Orihon is off.", ompOnly,
+        { type: "research", action: "orihon_record" }, z.strictObject({ text: text(65_536) })),
+    tool("orihon_fold_view", "Read the folded conversation prefix and the original recent turns. Needs Orihon in fold mode.", ompOnly,
+        { type: "research", action: "orihon_fold_view" }, z.strictObject({
+            budget_bytes: z.uint32().positive(), target_bytes: z.uint32().positive(), tail_units: nonzeroU16,
+        }).refine(({ budget_bytes, target_bytes }) => target_bytes <= budget_bytes, "target_bytes cannot exceed budget_bytes")),
 
     tool("quest_board", "List quests by ID. Omitted states show offered and claimed quests, and an empty list shows every state.", shared,
         { type: "quests", action: "quest_board" }, z.strictObject({

@@ -9,6 +9,7 @@ anyhow = "1"
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 orihon = { path = "../orihon" }
+orihon-fold = { path = "../orihon-fold" }
 sqlx.workspace = true
 thiserror = "2"
 tokio.workspace = true

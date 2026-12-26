@@ -269,6 +269,7 @@ async fn every_action_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) 
             json!({"action":"hallway_inbox"}),
             json!({"action":"hallway_knock_policy_set","from_room":"south","allow":true}),
             json!({"action":"lessons_query","family":"coding"}),
+            json!({"action":"lessons_evaluate","session_id":"watch","surfaces":[{"surface":"prose","text":"danger"}]}),
             json!({"action":"lesson_update","target":target,"patch":{"title":"Taken"}}),
             json!({"action":"lesson_delete","family":"coding","id":id,"expected_title":"Care"}),
         ] {

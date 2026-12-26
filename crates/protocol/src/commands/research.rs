@@ -1,8 +1,11 @@
-//! GIGA candidate work and Orihon archive reads.
-use hearth::machines::giga::GigaReviewState;
-use hearth_ids::{NonEmptyText, PositiveId, Slug};
+//! GIGA candidate work and room-scoped Orihon archives.
+use hearth::machines::{
+    giga::GigaReviewState,
+    orihon::{OrihonMode, OrihonViewMode},
+};
+use hearth_ids::{NonEmptyText, PositiveId, Sha256Hex, Slug};
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -29,6 +32,15 @@ pub enum Command {
         target: PromotionTarget,
     },
     OrihonRead(OrihonRead),
+    OrihonStatus {},
+    OrihonRecord {
+        text: NonEmptyText<65_536>,
+    },
+    OrihonFoldView {
+        budget_bytes: NonZeroU32,
+        target_bytes: NonZeroU32,
+        tail_units: NonZeroU16,
+    },
 }
 
 /// Only finished events without candidates are eligible for purging.
@@ -61,9 +73,14 @@ pub enum PromotionTarget {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OrihonRead {
+    Search {
+        query: NonEmptyText<512>,
+        #[serde(default)]
+        limit: Option<NonZeroU16>,
+    },
     /// Original units from `start`, in sequence order.
     Range {
         start: u64,
@@ -101,6 +118,23 @@ pub enum Reply {
         candidate_id: PositiveId,
         record: PromotedRecord,
     },
+    OrihonStatus {
+        mode: OrihonMode,
+    },
+    OrihonRecord {
+        seq: u64,
+        digest: Sha256Hex,
+        folded_nodes: u32,
+    },
+    OrihonFoldView {
+        view_mode: OrihonViewMode,
+        end: u64,
+        cut: u64,
+        prefix: String,
+        tail: Vec<OrihonEntry>,
+        folded_spans: Vec<OrihonSpan>,
+        transitions: u32,
+    },
     OrihonRead {
         entries: Vec<OrihonEntry>,
         /// First sequence not yet archived.
@@ -108,6 +142,14 @@ pub enum Reply {
         /// Resume from this sequence when the page stopped early.
         next: Option<u64>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrihonSpan {
+    pub level: u8,
+    pub first: u64,
+    pub last: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +188,7 @@ impl Command {
     pub const fn receipt_operation(&self) -> Option<&'static str> {
         match self {
             Self::GigaPromote { .. } => Some("giga_promote"),
+            Self::OrihonRecord { .. } => Some("orihon_record"),
             Self::GigaQueueMaintenance {
                 operation: QueueOperation::Purge,
                 ..

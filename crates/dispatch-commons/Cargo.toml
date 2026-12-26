@@ -11,3 +11,11 @@ lessons = { path = "../lessons" }
 origami = { path = "../origami" }
 protocol = { path = "../protocol" }
 sqlx.workspace = true
+
+[dev-dependencies]
+akasha = { path = "../akasha" }
+anyhow = "1"
+insula = { path = "../insula" }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+tokio.workspace = true

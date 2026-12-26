@@ -1,5 +1,6 @@
-//! Hallway access and lesson registry doors.
+//! Hallway access, lesson registry and lesson evaluation doors.
 //! None of these commands moves a state machine, so nothing here reaches Insula.
+mod evaluation;
 mod halls;
 mod registry;
 
@@ -29,5 +30,10 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
         Command::LessonsQuery(request) => registry::query(ctx, request).await,
         Command::LessonUpdate(request) => registry::update(ctx, request).await,
         Command::LessonDelete(target) => registry::delete(ctx, target).await,
+        Command::LessonsEvaluate {
+            session_id,
+            project,
+            surfaces,
+        } => evaluation::evaluate(ctx, session_id.as_str(), project.as_ref(), surfaces).await,
     }
 }

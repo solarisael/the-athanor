@@ -142,6 +142,20 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["giga_promote_memory", { target: { kind: "coding_lesson", title: "Tide", body: "Turned" } }],
         ["orihon", { mode: "range" }],
         ["orihon", { mode: "unfold", level: 1, first: 0, start: 0 }],
+        ["orihon", { mode: "search" }],
+        ["orihon", { mode: "search", query: "tide", start: 0 }],
+        ["orihon", { query: "tide" }],
+        ["orihon_status", { mode: "fold" }],
+        ["orihon_record", { text: "x".repeat(65_537) }],
+        ["orihon_fold_view", { target_bytes: 4_097 }],
+        ["orihon_fold_view", { target_bytes: 0 }],
+        ["orihon_fold_view", { tail_units: 65_536 }],
+        ["lessons_evaluate", { session_id: "x".repeat(129) }],
+        ["lessons_evaluate", { project: "The Harbour" }],
+        ["lessons_evaluate", { surfaces: [] }],
+        ["lessons_evaluate", { surfaces: Array(17).fill({ surface: "prose", text: "tide" }) }],
+        ["lessons_evaluate", { surfaces: [{ surface: "prose", text: "tide", path: "tide.md" }] }],
+        ["lessons_evaluate", { surfaces: [{ surface: "tool", name: "Edit", text: "tide" }] }],
         ["quest_report", { report: { kind: "progress", body: "Lit", lease_token: digest } }],
         ["spell_upsert", { scope: "house" }],
         ["spell_casts", { limit: 501 }],
@@ -150,6 +164,28 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
     for (const [name, change] of refused) {
         expect(() => parseTool(name, { ...organArgs(name), ...change }), `${name} ${JSON.stringify(change)}`).toThrow();
     }
+});
+
+test("an Orihon search, an even fold budget and a full batch without paths or a project are accepted", () => {
+    const search = { mode: "search", query: "tide", limit: 3 };
+    const even = { budget_bytes: 2_048, target_bytes: 2_048, tail_units: 1 };
+    const batch = {
+        session_id: "s", project: null,
+        surfaces: Array.from({ length: 16 }, () => ({ surface: "tool", name: "bash", path: null, text: "ls" })),
+    };
+
+    expect(parseTool("orihon", search) as object).toEqual({ type: "research", action: "orihon_read", ...search });
+    expect(parseTool("orihon_fold_view", even) as object).toEqual({ type: "research", action: "orihon_fold_view", ...even });
+    expect(parseTool("lessons_evaluate", batch) as object).toEqual({ type: "commons", action: "lessons_evaluate", ...batch });
+});
+
+test("harness hooks and lifecycle controls reach OMP but never MCP", () => {
+    const ompOnly = catalog.filter(({ surfaces }) => surfaces.omp && !surfaces.mcp).map(({ name }) => name);
+
+    expect(ompOnly.sort()).toEqual([
+        "lessons_evaluate", "orihon_fold_view", "orihon_record", "orihon_status",
+        "restart_request", "restart_transition", "spirit_step", "worker_step",
+    ]);
 });
 
 function parseScope(scope: unknown) {

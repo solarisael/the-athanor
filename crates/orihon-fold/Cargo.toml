@@ -1,0 +1,18 @@
+[package]
+name = "orihon-fold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+hearth = { path = "../hearth" }
+orihon = { path = "../orihon" }
+sqlx.workspace = true
+thiserror = "2"
+vault-documents = { path = "../vault-documents" }
+
+[dev-dependencies]
+hearth-ids = { path = "../hearth-ids" }
+tempfile = "3"
+tokio.workspace = true

@@ -724,12 +724,17 @@ dependencies = [
 name = "dispatch-commons"
 version = "0.1.0"
 dependencies = [
+ "akasha",
+ "anyhow",
  "dispatch-context",
  "hearth-ids",
+ "insula",
  "lessons",
  "origami",
  "protocol",
+ "serde_json",
  "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -803,14 +808,16 @@ name = "dispatch-research"
 version = "0.1.0"
 dependencies = [
  "akasha",
- "anyhow",
  "dispatch-context",
  "giga",
  "hearth",
  "hearth-ids",
  "lessons",
  "orihon",
+ "orihon-fold",
+ "presence",
  "protocol",
+ "recording",
  "sqlx",
 ]
 
@@ -1933,6 +1940,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orihon-fold"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hearth",
+ "hearth-ids",
+ "orihon",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "vault-documents",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2318,6 +2340,7 @@ dependencies = [
  "hearth",
  "hearth-ids",
  "orihon",
+ "orihon-fold",
  "sqlx",
  "thiserror",
  "tokio",

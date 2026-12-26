@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { parseTool } from "../src/catalog.ts";
-import { HostClient } from "../src/client.ts";
+import { HostClient, HostFailure } from "../src/client.ts";
 import type { ServerResponse } from "../src/wire.ts";
 import { organArgs, organCommands, type OrganTool } from "./organ-commands.ts";
 
@@ -11,7 +11,7 @@ if (!url || !token || (mode !== "postgres" && mode !== "vault")) throw new Error
 type OrganReply = Extract<ServerResponse, { action: string }>;
 
 const names = Object.keys(organCommands) as OrganTool[];
-const vaultTools: OrganTool[] = ["room_state", "orihon"];
+const vaultTools: OrganTool[] = ["room_state", "orihon", "orihon_status", "orihon_record", "orihon_fold_view"];
 const study = new HostClient({ url, token, room: "study", operator: "reader" });
 const garden = new HostClient({ url, token, room: "garden", operator: "reader" });
 const called = new Set<string>();
@@ -35,13 +35,59 @@ async function ask<N extends OrganTool>(
     return reply as OrganReply & { action: (typeof organCommands)[N]["action"] };
 }
 
-async function remember(args: Record<string, unknown>): Promise<number> {
-    const reply = await study.request(parseTool("remember", args));
+async function remember(args: Record<string, unknown>, host = study): Promise<number> {
+    const reply = await host.request(parseTool("remember", args));
 
     if (reply.type !== "remember_write") throw new Error("Memory was not written");
 
     return Number(reply.id);
 }
+
+// The garden keeps these turns out of the study, where the adapter tests run.
+test("a room's Orihon mode decides what is archived, folded and found", async () => {
+    const setMode = (mode: string) => garden.request(parseTool("orihon_mode", { mode }));
+    const record = (text: string) => ask(garden, "orihon_record", { text });
+    const search = { mode: "search", query: "tinwhistle", limit: 5 };
+
+    const { end } = await ask(garden, "orihon");
+    expect((await ask(garden, "orihon_status")).mode).toBe("off");
+    await expect(record("Nobody keeps this")).rejects.toBeInstanceOf(HostFailure);
+    expect((await ask(garden, "orihon")).end).toBe(end);
+
+    // The Host refuses to set the mode a room already has.
+    await setMode("log");
+
+    try {
+        expect((await ask(garden, "orihon_status")).mode).toBe("log");
+        expect(await record("User: Who plays the tinwhistle?\nAssistant: The harbour master.")).toMatchObject({ seq: end, folded_nodes: 0 });
+        expect((await record("User: And the drum?\nAssistant: Nobody yet.")).seq).toBe(end + 1);
+        await expect(ask(garden, "orihon_fold_view")).rejects.toMatchObject({ failure: { class: "precondition_failed" } });
+
+        expect((await ask(garden, "orihon", search)).entries).toEqual([
+            { kind: "unit", seq: end, text: expect.stringContaining("tinwhistle") },
+        ]);
+        expect((await ask(study, "orihon", search)).entries).toEqual([]);
+
+        await setMode("fold");
+        const folded = await record("User: Then a song.\nAssistant: At high water.");
+        expect(folded.folded_nodes).toBeGreaterThan(0);
+
+        const view = await ask(garden, "orihon_fold_view");
+        expect(view.end).toBe(folded.seq + 1);
+        expect(view.tail.map(entry => entry.kind === "unit" && entry.seq)).toEqual(
+            Array.from({ length: view.end - view.cut }, (_, index) => view.cut + index),
+        );
+
+        let covered = 0;
+        for (const { first, last } of view.folded_spans) {
+            expect(first).toBe(covered);
+            covered = last + 1;
+        }
+        expect(covered).toBe(view.cut);
+    } finally {
+        await setMode("off");
+    }
+});
 
 describe.if(mode === "vault")("a Vault House", () => {
     test("a commons write never turns into a local Vault note", async () => {
@@ -190,6 +236,27 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         await expect(study.request(parseTool("delete_lesson", target))).rejects.toThrow();
         await ask(study, "delete_lesson", renamed);
         expect((await ask(study, "lessons", { family: "coding", ids: [id] })).lessons).toEqual([]);
+    });
+
+    test("a path-scoped lesson fires on the edited file it names and nowhere else", async () => {
+        const lesson = { family: "coding", title: "Gulls", body: "Name the bird." };
+        const id = await remember({ kind: "lesson", slug: "door-gulls", ...lesson }, garden);
+        await ask(garden, "update_lesson", {
+            target: { family: "coding", id, expected_title: lesson.title },
+            patch: {
+                trigger: { condition: ["quickgull"], trigger_scope: [{ named_tool_path: { tool: "edit", glob: "**/*.wgsl" } }], urgency: "block" },
+            },
+        });
+        const evaluate = (host: HostClient, path: string) => ask(host, "lessons_evaluate", {
+            session_id: crypto.randomUUID(), surfaces: [{ surface: "tool", name: "edit", path, text: "let quickgull = 1;" }],
+        });
+
+        expect(await evaluate(garden, "shaders/tide.wgsl")).toMatchObject({
+            ast_unavailable: 0,
+            fired: [{ lesson_id: id, ...lesson, urgency: "block", pattern_kind: "regex", matched_pattern: "quickgull", fires: 1 }],
+        });
+        expect((await evaluate(garden, "notes/tide.md")).fired).toEqual([]);
+        expect((await evaluate(study, "shaders/tide.wgsl")).fired).toEqual([]);
     });
 
     test("GIGA candidates become a memory and two lessons, once each", async () => {

@@ -69,13 +69,17 @@ fn no_match() -> Failure {
     )
 }
 
-fn failure(error: lessons::Error) -> Failure {
+pub(crate) fn failure(error: lessons::Error) -> Failure {
     match error {
         lessons::Error::InvalidInput(reason) => {
             refuse(FailureClass::InvalidInput, "invalid_lesson_request", reason)
         }
         lessons::Error::Storage(error) => sql(error),
-        other => storage(other),
+        lessons::Error::Changed => refuse(
+            FailureClass::Conflict,
+            "lesson_changed",
+            "A matched lesson changed during evaluation",
+        ),
     }
 }
 

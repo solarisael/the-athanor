@@ -19,6 +19,7 @@ export const verdict = z.enum(["met", "rejected", "not_applicable"]);
 export const reviewState = z.enum(["pending", "curio", "promoted", "dismissed"]);
 export const questState = z.enum(["draft", "offered", "claimed", "submitted", "refused", "settled", "abandoned"]);
 export const lessonFamily = z.enum(["coding", "project", "writing", "design", "audio"]);
+export const urgency = z.enum(["block", "remind"]);
 export const designDocType = z.enum(["token", "component", "contract", "guideline"]);
 
 // Rust trims Unicode White_Space (including U+0085, excluding U+FEFF), not JS whitespace.
@@ -203,7 +204,7 @@ export const jsonObjectText = text(65_536).refine(value => {
 }, jsonLimits);
 
 // Unlike slugs, tool names may contain underscores.
-const toolName = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+export const toolName = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 
 // The Host compiles the glob and refuses invalid syntax.
 const triggerScope = z.union([
@@ -217,7 +218,7 @@ export const lessonTrigger = z.strictObject({
     ast_condition: z.string().array().optional(),
     trigger_scope: triggerScope.array().optional(),
     language_keys: slug.array().optional(),
-    urgency: z.enum(["block", "remind"]).optional(),
+    urgency: urgency.optional(),
     repeat_cooldown_secs: z.uint32().positive().nullish(),
 });
 

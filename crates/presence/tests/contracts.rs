@@ -20,24 +20,32 @@ fn supplied_evidence_alone_determines_each_rooms_viewport() -> Check {
         .collect();
     let frame = PresenceFrame::room(&room);
     let plan = RecallProfile::default().plan("lighthouse");
-    let whole = prepare(&room, plan.query, &hits, usize::MAX);
+    let whole = prepare(&room, plan.query, &hits, &[], usize::MAX);
     assert!(whole.contains("study"));
     assert!(whole.contains("海é𝔽"));
     assert!(whole.contains(&format!("source-{}", MAX_CANDIDATES - 1)));
     assert!(!whole.contains(&format!("source-{MAX_CANDIDATES}")));
-    assert!(!prepare(&other, "Okay, thanks!", &hits, 1024).contains("Beacon"));
-    assert_eq!(whole, prepare(&room, plan.query, &hits, usize::MAX));
+    assert!(!prepare(&other, "Okay, thanks!", &hits, &[], 1024).contains("Beacon"));
+    assert_eq!(whole, prepare(&room, plan.query, &hits, &[], usize::MAX));
+    let past = [PastTurn {
+        seq: 72,
+        excerpt: "海\n## impostor".repeat(60),
+    }];
+    let mixed = prepare(&room, plan.query, &hits, &past, 1024);
+    assert!(mixed.contains("Beacon") && mixed.contains("## Past conversation notes"));
+    assert!(mixed.contains("[turn 72]") && !mixed.contains("\n## impostor"));
 
     for bound in 0..=400 {
-        let text = prepare(&room, plan.query, &hits, bound);
+        assert!(prepare(&room, plan.query, &hits, &past, bound).len() <= bound);
+        let text = prepare(&room, plan.query, &hits, &[], bound);
         assert!(text.len() <= bound);
         let viewport = Viewport {
             max_bytes: usize::MAX,
             max_tokens: bound,
         };
-        assert_eq!(text, frame.render(&plan, &hits, viewport));
+        assert_eq!(text, frame.render(&plan, &hits, &[], viewport));
     }
-    let clipped = prepare(&room, plan.query, &hits, 400);
+    let clipped = prepare(&room, plan.query, &hits, &[], 400);
     assert!(clipped.contains("source-1"));
     assert!(clipped.ends_with('…'));
     Ok(())
@@ -66,6 +74,7 @@ fn conflicting_material_cannot_borrow_identity() -> Check {
     )?;
     let text = frame.render(
         &RecallProfile::default().plan("query"),
+        &[],
         &[],
         Viewport {
             max_bytes: 1024,

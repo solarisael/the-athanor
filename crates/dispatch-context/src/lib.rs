@@ -85,6 +85,29 @@ pub fn refuse(class: FailureClass, code: &'static str, message: &'static str) ->
     Failure::new(class, code, "dispatch", message)
 }
 
+/// A fence binds room and operator for the lifetime of the caller's transaction.
+pub async fn require_active_spirit(
+    db: impl sqlx::Executor<'_, Database = sqlx::Postgres>,
+    actor: &akasha::Actor,
+    lock: bool,
+) -> Result<(), Failure> {
+    use hearth::{StateAtom, machines::spirits::SpiritLifecycle};
+    let statement = if lock {
+        "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3 FOR SHARE"
+    } else {
+        "SELECT 1 FROM spirits WHERE room=$1 AND operator_key=$2 AND status=$3"
+    };
+    sqlx::query(statement)
+        .bind(actor.room.as_str())
+        .bind(actor.operator.as_str())
+        .bind(SpiritLifecycle::Active.as_str())
+        .fetch_optional(db)
+        .await
+        .map_err(sql)?
+        .ok_or_else(inactive_spirit)?;
+    Ok(())
+}
+
 pub fn inactive_spirit() -> Failure {
     refuse(
         FailureClass::Forbidden,

@@ -15,6 +15,6 @@ proxy_test=$(cargo test --locked --no-run -p pulse-proxy --test proxy --message-
 export proxy_test
 
 for mode in vault postgres; do
-    scripts/sandbox-house.sh --mode "$mode" --exec 'exec bash substrate/door-proof.sh'
+    scripts/sandbox-house.sh --mode "$mode" --dir "${TMPDIR:-/tmp}" --exec 'exec bash substrate/door-proof.sh'
     echo "Doors ($mode): live proof passed"
 done

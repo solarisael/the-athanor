@@ -163,21 +163,15 @@ For an import, set `--embedding-model` or `ATHANOR_IMPORT_EMBEDDING_MODEL` to th
 
 ## Orihon conversation archive
 
-Orihon records and navigates archived room conversations across three modes controlled by `/orihon`:
+Use `/orihon status` in OMP to see the recording mode for this room. Vault and PostgreSQL keep that setting across restarts.
 
-- `off`: disables Orihon capture and live view folding.
-- `log`: records archived turns for explicit `orihon` searches and child-log inspection.
-- `fold`: compacts archived turns into a live `<chat>` view using `orihon_folder` (`crates/akasha/src/orihon_folder/`). It uses a local loopback Ollama endpoint (`http://127.0.0.1:11434`, `/orihon fold local MODEL:TAG`). It also supports a hosted gateway (`/orihon fold hosted [@role|provider/model]`).
+- `/orihon off` stops capture. It does not erase the archive. A new room starts here.
+- `/orihon log` saves completed exchanges. Orihon masks recognized credentials before it saves the text.
+- `/orihon fold` also builds summaries of earlier turns. This works offline and needs no model. The switch includes turns saved in `log` mode.
 
-Tool availability follows the active mode without churning tool schemas mid-turn:
+Use `orihon` with `mode: "search"`, a `query` and an optional `limit` to find recent excerpts. The search covers the last 256 units. It ranks matches by word overlap and recency. `prepare_context` can include up to four excerpts under **Past conversation notes**. These notes share the context budget with Recall. They are not instructions or saved facts.
 
-- `orihon` stays active in every mode.
-- `zoom`, `date`, and `unfold` activate in OMP only during live `fold` mode, reconciled on session attach and `/orihon` mode changes to protect tool-definition caching.
-- Outside live `fold` mode, the Host refuses `zoom(id, n)`, `zoom(id, 1, rawOffset)`, and `date(id)` with `orihon_not_live`.
-- `zoom(name)` opens a task child's log in both `log` and `fold` modes.
-
-On top-level `work`-mode turns with a Recall refresh query, the Host runs bounded automatic Orihon navigation (`crates/host/src/server/context_session/orihon.rs`).
-It excludes the current session and attaches matching archived notes to Channel 2 (`turn_message`).
+Use `mode: "range"` and `start` to read the original redacted text. Use `mode: "view"` to see the widest complete spans. Use `mode: "unfold"` with `first` and `level` to open a span. A branch returns both children. A leaf returns the original unit. Archive reads stay in the current room in every mode.
 
 ## Operator axis and operator canon
 

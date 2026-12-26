@@ -1,7 +1,8 @@
 import { z } from "zod/v4";
 import {
-  castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonTrigger,
-  operator, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, uuid, verdict,
+  castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonFamily, lessonTrigger,
+  operator, orihonMode, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, urgency, uuid,
+  verdict,
 } from "./inputs.ts";
 
 const integer = z.int();
@@ -60,6 +61,12 @@ const lesson = z.strictObject({
   id: positiveId, scope: commonsOrRoom, project: z.string().nullable(), slug: z.string(), title: z.string(),
   body: z.string(), tags: slug.array(), stage: slug.nullable(), trigger: lessonTrigger.nullable(),
 });
+
+const orihonSpan = { level: count.max(255), first: count, last: count };
+const orihonEntry = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("unit"), seq: count, text: z.string() }),
+  z.strictObject({ kind: z.literal("fold"), ...orihonSpan, text: z.string() }),
+]);
 
 const attemptState = z.enum(["active", "yielded", "reclaimed", "settled"]);
 const quest = z.strictObject({
@@ -173,6 +180,13 @@ function commons<Tag extends z.ZodRawShape>(tag: Tag) {
     z.strictObject({ ...tag, type, action: z.literal("lessons_query"), lessons: lesson.array(), more: z.boolean() }),
     z.strictObject({ ...tag, type, action: z.literal("lesson_update"), lesson }),
     z.strictObject({ ...tag, type, action: z.literal("lesson_delete"), id: positiveId }),
+    z.strictObject({
+      ...tag, type, action: z.literal("lessons_evaluate"), ast_unavailable: z.uint32(),
+      fired: z.strictObject({
+        lesson_id: positiveId, family: lessonFamily, title: z.string(), body: z.string(), urgency,
+        pattern_kind: z.enum(["regex", "ast"]), matched_pattern: z.string(), fires: integer.positive(),
+      }).array(),
+    }),
   ]);
 }
 
@@ -197,10 +211,14 @@ function research<Tag extends z.ZodRawShape>(tag: Tag) {
     }),
     z.strictObject({
       ...tag, type, action: z.literal("orihon_read"), end: count, next: count.nullable(),
-      entries: z.discriminatedUnion("kind", [
-        z.strictObject({ kind: z.literal("unit"), seq: count, text: z.string() }),
-        z.strictObject({ kind: z.literal("fold"), level: count.max(255), first: count, last: count, text: z.string() }),
-      ]).array(),
+      entries: orihonEntry.array(),
+    }),
+    z.strictObject({ ...tag, type, action: z.literal("orihon_status"), mode: orihonMode }),
+    z.strictObject({ ...tag, type, action: z.literal("orihon_record"), seq: count, digest: sha256, folded_nodes: z.uint32() }),
+    z.strictObject({
+      ...tag, type, action: z.literal("orihon_fold_view"), view_mode: z.enum(["growing", "compacting"]),
+      end: count, cut: count, prefix: z.string(), tail: orihonEntry.array(),
+      folded_spans: z.strictObject(orihonSpan).array(), transitions: z.uint32(),
     }),
   ]);
 }

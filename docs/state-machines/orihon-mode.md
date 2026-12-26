@@ -13,7 +13,15 @@ PostgreSQL saves lock an active spirit through insert. Units are limited to 1 Mi
 
 `View` accepts ordered leaves and verified sibling parents. `merge_down` returns Hearth transitions: exceeding the byte budget starts compaction, and reaching the lower target resumes growth. Missing parents leave the view compacting. `cut` and `render` expand folds across an exclusive unit boundary without changing the live view.
 
-The census below describes the legacy stack. M2 archive storage covers units and nodes, not Host session policy, compaction jobs or persisted views.
+## Clean-core live view
+
+The room starts in `off`. A change to `fold` fills in missing leaves and complete branches before it reports success. A concurrent capture waits for this step. The view uses stored summaries, not a network service.
+
+`tail_units` sets the stride. Each stride moves one group of turns into the prefix. For example, a stride of four keeps turns 0 to 3 in the prefix while the archive grows from eight to eleven turns. Turn numbers start at zero. At twelve turns the prefix covers turns 0 to 7.
+
+With the same budget and target, the prefix bytes stay identical within a stride. Only the tail grows. The tail holds fewer than two strides. If the tail exceeds 1 MiB, request fewer units. No view can discard a source turn to meet a byte target. If the widest available summaries cannot fit, the view stays in `compacting`.
+
+The census below describes the legacy stack.
 
 ## Legacy census
 

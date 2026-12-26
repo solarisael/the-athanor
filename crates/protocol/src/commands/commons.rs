@@ -11,19 +11,34 @@ use std::num::{NonZeroU16, NonZeroU32};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     HallwayCreate(HallwayCreate),
-    HallwayJoin { hallway: Slug },
+    HallwayJoin {
+        hallway: Slug,
+    },
     HallwayRead(HallwayRead),
     HallwayInbox {},
-    HallwayKnockPolicySet { from_room: RoomKey, allow: bool },
+    HallwayKnockPolicySet {
+        from_room: RoomKey,
+        allow: bool,
+    },
     LessonsQuery(LessonsQuery),
     LessonUpdate(LessonUpdate),
     LessonDelete(LessonGuard),
+    LessonsEvaluate {
+        session_id: NonEmptyText<128>,
+        #[serde(default)]
+        project: Option<Slug>,
+        #[serde(deserialize_with = "lesson_surfaces")]
+        surfaces: Vec<LessonSurface>,
+    },
 }
 
 impl Command {
     pub const fn receipt_operation(&self) -> Option<&'static str> {
         match self {
-            Self::HallwayRead(_) | Self::HallwayInbox {} | Self::LessonsQuery(_) => None,
+            Self::HallwayRead(_)
+            | Self::HallwayInbox {}
+            | Self::LessonsQuery(_)
+            | Self::LessonsEvaluate { .. } => None,
             Self::HallwayCreate(_) => Some("hallway_create"),
             Self::HallwayJoin { .. } => Some("hallway_join"),
             Self::HallwayKnockPolicySet { .. } => Some("hallway_knock_policy_set"),
@@ -95,6 +110,32 @@ pub struct LessonsQuery {
     /// Defaults to 12, or 50 with `ids`. At most 50.
     #[serde(default)]
     pub limit: Option<NonZeroU16>,
+}
+
+fn lesson_surfaces<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<LessonSurface>, D::Error> {
+    let surfaces = Vec::deserialize(input)?;
+
+    if !(1..=16).contains(&surfaces.len()) {
+        return Err(serde::de::Error::custom("expected 1-16 lesson surfaces"));
+    }
+
+    Ok(surfaces)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "surface", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LessonSurface {
+    Prose {
+        text: NonEmptyText<65_536>,
+    },
+    Tool {
+        name: ToolName,
+        #[serde(default)]
+        path: Option<NonEmptyText<512>>,
+        text: NonEmptyText<65_536>,
+    },
 }
 
 /// The caller must know the current title before it can change or remove a lesson.
@@ -221,6 +262,12 @@ pub enum Reply {
     LessonDelete {
         id: PositiveId,
     },
+    LessonsEvaluate {
+        /// New fires in surface order, then blocks repeated inside their cooldown.
+        fired: Vec<LessonFire>,
+        /// Lesson and surface pairs that no available AST grammar could check.
+        ast_unavailable: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,4 +310,25 @@ pub struct LessonView {
     pub tags: Vec<Slug>,
     pub stage: Option<Slug>,
     pub trigger: Option<LessonTrigger>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    Regex,
+    Ast,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LessonFire {
+    pub lesson_id: PositiveId,
+    pub family: LessonFamily,
+    pub title: String,
+    pub body: String,
+    pub urgency: Urgency,
+    pub pattern_kind: PatternKind,
+    pub matched_pattern: String,
+    /// Fires in this room's ledger. A block repeated inside its cooldown adds none.
+    pub fires: i64,
 }

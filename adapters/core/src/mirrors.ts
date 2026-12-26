@@ -10,7 +10,7 @@ type Say = Extract<ServerResponse, { type: "chat_say" }>;
 type Delta = Extract<ServerEvent, { type: "chat_delta" }>;
 type Knock = Extract<ServerResponse, { type: "hallway_knock_step" }>;
 type Created = Extract<ServerResponse, { type: "hallway_knock_create" }>;
-type Mode = Extract<ServerResponse, { type: "orihon_mode_set" }>;
+type Mode = Extract<ServerResponse, { type: "orihon_mode_set" } | { action: "orihon_status" }>;
 
 // A snapshot can start mid-turn. Only the Host can advance a turn or a knock.
 export class ChatMirror {

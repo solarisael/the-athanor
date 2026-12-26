@@ -3,12 +3,16 @@ import { z } from "zod/v4";
 import { catalog, parseTool } from "../core/src/catalog.ts";
 import { HostClient } from "../core/src/client.ts";
 import { resolveEnv } from "../core/src/env.ts";
+import { orihonMode } from "../core/src/inputs.ts";
 import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/src/mirrors.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
+import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry, type Fold } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
-import { contextMessage, promptQuery, showStatus } from "./transcript.ts";
+import { contextMessage, finalAnswer, promptQuery, redact, showStatus } from "./transcript.ts";
+import { LessonGuard } from "./ttsr.ts";
 
 const tools = catalog.filter(tool => tool.surfaces.omp);
+const orihonChoices: readonly string[] = ["status", ...orihonMode.options];
 
 export default function athanor(pi: ExtensionAPI) {
   const pipeline = new Pipeline();
@@ -22,20 +26,38 @@ export default function athanor(pi: ExtensionAPI) {
 
   // Ambient hooks must not block an ordinary OMP turn. Explicit tools below
   // reject instead: a missing Host receipt is never a successful write.
-  async function hook<T>(stage: Stage, ctx: ExtensionContext, action: () => T | Promise<T>) {
+  async function hook<T>(stage: Stage, ctx: ExtensionContext, action: () => T | Promise<T>, name: string = stage) {
     try {
       return await pipeline.run(stage, action);
     } catch {
-      ctx.ui.notify(`Athanor: ${stage} unavailable`, "warning");
+      ctx.ui.notify(`Athanor: ${name} unavailable`, "warning");
     }
   }
 
-  pi.on("session_start", (_, ctx) => hook("SessionStart", ctx, () => {
+  pi.on("session_start", (_, ctx) => hook("SessionStart", ctx, async () => {
     session?.client.close();
     session = undefined;
     session = new Session();
     showStatus(ctx, session.context);
+    await session.request("orihon_status", {});
   }));
+
+  pi.on("before_agent_start", (_, ctx) => {
+    if (!session || ctx.agent.kind === "sub") return;
+
+    return hook("PreInvocation", ctx, async () => {
+      const current = active();
+      current.fold = await refreshFold(current, ctx, current.fold);
+    }, "Orihon");
+  });
+
+  // OMP calls this for every provider request, even in runs that skip before_agent_start.
+  // It never waits for the Host. Without a fold, OMP sends its whole history.
+  pi.on("context", ({ messages }, ctx) => {
+    if (ctx.agent.kind === "sub" || session?.orihon.mode !== "fold" || !session.fold) return;
+
+    return { messages: foldContext(messages, ctx.sessionManager.getBranch(), session.config.room, session.fold) };
+  });
 
   pi.on("before_agent_start", (event, ctx) => hook("PreInvocation", ctx, async () => {
     const current = active();
@@ -66,24 +88,41 @@ export default function athanor(pi: ExtensionAPI) {
     }
   }));
 
-  pi.on("tool_call", (event, ctx) => {
-    if (!tools.some(tool => tool.name === event.toolName)) return;
+  pi.on("tool_call", async (event, ctx) => {
+    if (tools.some(tool => tool.name === event.toolName)) {
+      await hook("ToolCall", ctx, () => { active().calls++; });
+      return;
+    }
 
-    return hook("ToolCall", ctx, () => { active().calls++; });
+    // OMP blocks a call whose hook times out, so the guard must not wait behind slow House requests.
+    const current = session;
+
+    return current?.guard.tool(event, ctx, current.request.bind(current));
   });
 
   pi.on("agent_end", (event, ctx) => {
     if (event.willContinue) return;
 
-    return hook("PostTurn", ctx, () => {
+    // OMP can switch sessions while this run waits in the queue.
+    const branch = ctx.sessionManager.getBranch();
+
+    return hook("PostTurn", ctx, async () => {
       const current = active();
-      pi.appendEntry("athanor.turn", {
+      const mark = await archiveTurn(current, ctx, branch);
+      pi.appendEntry(turnEntry, {
         context: current.context.state,
         calls: current.calls,
         chat: current.chat.current,
         knock: current.knock.current,
         orihon: current.orihon.mode,
+        ...mark,
       });
+
+      const prose = finalAnswer(event.messages);
+
+      if (prose && ctx.agent.kind === "main") {
+        await current.guard.prose(redact(prose, current.config.token), ctx, current.request.bind(current));
+      }
     });
   });
 
@@ -96,6 +135,28 @@ export default function athanor(pi: ExtensionAPI) {
       session = undefined;
       showStatus(ctx, { state: "Idle" });
     });
+  });
+
+  pi.registerCommand("orihon", {
+    description: "Show whether this room records conversations, or set it to off, log or fold",
+    getArgumentCompletions: typed => orihonChoices
+      .filter(choice => choice.startsWith(typed))
+      .map(choice => ({ value: choice, label: choice })),
+    handler: async (args, ctx) => {
+      const choice = args.trim() || "status";
+
+      if (!orihonChoices.includes(choice)) {
+        ctx.ui.notify(`Usage: /orihon ${orihonChoices.join("|")}`, "warning");
+        return;
+      }
+
+      try {
+        const mode = await pipeline.run("Command", () => chooseMode(active(), choice));
+        ctx.ui.notify(`Orihon: ${mode}`, "info");
+      } catch (error) {
+        ctx.ui.notify(`Athanor: ${error instanceof Error ? error.message : "Orihon unavailable"}`, "error");
+      }
+    },
   });
 
   for (const { name, description, schema } of tools) {
@@ -115,12 +176,15 @@ export default function athanor(pi: ExtensionAPI) {
 }
 
 class Session {
+  readonly startedAt = new Date().toISOString();
   readonly config = resolveEnv();
   readonly client = new HostClient(this.config);
+  readonly guard = new LessonGuard();
   readonly chat = new ChatMirror();
   readonly knock = new KnockMirror();
   readonly orihon = new OrihonMirror();
   context: PanelState<string> = { state: "Idle" };
+  fold?: Fold;
   calls = 0;
 
   async request(name: string, raw: unknown): Promise<ServerResponse> {
@@ -137,6 +201,9 @@ class Session {
         break;
       case "orihon_mode_set":
         this.orihon.observe(reply);
+        break;
+      case "research":
+        if (reply.action === "orihon_status") this.orihon.observe(reply);
         break;
     }
 

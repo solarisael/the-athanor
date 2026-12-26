@@ -47,6 +47,10 @@ export const organCommands = {
     },
     delete_lesson: { type: "commons", action: "lesson_delete", family: "coding", id: 1, expected_title: "Moor" },
 
+    lessons_evaluate: {
+        type: "commons", action: "lessons_evaluate", session_id: "door-session", project: "harbour",
+        surfaces: [{ surface: "tool", name: "edit", path: "shaders/tide.wgsl", text: "let tide = 1;" }, { surface: "prose", text: "Low tide" }],
+    },
     giga_candidate_list: { type: "research", action: "giga_candidate_list", state: "pending", before: 9 },
     giga_health: { type: "research", action: "giga_health" },
     giga_queue_maintenance: { type: "research", action: "giga_queue_maintenance", operation: "check" },
@@ -63,6 +67,9 @@ export const organCommands = {
         target: { kind: "project_lesson", project: "harbour", slug: "door-berth", title: "Berth", body: "Moor first." },
     },
     orihon: { type: "research", action: "orihon_read", mode: "view" },
+    orihon_status: { type: "research", action: "orihon_status" },
+    orihon_record: { type: "research", action: "orihon_record", text: "User: Is the lamp lit?\nAssistant: It is." },
+    orihon_fold_view: { type: "research", action: "orihon_fold_view", budget_bytes: 4_096, target_bytes: 2_048, tail_units: 1 },
 
     quest_board: { type: "quests", action: "quest_board", states: [], limit: 5 },
     quest_evidence: { type: "quests", action: "quest_evidence", quest_id: 1, after_item: 2 },

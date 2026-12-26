@@ -10,10 +10,37 @@ const MAX_ENTRIES: usize = 64;
 /// One archived unit can exceed this, so every page admits its first entry.
 const PAGE_BYTES: usize = 512 * 1024;
 
+pub async fn past(archive: &impl Archive, query: &str) -> Result<Vec<presence::PastTurn>, Failure> {
+    let hits = orihon_fold::search_units(archive, query, 4)
+        .await
+        .map_err(storage)?;
+    Ok(hits
+        .into_iter()
+        .map(|hit| presence::PastTurn {
+            seq: hit.seq,
+            excerpt: hit.excerpt,
+        })
+        .collect())
+}
+
 pub async fn read_archive(archive: &impl Archive, read: &OrihonRead) -> Result<Reply, Failure> {
     let end = archive.next_seq().await.map_err(storage)?;
 
     let (entries, next) = match *read {
+        OrihonRead::Search { ref query, limit } => {
+            let count = limit.map_or(10, |n| usize::from(n.get())).min(MAX_ENTRIES);
+            let hits = orihon_fold::search_through(archive, query.as_str(), count, end)
+                .await
+                .map_err(storage)?;
+            let entries = hits
+                .into_iter()
+                .map(|hit| OrihonEntry::Unit {
+                    seq: hit.seq,
+                    text: hit.excerpt,
+                })
+                .collect();
+            (entries, None)
+        }
         OrihonRead::Range { start, limit } => {
             let count = limit.map_or(MAX_ENTRIES, |n| usize::from(n.get()));
             page(archive, start, end, count.min(MAX_ENTRIES), false).await?
@@ -55,7 +82,7 @@ async fn page(
             Key::Unit(seq) => seq,
             Key::Node(span) => span.last(),
         } + 1;
-        entries.push(wire(&entry));
+        entries.push(wire(entry));
     }
 
     Ok((entries, (cursor < stop).then_some(cursor)))
@@ -63,15 +90,13 @@ async fn page(
 
 /// Folds may lag behind the archive. Try narrower ones before the original unit.
 async fn widest(archive: &impl Archive, first: u64, stop: u64) -> Result<Entry, Failure> {
-    let top = first.trailing_zeros().min((stop - first).ilog2()) as u8;
-
-    for span in (0..=top).rev().filter_map(|level| Span::new(first, level)) {
-        match archive.load(Key::Node(span)).await {
-            Err(error) if absent(&error) => {}
-            found => return found.map_err(storage),
-        }
+    match orihon_fold::widest_fold(archive, first, stop)
+        .await
+        .map_err(storage)?
+    {
+        Some((_, entry)) => Ok(entry),
+        None => archive.load(Key::Unit(first)).await.map_err(storage),
     }
-    archive.load(Key::Unit(first)).await.map_err(storage)
 }
 
 async fn unfold(
@@ -87,7 +112,7 @@ async fn unfold(
         )
     })?;
     archive.load(Key::Node(span)).await.map_err(|error| {
-        if absent(&error) {
+        if orihon_fold::is_missing(&error) {
             refuse(
                 FailureClass::NotFound,
                 "fold_absent",
@@ -104,14 +129,16 @@ async fn unfold(
     };
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
-        entries.push(wire(&archive.load(key).await.map_err(storage)?));
+        entries.push(wire(archive.load(key).await.map_err(storage)?));
     }
     Ok(entries)
 }
 
-fn wire(entry: &Entry) -> OrihonEntry {
-    let text = entry.text().to_owned();
-    match entry.key() {
+pub(super) fn wire(entry: Entry) -> OrihonEntry {
+    let key = entry.key();
+    let text = entry.into_text();
+
+    match key {
         Key::Unit(seq) => OrihonEntry::Unit { seq, text },
         Key::Node(span) => OrihonEntry::Fold {
             level: span.level(),
@@ -120,13 +147,4 @@ fn wire(entry: &Entry) -> OrihonEntry {
             text,
         },
     }
-}
-
-fn absent(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<sqlx::Error>(),
-        Some(sqlx::Error::RowNotFound)
-    ) || error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }

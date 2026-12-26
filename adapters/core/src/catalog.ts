@@ -4,10 +4,9 @@ import {
     verdict, visibilityScope,
 } from "./inputs.ts";
 import { organTools } from "./organs.ts";
-import { isIssued, shared, tool, type Surfaces } from "./tool.ts";
+import { isIssued, ompOnly, shared, tool, type Surfaces } from "./tool.ts";
 
 const context = { ...shared, antigravity: true };
-const lifecycle = { ...shared, mcp: false };
 const settlement = { quest_id: positiveId, item_id: positiveId, verdict };
 
 const definitions = [
@@ -45,9 +44,9 @@ const definitions = [
     tool("docket_abandon", "Abandon a Docket quest with a reason.", shared,
         { type: "docket", action: "abandon" }, z.strictObject({ quest_id: positiveId, reason: text(512) })),
 
-    tool("restart_request", "Request a restart with a capability digest.", lifecycle,
+    tool("restart_request", "Request a restart with a capability digest.", ompOnly,
         { type: "restart", action: "request" }, z.strictObject({ reason: text(512), capability_digest: sha256 })),
-    tool("restart_transition", "Advance a restart intent with its proof digest.", lifecycle,
+    tool("restart_transition", "Advance a restart intent with its proof digest.", ompOnly,
         { type: "restart", action: "transition" }, z.strictObject({
             intent_id: uuid, proof_digest: sha256,
             event: z.enum(["arm_exit", "keeper_claim", "begin_relaunch", "verify_successor", "fail", "expire"]),
@@ -62,11 +61,11 @@ const definitions = [
         { type: "orihon_mode_set" }, z.strictObject({ mode: orihonMode })),
     tool("spell_cast_evidence", "Record a terminal spell cast with coverage and verifier observations.", shared,
         { type: "spell_cast_evidence" }, z.strictObject({ cast, evidence })),
-    tool("worker_step", "Advance the named worker instance through its lifecycle.", lifecycle,
+    tool("worker_step", "Advance the named worker instance through its lifecycle.", ompOnly,
         { type: "worker_step" }, z.strictObject({
             instance_id: uuid, event: z.enum(["bind_session", "begin_work", "request_handoff", "settle", "budget_exhausted", "retire"]),
         })),
-    tool("spirit_step", "Retire or reopen the spirit of a specific room.", lifecycle,
+    tool("spirit_step", "Retire or reopen the spirit of a specific room.", ompOnly,
         { type: "spirit_step" }, z.strictObject({ target_room: room, event: z.enum(["retire", "reopen"]) })),
     tool("prepare_context", "Ask the Host for context within a byte budget.", context,
         { type: "prepare_context" }, z.strictObject({ query: text(512), max_bytes: nonzeroU16 })),

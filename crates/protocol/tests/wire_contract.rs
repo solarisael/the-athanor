@@ -13,6 +13,7 @@ use hearth_ids::{
     Sha256Hex, Slug, UuidLower, VisibilityScope,
 };
 use protocol::{
+    ClientCommand, ClientEnvelope, CommandMeta, EventMeta, Failure, FailureClass, PROTOCOL_VERSION,
     commands::{
         commons::TriggerScope,
         hallway::{HallwayKnockCreate, HallwayKnockStep, HallwayPost},
@@ -20,7 +21,6 @@ use protocol::{
         planes::{DocketAction, GigaReviewCommand, RestartAction},
         runtime::{ChatSay, OrihonModeSet, SpellCastRecord, SpiritStep, WorkerStep},
     },
-    ClientCommand, ClientEnvelope, CommandMeta, EventMeta, Failure, FailureClass, PROTOCOL_VERSION,
     redact_secrets,
 };
 use std::num::{NonZeroU16, NonZeroU32};
@@ -53,7 +53,9 @@ fn every_client_command_variant_round_trips_through_serde_json() {
             room: Some(CommonsOrRoomKey::Commons),
             title: NonEmptyText::parse("Milestone 1").unwrap(),
             body: NonEmptyText::parse("Pure core landed").unwrap(),
-            scope: VisibilityScope::Up { min_elevation: Elevation::parse(2).unwrap() },
+            scope: VisibilityScope::Up {
+                min_elevation: Elevation::parse(2).unwrap(),
+            },
             event_date: Some(CalendarDate::parse("2026-12-25").unwrap()),
             supersedes: Some(id1),
         }),
@@ -149,15 +151,20 @@ fn every_client_command_variant_round_trips_through_serde_json() {
             turn_id: uid,
             text: NonEmptyText::parse("shalom").unwrap(),
         }),
-        ClientCommand::OrihonModeSet(OrihonModeSet { mode: OrihonMode::Fold }),
-        ClientCommand::SpellCastRecord(SpellCastRecord::new(
-            uid,
-            Slug::parse("locust-swarm").unwrap(),
-            ModelHonesty::Primary,
-            CastPhase::Delivered,
-            0,
-            sha.clone(),
-        ).unwrap()),
+        ClientCommand::OrihonModeSet(OrihonModeSet {
+            mode: OrihonMode::Fold,
+        }),
+        ClientCommand::SpellCastRecord(
+            SpellCastRecord::new(
+                uid,
+                Slug::parse("locust-swarm").unwrap(),
+                ModelHonesty::Primary,
+                CastPhase::Delivered,
+                0,
+                sha.clone(),
+            )
+            .unwrap(),
+        ),
         ClientCommand::WorkerStep(WorkerStep {
             instance_id: uid,
             event: InstanceEvent::BudgetExhausted,
@@ -169,14 +176,25 @@ fn every_client_command_variant_round_trips_through_serde_json() {
     ];
 
     for cmd in all {
-        let env = ClientEnvelope { version: PROTOCOL_VERSION, meta: sample_meta(), command: cmd };
+        let env = ClientEnvelope {
+            version: PROTOCOL_VERSION,
+            meta: sample_meta(),
+            command: cmd,
+        };
         let wire = serde_json::to_string(&env).unwrap();
         let back: ClientEnvelope = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, env);
     }
 
-    let em = EventMeta { projection_id: Slug::parse("recall-policy").unwrap(), sequence: 7, state_hash: sha };
-    assert_eq!(serde_json::from_str::<EventMeta>(&serde_json::to_string(&em).unwrap()).unwrap(), em);
+    let em = EventMeta {
+        projection_id: Slug::parse("recall-policy").unwrap(),
+        sequence: 7,
+        state_hash: sha,
+    };
+    assert_eq!(
+        serde_json::from_str::<EventMeta>(&serde_json::to_string(&em).unwrap()).unwrap(),
+        em
+    );
 }
 
 #[test]
@@ -217,14 +235,17 @@ fn unknown_fields_and_illegal_wire_states_are_rejected() {
         "command": {"type": "recall_query", "query": "hi", "limit": 0}
     }"#;
     assert!(serde_json::from_str::<ClientEnvelope>(zero_limit).is_err());
-    assert!(SpellCastRecord::new(
-        UuidLower::parse("550e8400-e29b-41d4-a716-446655440001").unwrap(),
-        Slug::parse("locust-swarm").unwrap(),
-        ModelHonesty::SilentFallback,
-        CastPhase::Delivered,
-        0,
-        Sha256Hex::parse("a".repeat(64)).unwrap(),
-    ).is_err());
+    assert!(
+        SpellCastRecord::new(
+            UuidLower::parse("550e8400-e29b-41d4-a716-446655440001").unwrap(),
+            Slug::parse("locust-swarm").unwrap(),
+            ModelHonesty::SilentFallback,
+            CastPhase::Delivered,
+            0,
+            Sha256Hex::parse("a".repeat(64)).unwrap(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -264,8 +285,19 @@ fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
     let f = Failure::new(FailureClass::Unavailable, "pg_down", "akasha", msg);
     assert!(f.retryable());
     assert!(f.message().contains('\n'), "newlines must be preserved");
-    for leaked in ["secret123", "jsonpass99", "u:p@h", "sk-99999", "hunter2", "abc"] {
-        assert!(!f.message().contains(leaked), "leaked {leaked} in: {}", f.message());
+    for leaked in [
+        "secret123",
+        "jsonpass99",
+        "u:p@h",
+        "sk-99999",
+        "hunter2",
+        "abc",
+    ] {
+        assert!(
+            !f.message().contains(leaked),
+            "leaked {leaked} in: {}",
+            f.message()
+        );
     }
     assert!(f.hop().file.ends_with("wire_contract.rs"));
     for (raw, must_hide) in [
@@ -285,7 +317,10 @@ fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
         ("https://api.example.com/v1?api_key=qsecret9", "qsecret9"),
     ] {
         let out = redact_secrets(raw);
-        assert!(!out.contains(must_hide), "leaked {must_hide} from `{raw}` -> `{out}`");
+        assert!(
+            !out.contains(must_hide),
+            "leaked {must_hide} from `{raw}` -> `{out}`"
+        );
     }
 
     // Failure round-trip through serde_json
@@ -363,8 +398,36 @@ mod server {
                 r#"{"type":"research","action":"orihon_read","entries":[],"end":4,"next":null}"#,
                 None,
             ),
+            (
+                r#"{"type":"research","action":"orihon_read","mode":"search","query":"harbour"}"#,
+                r#"{"type":"research","action":"orihon_read","entries":[{"kind":"unit","seq":0,"text":"harbour"}],"end":1,"next":null}"#,
+                None,
+            ),
+            (
+                r#"{"type":"research","action":"orihon_status"}"#,
+                r#"{"type":"research","action":"orihon_status","mode":"fold"}"#,
+                None,
+            ),
+            (
+                r#"{"type":"research","action":"orihon_record","text":"hello"}"#,
+                r#"{"type":"research","action":"orihon_record","seq":0,"folded_nodes":1,"digest":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}"#,
+                Some("orihon_record"),
+            ),
+            (
+                r#"{"type":"research","action":"orihon_fold_view","budget_bytes":500,"target_bytes":300,"tail_units":3}"#,
+                r#"{"type":"research","action":"orihon_fold_view","view_mode":"growing","end":0,"cut":0,"prefix":"","tail":[],"folded_spans":[],"transitions":0}"#,
+                None,
+            ),
+            (
+                r#"{"type":"commons","action":"lessons_evaluate","session_id":"relay","surfaces":[{"surface":"tool","name":"edit","text":"light"}]}"#,
+                r#"{"type":"commons","action":"lessons_evaluate","fired":[],"ast_unavailable":0}"#,
+                None,
+            ),
         ] {
-            assert_eq!(strict::<ClientCommand>(command)?.receipt_operation(), receipt);
+            assert_eq!(
+                strict::<ClientCommand>(command)?.receipt_operation(),
+                receipt
+            );
             strict::<ServerResponse>(response)?;
         }
         Ok(())

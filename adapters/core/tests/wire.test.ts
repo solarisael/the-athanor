@@ -83,6 +83,37 @@ test("organ replies are strict within their own action and keep recall neighbors
     }
 });
 
+test("Orihon and lesson evaluation replies refuse unknown states and stray fields", () => {
+    const record = { type: "research", action: "orihon_record", seq: 0, digest: "c".repeat(64), folded_nodes: 0 } as const;
+    const status = { type: "research", action: "orihon_status", mode: "fold" } as const;
+    const span = { level: 1, first: 0, last: 1 };
+    const view = {
+        type: "research", action: "orihon_fold_view", view_mode: "growing", end: 3, cut: 2, prefix: "both\n",
+        tail: [{ kind: "unit", seq: 2, text: "two" }], folded_spans: [span], transitions: 2,
+    } as const;
+    const fire = {
+        lesson_id: 4, family: "project", title: "Moor", body: "Tie up first.", urgency: "block",
+        pattern_kind: "regex", matched_pattern: "tide", fires: 1,
+    } as const;
+    const evaluated = { type: "commons", action: "lessons_evaluate", fired: [fire], ast_unavailable: 0 } as const;
+
+    for (const reply of [record, status, view, evaluated]) {
+        expect(serverResponse.parse(reply) as object).toEqual(reply);
+        expect(serverEnvelope.parse({ ...correlated, body: { kind: "response", ...reply } }).body as object)
+            .toEqual({ kind: "response", ...reply });
+    }
+
+    for (const invalid of [
+        { ...record, digest: "C".repeat(64) }, { ...record, seq: -1 }, { ...record, mode: "log" },
+        { ...status, mode: "paused" }, { ...status, type: "orihon_mode_set" },
+        { ...view, view_mode: "folded" }, { ...view, folded_spans: [{ ...span, text: "both" }] },
+        { ...view, tail: [{ seq: 2, text: "two" }] },
+        { ...evaluated, type: "research" }, { ...evaluated, ast_unavailable: [[4, 0]] },
+        ...[{ urgency: "warn" }, { pattern_kind: "glob" }, { lesson_id: 0 }, { surface_index: 0 }]
+            .map(change => ({ ...evaluated, fired: [{ ...fire, ...change }] })),
+    ]) expect(serverResponse.safeParse(invalid).success, JSON.stringify(invalid)).toBe(false);
+});
+
 test("portable chat delivery rejects mixed controls and forged message scope", () => {
     const message = { turn_id: id, text: "hello" };
     const reply: PortableReply = { action: "chat_delivery", messages: [message], controls: [{ kind: "close" }] };

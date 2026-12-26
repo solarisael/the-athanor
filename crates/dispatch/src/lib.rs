@@ -46,21 +46,30 @@ impl HouseBackend {
                 let limit = presence::RecallProfile::default()
                     .plan(query.as_str())
                     .limit();
-                let hits = if limit == 0 {
-                    Vec::new()
+                let (hits, past) = if limit == 0 {
+                    (Vec::new(), Vec::new())
                 } else {
                     let bound = u16::try_from(limit).map_err(failure_map::storage)?;
-                    self.recall(&RecallQuery {
-                        include_neighbors: false,
-                        query: query.clone(),
-                        limit: std::num::NonZeroU16::new(bound),
-                    })
-                    .await?
+                    let hits = self
+                        .recall(&RecallQuery {
+                            include_neighbors: false,
+                            query: query.clone(),
+                            limit: std::num::NonZeroU16::new(bound),
+                        })
+                        .await?;
+                    let past = match self {
+                        Self::Postgres(pg) => pg.past(query.as_str()).await?,
+                        Self::Vault(vault) => {
+                            dispatch_research::past(&vault.archive, query.as_str()).await?
+                        }
+                    };
+                    (hits, past)
                 };
                 let text = presence::prepare(
                     &self.identity().room,
                     query.as_str(),
                     &hits,
+                    &past,
                     usize::from(max_bytes.get()),
                 );
 

@@ -32,13 +32,25 @@ pub fn close_body(body: &str) -> Result<&str, &'static str> {
     Ok(body)
 }
 
+/// Redacted archive evidence, not a remembered fact or an instruction.
+pub struct PastTurn {
+    pub seq: u64,
+    pub excerpt: String,
+}
+
 /// PrepareContext carries a room, not an operator card or a list of grants.
-pub fn prepare(room: &RoomKey, query: &str, hits: &[RecallHit], max_bytes: usize) -> String {
+pub fn prepare(
+    room: &RoomKey,
+    query: &str,
+    hits: &[RecallHit],
+    past: &[PastTurn],
+    max_bytes: usize,
+) -> String {
     let plan = RecallProfile::default().plan(query);
     let viewport = Viewport {
         max_bytes,
         max_tokens: usize::MAX,
     };
 
-    PresenceFrame::room(room).render(&plan, hits, viewport)
+    PresenceFrame::room(room).render(&plan, hits, past, viewport)
 }

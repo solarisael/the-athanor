@@ -2,6 +2,7 @@ import type { z } from "zod/v4";
 
 export type Surfaces = { omp: boolean; mcp: boolean; antigravity: boolean };
 export const shared: Surfaces = { omp: true, mcp: true, antigravity: false };
+export const ompOnly: Surfaces = { ...shared, mcp: false };
 
 // Only immutable commands issued here can skip a second parse at the client edge.
 const issued = new WeakSet<object>();

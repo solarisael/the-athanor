@@ -91,8 +91,15 @@ impl Entry {
     pub fn key(&self) -> Key {
         self.key
     }
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn into_text(self) -> String {
+        self.text
     }
 
     fn verified(key: Key, text: String, source: Option<String>, digest: String) -> Result<Self> {

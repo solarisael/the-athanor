@@ -35,6 +35,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("named_entities", "id"),
     ("restart_intent_events", "sequence"),
     ("spirit_texts", "id"),
+    ("worker_notebooks", "entry_id"),
 ];
 
 pub type Floors = BTreeMap<&'static str, i64>;

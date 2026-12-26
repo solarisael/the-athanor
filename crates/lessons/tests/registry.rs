@@ -1,4 +1,4 @@
-use hearth_ids::{CommonsOrRoomKey, PositiveId, Slug};
+use hearth_ids::{CommonsOrRoomKey, LessonTag, PositiveId, Slug};
 use lessons::store::{self, Family};
 use lessons::triggers::{Match, Outcome, Surface, TriggerScope, TriggerSpec};
 use protocol::commands::{
@@ -31,6 +31,40 @@ async fn schema(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn upgrade_recovers_imported_role_tags_once_without_reviving_removed_tags(
+    pool: PgPool,
+) -> Result<(), lessons::Error> {
+    schema(&pool).await;
+    sqlx::raw_sql(r#"CREATE TABLE import_source(rel text, doc jsonb);
+        INSERT INTO import_source VALUES ('lessons',
+          '{"lesson_key":"coding","id":7,"created_at":"2026-01-01T00:00:00Z","tags":["rust","familiar-role:shared","familiar-role:unknown"]}');
+        INSERT INTO lessons(family,scope,slug,title,body,created_at,trigger_spec)
+        VALUES ('coding','house','legacy-coding-7','Lesson','Edited body','2026-01-01T00:00:00Z','{"tags":["rust"]}')"#)
+        .execute(&pool).await?;
+    lessons::install(&pool).await?;
+    let room = hearth_ids::RoomKey::parse("north").unwrap();
+    let query =
+        serde_json::from_value(json!({"family":"coding","tag":"familiar-role:shared"})).unwrap();
+    let page = store::search(&pool, &room, &query).await?;
+    assert_eq!(page.lessons[0].body, "Edited body");
+    assert_eq!(
+        page.lessons[0].trigger_spec.as_ref().unwrap().tags[0].as_str(),
+        "rust"
+    );
+    sqlx::query("UPDATE lessons SET trigger_spec=NULL")
+        .execute(&pool)
+        .await?;
+    lessons::install(&pool).await?;
+    assert!(
+        store::search(&pool, &room, &query)
+            .await?
+            .lessons
+            .is_empty()
+    );
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]
@@ -210,7 +244,7 @@ async fn typed_write_preserves_family_identity_and_scope(
         match family {
             Family::Coding => assert_eq!(
                 read.trigger_spec.unwrap().tags,
-                [Slug::parse("rust").unwrap()]
+                [LessonTag::try_from("rust".to_owned()).unwrap()]
             ),
             Family::Project => assert_eq!(read.project.as_deref(), Some("demo")),
             Family::Audio => assert_eq!(
@@ -297,7 +331,10 @@ async fn search_ranks_and_pages_and_updates_keep_the_other_metadata(
     let armed = store::update(&pool, &scope, &request).await?.unwrap();
     assert_eq!(armed.body, strong.body);
     let metadata = armed.trigger_spec.unwrap();
-    assert_eq!(metadata.tags, [Slug::parse("light").unwrap()]);
+    assert_eq!(
+        metadata.tags,
+        [LessonTag::try_from("light".to_owned()).unwrap()]
+    );
     assert_eq!(metadata.trigger.unwrap().condition, ["wick"]);
 
     request.patch = serde_json::from_value(json!({"title":"Renamed","trigger":{}})).unwrap();

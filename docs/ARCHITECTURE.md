@@ -215,8 +215,7 @@ It refuses an incompatible Host before loading.
 The Host owns room mutations, lesson selection, judgments, context preparation, memo persistence, and shared lifecycle decisions.
 OMP owns tool registration, observed turn facts, context insertion, TTSR installation, model selection, message injection, compaction, handoff, and process exit.
 
-The OMP adapter registers 64 tools: 63 House tools via `registerSolarisaelTools` (`adapters/omp/house-proof/tools.ts` plus `request_restart` in `adapters/omp/house-proof/restart-door.ts`) and `worker_notebook` in `adapters/omp/house-proof/worker-lifecycle.ts`.
-House tools execute through Host commands; `kitten_lineage_status` stays a local observation.
+OMP and MCP share notebook append and read tools through the Host. The authenticated room and the caller's book ID identify a notebook independently of worker lifecycle.
 The adapter never spawns substrate children.
 Native CLI and Host share domain execution under `crates/akasha/src/native/`.
 

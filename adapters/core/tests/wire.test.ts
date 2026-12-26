@@ -83,6 +83,23 @@ test("organ replies are strict within their own action and keep recall neighbors
     }
 });
 
+test("notebook receipts and entries retain their own strict HTTP and WebSocket shapes", () => {
+    const receipt = { type: "library", action: "worker_notebook_append", entry_id: 7 } as const;
+    const entry = { entry_id: 7, familiar: null, body: "Low tide", created_at: "2026-02-03T10:15:00+01:00" };
+    const page = { type: "library", action: "worker_notebook_read", entries: [entry], more: false } as const;
+
+    for (const reply of [receipt, page]) {
+        expect(serverResponse.parse(reply) as object).toEqual(reply);
+        const body = { kind: "response", ...reply };
+        expect(serverEnvelope.parse({ ...correlated, body }).body as object).toEqual(body);
+    }
+    for (const invalid of [
+        { ...receipt, entry_id: 0 }, { ...receipt, book_id: "tide" }, { ...page, more: 1 },
+        ...[{ entry_id: 2 ** 53 }, { familiar: undefined }, { body: null }, { room: "garden" }, { created_at: "yesterday" }]
+            .map(change => ({ ...page, entries: [{ ...entry, ...change }] })),
+    ]) expect(serverResponse.safeParse(invalid).success).toBeFalse();
+});
+
 test("Orihon and lesson evaluation replies refuse unknown states and stray fields", () => {
     const record = { type: "research", action: "orihon_record", seq: 0, digest: "c".repeat(64), folded_nodes: 0 } as const;
     const status = { type: "research", action: "orihon_status", mode: "fold" } as const;

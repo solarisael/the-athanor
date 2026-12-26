@@ -2,7 +2,7 @@
 
 use super::{Family, Lesson};
 use crate::Error;
-use hearth_ids::{NonEmptyText, PositiveId, RoomKey, Slug};
+use hearth_ids::{LessonTag, NonEmptyText, PositiveId, RoomKey, Slug};
 use protocol::commands::commons::LessonsQuery;
 use sqlx::PgPool;
 
@@ -43,7 +43,7 @@ pub async fn search(pool: &PgPool, room: &RoomKey, request: &LessonsQuery) -> Re
     .bind(family)
     .bind(ids)
     .bind(request.project.as_ref().map(Slug::as_str))
-    .bind(request.tag.as_ref().map(Slug::as_str))
+    .bind(request.tag.as_ref().map(LessonTag::as_str))
     .bind(request.stage.as_ref().map(Slug::as_str))
     .bind(request.query.as_ref().map(NonEmptyText::as_str))
     .bind(request.trigger_only)

@@ -1,4 +1,5 @@
-//! Row-locked worker and swarm lifetimes. The caller supplies the authenticated room.
+//! Worker lifetimes and notebooks. The caller supplies the authenticated room.
+pub mod notebooks;
 use hearth::{
     StateAtom, Transition,
     machines::spirits::SpiritLifecycle,
@@ -8,8 +9,15 @@ use hearth::{
 };
 use hearth_ids::RoomKey;
 use protocol::commands::runtime::WorkerStep;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
+
+pub async fn install(pool: &PgPool) -> sqlx::Result<()> {
+    sqlx::raw_sql(include_str!("../sql/install.sql"))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

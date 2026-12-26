@@ -19,6 +19,10 @@ export const verdict = z.enum(["met", "rejected", "not_applicable"]);
 export const reviewState = z.enum(["pending", "curio", "promoted", "dismissed"]);
 export const questState = z.enum(["draft", "offered", "claimed", "submitted", "refused", "settled", "abandoned"]);
 export const lessonFamily = z.enum(["coding", "project", "writing", "design", "audio"]);
+export const lessonTag = z.union([slug, z.enum([
+    "familiar-role:shared", "familiar-role:scout", "familiar-role:executor",
+    "familiar-role:tester", "familiar-role:verifier", "familiar-role:builder",
+])]);
 export const urgency = z.enum(["block", "remind"]);
 export const designDocType = z.enum(["token", "component", "contract", "guideline"]);
 
@@ -70,7 +74,7 @@ const rememberFields = z.strictObject({
     supersedes: positiveId.nullish(),
     family: lessonFamily.optional(),
     slug: slug.optional(),
-    tags: z.array(slug).optional(),
+    tags: lessonTag.array().optional(),
     project: slug.optional(),
     stage: slug.optional(),
 });

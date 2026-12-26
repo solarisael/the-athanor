@@ -77,6 +77,24 @@ impl<'a> PresenceFrame<'a> {
         })
     }
 
+    /// A familiar gets whole lessons only, never a clipped rule or personal evidence.
+    pub fn render_lessons(&self, lessons: &[(i64, String, String)], max_bytes: usize) -> String {
+        let mut out = format!("Presence: room {}\nFamiliar lessons:", self.room);
+        let header = out.len();
+        for (id, title, body) in lessons {
+            let start = out.len();
+            use core::fmt::Write;
+            let _ = write!(out, "\n- [lesson {id}] {title:?}: {body:?}");
+            if out.len() > max_bytes {
+                out.truncate(start);
+            }
+        }
+        if out.len() == header {
+            out.clear();
+        }
+        out
+    }
+
     /// Retain retrieval order. Short rows leave their unused share to later evidence.
     pub fn render(
         &self,

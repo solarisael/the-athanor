@@ -1,8 +1,8 @@
 //! Shared House surfaces: Hallway access and reading, and the lesson registry.
 
 use hearth_ids::{
-    CommonsOrRoomKey, DomainError, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug,
-    UuidLower,
+    CommonsOrRoomKey, DomainError, LessonTag, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey,
+    Slug, UuidLower,
 };
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
@@ -95,7 +95,7 @@ pub struct LessonsQuery {
     #[serde(default)]
     pub project: Option<Slug>,
     #[serde(default)]
-    pub tag: Option<Slug>,
+    pub tag: Option<LessonTag>,
     #[serde(default)]
     pub stage: Option<Slug>,
     /// Full-text search. Results are ranked when present and in ID order otherwise.
@@ -161,7 +161,7 @@ pub struct LessonUpdate {
 pub struct LessonPatch {
     pub title: Option<NonEmptyText<200>>,
     pub body: Option<NonEmptyText<16_384>>,
-    pub tags: Option<Vec<Slug>>,
+    pub tags: Option<Vec<LessonTag>>,
     /// A trigger with no conditions disarms the lesson.
     pub trigger: Option<LessonTrigger>,
 }
@@ -307,7 +307,7 @@ pub struct LessonView {
     pub slug: String,
     pub title: String,
     pub body: String,
-    pub tags: Vec<Slug>,
+    pub tags: Vec<LessonTag>,
     pub stage: Option<Slug>,
     pub trigger: Option<LessonTrigger>,
 }

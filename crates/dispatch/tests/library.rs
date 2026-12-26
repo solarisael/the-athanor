@@ -1,10 +1,12 @@
 use anyhow::{Result, bail};
-use dispatch::{HouseBackend, PgHouse, RoomIdentity};
+use dispatch::{HouseBackend, PgHouse, RoomIdentity, VaultHouse};
 use hearth::machines::{authority::RecordAuthority, spirits::SpiritLifecycle};
 use hearth_ids::{OperatorKey, RoomKey, Slug};
 use protocol::{
     ClientEnvelope, Failure, FailureClass, ServerResponse,
-    commands::library::{CanonEntity, DesignDoc, DesignDocCount, RecallMode, Reply},
+    commands::library::{
+        CanonEntity, DesignDoc, DesignDocCount, RecallMode, Reply, WorkerNotebookEntry,
+    },
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -459,6 +461,121 @@ async fn room_state_renames_without_waiting_on_its_own_lock(pool: PgPool) -> Res
     Ok(())
 }
 
+async fn notebook(
+    backend: &HouseBackend,
+    mut args: Value,
+) -> Result<(Vec<WorkerNotebookEntry>, bool)> {
+    args["action"] = json!("worker_notebook_read");
+    let Reply::WorkerNotebookRead { entries, more } = ask(backend, args).await? else {
+        bail!("missing notebook page")
+    };
+    Ok((entries, more))
+}
+
+#[sqlx::test(migrations = false)]
+async fn notebooks_are_scoped_to_the_room_and_book_across_install(pool: PgPool) -> Result<()> {
+    let north = setup(&pool).await?;
+    // Recreate the pre-notebook House, then reapply the extension with data in place.
+    sqlx::query("DROP TABLE worker_notebooks")
+        .execute(&pool)
+        .await?;
+    worker_store::install(&pool).await?;
+    let append = json!({"action":"worker_notebook_append","book_id":"watch",
+        "familiar":"gull","body":"First light"});
+    let Reply::WorkerNotebookAppend { entry_id } = ask(&north, append).await? else {
+        bail!("missing notebook receipt")
+    };
+    worker_store::install(&pool).await?;
+    let watch = json!({"book_id":"watch"});
+    let south = open(&pool, "south", "rival")?;
+    assert_eq!(notebook(&south, watch.clone()).await?, (vec![], false));
+    for (backend, book) in [(&north, "tides"), (&south, "watch")] {
+        ask(
+            backend,
+            json!({"action":"worker_notebook_append","book_id":book,"body":"High tide"}),
+        )
+        .await?;
+        let (page, more) = notebook(backend, json!({"book_id":book})).await?;
+        assert!(!more);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].familiar, None);
+        assert_eq!(page[0].body, "High tide");
+    }
+    let (page, more) = notebook(&north, watch).await?;
+    assert!(!more);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].entry_id, entry_id);
+    assert_eq!(page[0].familiar.as_deref(), Some("gull"));
+    assert_eq!(page[0].body, "First light");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn notebook_cursor_is_exclusive_and_limit_lookahead_is_widened(pool: PgPool) -> Result<()> {
+    let north = setup(&pool).await?;
+    sqlx::query(
+        "INSERT INTO worker_notebooks(room,book_id,body)
+         SELECT 'north','log',n::text FROM generate_series(1,152) AS g(n) ORDER BY g.n",
+    )
+    .execute(&pool)
+    .await?;
+    let (first, more) = notebook(&north, json!({"book_id":"log"})).await?;
+    assert!(more);
+    assert_eq!(first.len(), 50);
+    let after = first[49].entry_id;
+    let request = json!({"book_id":"log","after":after,"limit":101});
+    let (next, more) = notebook(&north, request).await?;
+    assert!(more);
+    assert_eq!(next.len(), 101);
+    for (n, row) in first.iter().chain(&next).enumerate() {
+        assert_eq!(row.body, (n + 1).to_string());
+    }
+    let tail = json!({"book_id":"log","after":next[100].entry_id,"limit":u16::MAX});
+    let (last, more) = notebook(&north, tail).await?;
+    assert!(!more);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].body, "152");
+    let exact = json!({"book_id":"log","after":next[100].entry_id,"limit":1});
+    assert_eq!(notebook(&north, exact).await?, (last, false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn notebooks_reject_invalid_fields_and_require_postgres() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let vault = HouseBackend::Vault(VaultHouse::open(
+        dir.path(),
+        RoomIdentity {
+            room: RoomKey::parse("north")?,
+            operator: None,
+        },
+    )?);
+    for command in [
+        json!({"action":"worker_notebook_append","book_id":"watch","body":"First light"}),
+        json!({"action":"worker_notebook_read","book_id":"watch"}),
+    ] {
+        assert_eq!(
+            refused(&vault, command.clone()).await?.code(),
+            "postgres_required"
+        );
+        let mut forged = command;
+        forged["room"] = json!("south");
+        assert!(library(&vault, forged).is_err());
+    }
+    for invalid in [
+        json!({"action":"worker_notebook_read","book_id":"a".repeat(129)}),
+        json!({"action":"worker_notebook_read","book_id":"watch","after":null}),
+        json!({"action":"worker_notebook_read","book_id":"watch","after":0}),
+        json!({"action":"worker_notebook_read","book_id":"watch","limit":0}),
+        json!({"action":"worker_notebook_read","book_id":"watch","limit":65536}),
+        json!({"action":"worker_notebook_append","book_id":"watch","body":" "}),
+        json!({"action":"worker_notebook_append","book_id":"watch","body":"a","familiar":""}),
+    ] {
+        assert!(library(&vault, invalid).is_err());
+    }
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 async fn wrong_operator_and_retired_room_are_refused_everywhere(pool: PgPool) -> Result<()> {
     let north = setup(&pool).await?;
@@ -468,6 +585,8 @@ async fn wrong_operator_and_retired_room_are_refused_everywhere(pool: PgPool) ->
         draft("Lantern glow", None),
         page("north", json!({"version":1})),
         json!({"action":"familiar_status"}),
+        json!({"action":"worker_notebook_append","book_id":"watch","body":"Intruder"}),
+        json!({"action":"worker_notebook_read","book_id":"watch"}),
         json!({"action":"room_state_read"}),
         json!({"action":"room_state_set","embodied_spirit":"Intruder","operator_name":"Intruder"}),
         json!({"action":"recall_policy_read"}),
@@ -504,6 +623,7 @@ async fn wrong_operator_and_retired_room_are_refused_everywhere(pool: PgPool) ->
     let untouched: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM design_documents)
             AND NOT EXISTS (SELECT FROM spellbook_pages)
+            AND NOT EXISTS (SELECT FROM worker_notebooks)
             AND NOT EXISTS (SELECT FROM spirits WHERE spirit_name='Intruder')
             AND NOT EXISTS (SELECT FROM operators WHERE display_name='Intruder')",
     )

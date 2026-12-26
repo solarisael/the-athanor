@@ -26,6 +26,10 @@ export const organCommands = {
         familiars: [{ id: "gull", name: "Gull", aliases: ["Scout"], lane: "smol-scout", description: "Survey the shore." }],
     } },
     familiar_status: { type: "library", action: "familiar_status" },
+    worker_notebook_append: {
+        type: "library", action: "worker_notebook_append", book_id: "Harbour notes", familiar: "gull", body: "The tide is turning.",
+    },
+    worker_notebook_read: { type: "library", action: "worker_notebook_read", book_id: "Harbour notes", after: 1, limit: 150 },
     room_state: { type: "library", action: "room_state_read" },
     set_room_state: { type: "library", action: "room_state_set", embodied_spirit: "Wick" },
     recall_policy: { type: "library", action: "recall_policy_read" },

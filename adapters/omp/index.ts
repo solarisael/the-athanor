@@ -8,6 +8,7 @@ import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/
 import type { ServerResponse } from "../core/src/wire.ts";
 import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry, type Fold } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
+import { ProjectFinder } from "./project.ts";
 import { contextMessage, finalAnswer, promptQuery, redact, showStatus } from "./transcript.ts";
 import { LessonGuard } from "./ttsr.ts";
 
@@ -73,13 +74,13 @@ export default function athanor(pi: ExtensionAPI) {
     current.context = { state: "Loading" };
     showStatus(ctx, current.context);
     try {
-      const reply = await current.request("prepare_context", { query, max_bytes: 8192 });
+      const reply = await current.prepareContext(query, ctx);
 
       if (reply.type !== "context_prepared") throw new Error("Unexpected context response");
 
       current.context = { state: "Live", value: current.config.room };
 
-      return contextMessage(reply.text);
+      if (reply.text) return contextMessage(reply.text);
     } catch (error) {
       current.context = { state: "Failed", reason: "Context unavailable" };
       throw error;
@@ -186,6 +187,19 @@ class Session {
   context: PanelState<string> = { state: "Idle" };
   fold?: Fold;
   calls = 0;
+
+  #projects?: ProjectFinder;
+
+  async prepareContext(query: string, ctx: ExtensionContext) {
+    const args = { query, max_bytes: 8192 };
+    if (ctx.agent.kind !== "sub") return this.request("prepare_context", args);
+
+    // Missing identity must never degrade into a request for the main agent's personal Recall.
+    const familiar = ctx.agent.name;
+    if (!familiar) throw new Error("Missing subagent name");
+    const project = await (this.#projects ??= new ProjectFinder()).find(ctx.cwd);
+    return this.request("prepare_context", { ...args, familiar, project });
+  }
 
   async request(name: string, raw: unknown): Promise<ServerResponse> {
     const command = parseTool(name, raw);

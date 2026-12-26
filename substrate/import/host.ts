@@ -53,6 +53,13 @@ try {
     assert.equal(wake.boat.body, 'Relieve the watch.');
     assert.deepEqual(wake.unboated, [], 'shared writes must not enter a room handoff');
 
+    const familiar = await client.request({ type: 'prepare_context', query: 'lighthouse',
+        familiar: 'cisma-kitten', project: 'tidebook', max_bytes: 8192 });
+    assert(familiar.type === 'context_prepared');
+    assert.match(familiar.text, /Check the tide before writing/);
+    assert.match(familiar.text, /Use the tidebook/);
+    assert.doesNotMatch(familiar.text, /Recall|Past conversation notes/);
+
     const registry = await client.request({ type: 'commons', action: 'lessons_query',
         family: 'coding', ids: [3003], trigger_only: true });
     assert(registry.type === 'commons' && registry.action === 'lessons_query');

@@ -14,7 +14,7 @@ pub mod runtime;
 
 use crate::SubscriptionTopic;
 use hearth::machines::{docket::AcceptanceVerdict, spells::VerifierStatus};
-use hearth_ids::{NonEmptyText, PositiveId};
+use hearth_ids::{NonEmptyText, PositiveId, Slug};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 
@@ -48,10 +48,7 @@ pub enum ClientCommand {
     Unsubscribe {
         topic: SubscriptionTopic,
     },
-    PrepareContext {
-        query: NonEmptyText<512>,
-        max_bytes: NonZeroU16,
-    },
+    PrepareContext(PrepareContext),
     SpellCastEvidence {
         cast: runtime::SpellCastRecord,
         evidence: CastEvidence,
@@ -62,6 +59,17 @@ pub enum ClientCommand {
         verdict: AcceptanceVerdict,
         attempt_id: PositiveId,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareContext {
+    pub query: NonEmptyText<512>,
+    pub max_bytes: NonZeroU16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub familiar: Option<NonEmptyText<128>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Slug>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +101,7 @@ impl ClientCommand {
     fn core_receipt(&self) -> Option<&'static str> {
         match self {
             Self::RecallQuery(_)
-            | Self::PrepareContext { .. }
+            | Self::PrepareContext(_)
             | Self::Subscribe { .. }
             | Self::Unsubscribe { .. }
             | Self::ChatSay(_) => None,

@@ -6,7 +6,7 @@ mod ident;
 mod values;
 
 pub use error::DomainError;
-pub use ident::{CommonsOrRoomKey, OperatorKey, RoomKey, Slug};
+pub use ident::{CommonsOrRoomKey, LessonTag, OperatorKey, RoomKey, Slug};
 pub use values::{
     CalendarDate, Elevation, NonEmptyText, PositiveId, Rfc3339Timestamp, Sha256Hex, UnitFraction,
     UuidLower, VisibilityScope,

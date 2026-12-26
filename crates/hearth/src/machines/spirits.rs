@@ -20,6 +20,7 @@ pub const ROOM_SCOPED_TABLES: &[&str] = &[
     "docket_attempts",
     "restart_intents",
     "worker_swarms",
+    "worker_notebooks",
     "spell_casts",
     "orihon_units",
     "orihon_nodes",

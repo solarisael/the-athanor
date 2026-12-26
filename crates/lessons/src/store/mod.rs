@@ -5,7 +5,7 @@ mod search;
 pub use search::{Page, search};
 
 use crate::{Error, triggers::TriggerSpec};
-use hearth_ids::{CommonsOrRoomKey, NonEmptyText, PositiveId, Slug};
+use hearth_ids::{CommonsOrRoomKey, LessonTag, NonEmptyText, PositiveId, Slug};
 use protocol::commands::commons::{LessonFamily, LessonGuard, LessonUpdate};
 use protocol::commands::memory::LessonWrite;
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ impl From<LessonFamily> for Family {
 #[serde(default, deny_unknown_fields)]
 pub struct Metadata {
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<Slug>,
+    pub tags: Vec<LessonTag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<Slug>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,7 +221,7 @@ pub async fn delete<'db>(
 #[derive(Default, Serialize)]
 struct WriteMetadata<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    tags: Option<&'a [Slug]>,
+    tags: Option<&'a [LessonTag]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<&'a Slug>,
     #[serde(skip_serializing_if = "Option::is_none")]

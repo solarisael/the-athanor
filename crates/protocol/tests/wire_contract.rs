@@ -63,7 +63,7 @@ fn every_client_command_variant_round_trips_through_serde_json() {
             slug: slug.clone(),
             title: NonEmptyText::parse("T").unwrap(),
             body: NonEmptyText::parse("B").unwrap(),
-            tags: vec![slug.clone()],
+            tags: vec!["familiar-role:shared".to_owned().try_into().unwrap()],
         })),
         ClientCommand::RememberWrite(RememberWrite::Lesson(LessonWrite::Project {
             project: Slug::parse("the-athanor").unwrap(),

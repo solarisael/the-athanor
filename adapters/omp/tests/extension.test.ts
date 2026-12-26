@@ -3,20 +3,20 @@ import { resolve } from "node:path";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { catalog } from "../../core/src/catalog.ts";
 
 const entry = resolve(import.meta.dir, "../index.ts");
 
-test("OMP runs the House hooks and dispatches catalog tools after a rejected call", async () => {
-  const { SANDBOX_URL, SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_TOKEN } = process.env;
+const { SANDBOX_DIR, SANDBOX_URL, SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_TOKEN } = process.env;
 
-  if (!SANDBOX_URL || !SANDBOX_TOKEN || ATHANOR_URL !== SANDBOX_URL || ATHANOR_TOKEN !== SANDBOX_TOKEN) {
-    throw new Error("Run the OMP integration through substrate/verify_doors.sh");
-  }
+if (!SANDBOX_DIR || !SANDBOX_URL || !SANDBOX_TOKEN || ATHANOR_URL !== SANDBOX_URL || ATHANOR_TOKEN !== SANDBOX_TOKEN) {
+  throw new Error("Run the OMP integration through substrate/verify_doors.sh");
+}
 
-  const cwd = process.cwd();
+async function open(cwd: string, agent?: ExtensionAgentIdentity) {
   const { extensions, runtime, errors } = await loadExtensions([entry], cwd);
   expect(errors).toEqual([]);
   const { tools, commands } = extensions[0];
@@ -26,7 +26,7 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
   const models = new ModelRegistry(auth, undefined, { ignoreLocalModelConfig: true, cacheDbPath: ":memory:" });
   const session = SessionManager.inMemory(cwd);
   runtime.appendEntry = session.appendCustomEntry.bind(session);
-  const runner = new ExtensionRunner(extensions, runtime, cwd, session, models);
+  const runner = new ExtensionRunner(extensions, runtime, cwd, session, models, undefined, undefined, undefined, undefined, agent);
 
   async function invoke(toolName: string, input: Record<string, unknown>) {
     const tool = tools.get(toolName);
@@ -38,6 +38,66 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
 
     return tool.definition.execute(toolCallId, input, undefined, undefined, runner.createContext());
   }
+
+  return { runner, session, auth, commands, invoke };
+}
+
+test("only subagents wake with their definition's role and working project's lessons instead of personal Recall", async () => {
+  const cwd = resolve(SANDBOX_DIR, "context-worktree");
+  await Bun.write(resolve(cwd, ".athanor-project"), "door-harbour\n");
+
+  async function wake(agent?: ExtensionAgentIdentity) {
+    const { runner, auth, invoke } = await open(cwd, agent);
+
+    try {
+      await runner.emit({ type: "session_start" });
+      if (!agent) {
+        await invoke("remember", {
+          kind: "memory", scope: { scope: "private" }, title: "Frostpetrel", body: "frostpetrel private logbook",
+        });
+        if (SANDBOX_MODE === "postgres") {
+          await invoke("remember", {
+            kind: "lesson", family: "coding", slug: "door-scout", tags: ["familiar-role:scout"],
+            title: "Survey the shore", body: "Survey the shore before landing.",
+          });
+          await invoke("remember", {
+            kind: "lesson", family: "project", project: "door-harbour", slug: "door-harbour-marker",
+            title: "Follow the buoy", body: "Follow the buoy into port.",
+          });
+        }
+      }
+      const prepared = await runner.emitBeforeAgentStart("frostpetrel", undefined, []);
+      const message = prepared?.messages?.[0];
+      if (!message) return;
+      if (typeof message !== "object" || !("content" in message) || typeof message.content !== "string") {
+        throw new Error("Expected text context");
+      }
+      return message.content;
+    } finally {
+      await runner.emit({ type: "session_shutdown" });
+      auth.close();
+    }
+  }
+
+  const sub = { kind: "sub", id: "0-Lookout", name: "cisma-kitten", depth: 0, parentId: "Main" } as const;
+  const main = await wake();
+  expect(main).toContain("private logbook");
+  expect(main).not.toContain("Survey the shore");
+  expect(main).not.toContain("Follow the buoy");
+
+  const worker = await wake(sub);
+  if (SANDBOX_MODE === "postgres") {
+    expect(worker).not.toContain("private logbook");
+    expect(worker).toContain("Survey the shore");
+    expect(worker).toContain("Follow the buoy");
+  } else {
+    expect(worker).toBeUndefined();
+  }
+  expect(await wake({ ...sub, name: "" })).toBeUndefined();
+});
+
+test("OMP runs the House hooks and dispatches catalog tools after a rejected call", async () => {
+  const { runner, auth, session, commands, invoke } = await open(process.cwd());
 
   // The Host refuses to set a mode that the room already has. This command accepts it.
   const stopRecording = () => commands.get("orihon")?.handler("off", runner.createCommandContext());

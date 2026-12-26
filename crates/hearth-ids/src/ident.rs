@@ -178,3 +178,28 @@ impl From<Slug> for String {
         value.0
     }
 }
+
+/// Lesson tags alone admit the reserved familiar role namespace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct LessonTag(String);
+
+impl LessonTag {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for LessonTag {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if matches!(
+            value.strip_prefix("familiar-role:"),
+            Some("shared" | "scout" | "executor" | "tester" | "verifier" | "builder")
+        ) {
+            return Ok(Self(value));
+        }
+        Slug::parse(value).map(|slug| Self(slug.into()))
+    }
+}

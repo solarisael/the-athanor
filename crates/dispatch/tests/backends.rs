@@ -147,6 +147,11 @@ async fn vault_recovers_controls_and_refuses_remote_authority() -> Result<()> {
     let backend = open()?;
     let id = memory(&backend).await?;
     assert!(std::fs::read_to_string(dir.path().join("north").join(id))?.contains("beacon lit"));
+    assert!(
+        familiar_context(&backend, "cisma-kitten", 8192)
+            .await?
+            .is_empty()
+    );
     let log = race_mode(&backend).await?;
     let instance = Uuid::new_v4();
     backend
@@ -219,6 +224,88 @@ async fn setup(pool: &PgPool) -> Result<HouseBackend> {
     sqlx::raw_sql("INSERT INTO operators(operator_key,display_name) VALUES ('reader','Reader');
                    INSERT INTO spirits(room,operator_key,spirit_name) VALUES ('north','reader','North'),('south','reader','South')").execute(pool).await?;
     postgres(pool, "north")
+}
+
+async fn familiar_context(backend: &HouseBackend, name: &str, budget: u16) -> Result<String> {
+    let request = frame(
+        "north",
+        json!({
+            "type":"prepare_context","query":"lighthouse","max_bytes":budget,
+            "familiar":name,"project":"harbour"
+        }),
+    )?;
+    let R::ContextPrepared { text } = backend.execute(&request).await? else {
+        bail!("missing familiar context")
+    };
+    assert!(text.len() <= usize::from(budget));
+    Ok(text)
+}
+
+#[sqlx::test(migrations = false)]
+async fn familiar_context_replaces_memory_and_archive_with_scoped_lessons(
+    pool: PgPool,
+) -> Result<()> {
+    use orihon::{Archive, Entry, Key, PgArchive};
+    let north = setup(&pool).await?;
+    memory(&north).await?;
+    let key = RoomKey::parse("north")?;
+    PgArchive::new(&pool, &key)
+        .save(&Entry::new(Key::Unit(0), "lighthouse private transcript")?)
+        .await?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,body,trigger_spec) VALUES
+        ('coding','house','common','Compass','Shared rule','{"tags":["familiar-role:shared"]}'),
+        ('coding','north','map','Map','Scout rule','{"tags":["familiar-role:scout"]}'),
+        ('coding','house','forge','Forge','Builder rule','{"tags":["familiar-role:builder"]}'),
+        ('coding','south','private','Foreign','Hidden rule','{"tags":["familiar-role:shared"]}'),
+        ('coding','north','local','Untagged','Hidden rule',NULL);
+        INSERT INTO lessons(family,scope,project,slug,title,body) VALUES
+        ('project','house','harbour','pier','Pier','Harbour rule'),
+        ('project','north','other','other','Other','Hidden rule'),
+        ('project','south','harbour','private','Foreign','Hidden rule')"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    for (name, scout, builder) in [
+        ("cisma-kitten", true, false),
+        ("caliper-fledgling", true, false),
+        ("smol-scout", true, false),
+        ("forja-kitten", false, true),
+        ("north-kitten", false, false),
+        ("unknown", false, false),
+    ] {
+        let text = familiar_context(&north, name, 8192).await?;
+        assert!(
+            text.contains("Shared rule") && text.contains("Harbour rule"),
+            "{text}"
+        );
+        assert_eq!(text.contains("Scout rule"), scout, "{text}");
+        assert_eq!(text.contains("Builder rule"), builder, "{text}");
+        assert!(
+            !text.contains("Hidden rule")
+                && !text.contains("beacon lit")
+                && !text.contains("private transcript"),
+            "{text}"
+        );
+    }
+    assert!(
+        familiar_context(&north, "cisma-kitten", 8)
+            .await?
+            .is_empty()
+    );
+    north
+        .execute(&frame(
+            "north",
+            json!({"type":"library","action":"recall_policy_set","mode":"quiet"}),
+        )?)
+        .await?;
+    assert!(
+        familiar_context(&north, "cisma-kitten", 8192)
+            .await?
+            .is_empty()
+    );
+    Ok(())
 }
 
 // An identical archive retry at one coordinate is idempotent. Two real turns

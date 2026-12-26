@@ -63,6 +63,7 @@ def verify_watermarks(sequences):
         WHERE seq.relkind='S' AND seq.relnamespace='public'::regnamespace AND d.deptype IN ('a','i');
     """)
     require('memories_id_seq' in sequences, 'missing memory sequence')
+    require('worker_notebooks_entry_id_seq' in sequences, 'missing notebook sequence')
 
     for line in owned:
         seq, table, column = line.split('|')
@@ -120,6 +121,8 @@ orihon_nodes insula_transitions hallway_read_positions anamnesis anamnesis_reps 
 memory_thread_members memory_thread_refs memory_thread_links memory_thread_archive'''.split()
 missing = [name for name in required if not imported[name]['count']]
 require(not missing, f'fixture omitted table families: {missing}')
+# Legacy lifecycle notebooks remain in the archive, not in active room books.
+require(imported.get('worker_notebooks') == fingerprint([]), 'missing or populated worker_notebooks')
 watermarks = verify_watermarks(receipt['sequences'])
 floors = {'anamnesis': 9402, 'anamnesis_reps': 9501, 'memory_threads': 9602,
           'memory_thread_members': 8222, 'memory_thread_refs': 8304}

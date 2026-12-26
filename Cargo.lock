@@ -779,6 +779,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "worker-store",
 ]
 
 [[package]]

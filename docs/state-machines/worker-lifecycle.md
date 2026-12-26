@@ -93,7 +93,7 @@ The cross-layer links:
 - Every adapter write goes to the Host as a `worker_lifecycle` call, which runs `apply` once.
 - The engine answers `retireRequired`. The adapter then sends `settle failed` (`worker-lifecycle.ts:1358-1363`, `:815-827`).
 - The parent settles each slot with the native task status when the child ends, sending `beforeFirstRequest: true` when no provider request started (`worker-lifecycle.ts:1015-1025`).
-- In the House task adapter, project-stage admission precedes `Pending`: an invalid scope or failed required stage page blocks all slots before reservation. `worker_notebook successor` inherits the predecessor's scope and checks it before preparing the next instance (`worker-lifecycle.ts:1750-1762`). A staged worker verifies its reserved artifact on open (`worker-lifecycle.ts:1173-1213`) and cannot call tools until `before_provider_request` delivers `projectPacket` and sets `packetDelivered = true` (`worker-lifecycle.ts:1423-1476`). See [worker stage admission](../LESSONS.md#worker-stage-admission).
+- [Worker context](../LESSONS.md#worker-context) and [notebooks](../../USAGE.md#work-with-task-notebooks) are independent of lifecycle transitions. Neither reserves a worker.
 - Orihon reads liveness from the store: SQL text at `crates/host/src/organ/orihon/mod.rs:514`, or the Vault journal at `worker_lifecycle.rs:417`.
 
 ## Rules

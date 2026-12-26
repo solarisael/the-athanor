@@ -3,7 +3,7 @@ use hearth::machines::{
     giga::GigaReviewState,
     orihon::{OrihonMode, OrihonViewMode},
 };
-use hearth_ids::{NonEmptyText, PositiveId, Sha256Hex, Slug};
+use hearth_ids::{LessonTag, NonEmptyText, PositiveId, Sha256Hex, Slug};
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
 
@@ -63,7 +63,7 @@ pub enum PromotionTarget {
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
         #[serde(default)]
-        tags: Vec<Slug>,
+        tags: Vec<LessonTag>,
     },
     ProjectLesson {
         project: Slug,

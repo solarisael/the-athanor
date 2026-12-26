@@ -52,7 +52,7 @@ pub const TARGET: &str = "
     memory_threads named_entities operators orihon_nodes orihon_units paper_boats
     restart_capabilities restart_intent_events restart_intents room_settings spell_casts
     spell_eval_runs spell_tier_chains spellbook_pages spells spirit_texts spirits units
-    worker_instances worker_swarms";
+    worker_instances worker_notebooks worker_swarms";
 
 pub const SNAPSHOT: &str = "import_source import_archive";
 

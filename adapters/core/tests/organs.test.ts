@@ -213,6 +213,20 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         }
     });
 
+    test("notebook pages follow entry IDs and stay inside the current room and book", async () => {
+        const { book_id, familiar, body } = organCommands.worker_notebook_append;
+        const first = await ask(study, "worker_notebook_append");
+        await ask(garden, "worker_notebook_append", { book_id, body: "Garden only" });
+        await ask(study, "worker_notebook_append", { book_id: "Another book", body: "Other book" });
+        const second = await ask(study, "worker_notebook_append", { book_id, body: "High tide" });
+
+        const page = await ask(study, "worker_notebook_read", { book_id, limit: 1 });
+        expect(page).toMatchObject({ more: true, entries: [{ entry_id: first.entry_id, familiar, body }] });
+        const next = await ask(study, "worker_notebook_read", { book_id, after: page.entries[0].entry_id, limit: 150 });
+        expect(next).toMatchObject({ more: false, entries: [{ entry_id: second.entry_id, familiar: null, body: "High tide" }] });
+        expect((await ask(garden, "worker_notebook_read", { book_id })).entries.map(entry => entry.body)).toEqual(["Garden only"]);
+    });
+
     test("a Hallway counts only what the other room has not read", async () => {
         const hallway = "door-tide";
         const inbox = async () => (await ask(study, "hallway_inbox")).hallways.find(entry => entry.hallway === hallway);
@@ -240,11 +254,14 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         const id = await remember({ kind: "lesson", family: "coding", slug: "door-moor", title: "Moor", body: "Tie up first.", tags: ["tide"] });
         const target = { family: "coding", id, expected_title: "Moor" };
         const { trigger } = organCommands.update_lesson.patch;
-        const patch = { title: "Moor early", trigger };
+        const tag = "familiar-role:verifier";
+        const patch = { title: "Moor early", trigger, tags: ["tide", tag] };
 
         expect((await ask(study, "lessons")).lessons).toMatchObject([{ id, scope: "study", title: "Moor", tags: ["tide"] }]);
         expect((await ask(study, "update_lesson", { target, patch })).lesson).toMatchObject({ id, title: "Moor early", trigger });
 
+        const tagged = await ask(study, "lessons", { family: "coding", tag });
+        expect(tagged.lessons).toMatchObject([{ id, tags: expect.arrayContaining(["tide", tag]) }]);
         const renamed = { ...target, expected_title: "Moor early" };
         const broken = { ...trigger, trigger_scope: [{ named_tool_path: { tool: "edit", glob: "**/*.{ts" } }] };
         await expect(ask(study, "update_lesson", { target: renamed, patch: { trigger: broken } })).rejects.toMatchObject({

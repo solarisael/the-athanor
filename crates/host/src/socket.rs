@@ -130,7 +130,7 @@ async fn execute(
             room.backend.record(&changes).await?;
             reply
         }
-        ClientCommand::RecallQuery(_) | ClientCommand::PrepareContext { .. } => {
+        ClientCommand::RecallQuery(_) | ClientCommand::PrepareContext(_) => {
             let response = read(room, frame, socket, queued).await?;
 
             if let ServerResponse::Recall { hits } = &response {

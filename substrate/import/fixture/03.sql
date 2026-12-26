@@ -2,7 +2,7 @@
 INSERT INTO lessons(lesson_key, id, scope, project, title, lesson, condition, trigger_scope,
                     language_keys, interrupt_mode, repeat_cooldown_secs, tags, stage)
 VALUES ('coding', 3001, 'study', NULL, 'Watch the tide', 'Check the tide before writing.',
-        '{tide,ebb}', '{tool:write,tool:edit}', '{rust}', 'remind', 30, '{timing,familiar-role:reader}', '{}'),
+        '{tide,ebb}', '{tool:write,tool:edit}', '{rust}', 'remind', 30, '{timing,familiar-role:reader,familiar-role:scout}', '{}'),
        ('project', 3001, 'project', 'tidebook', 'Watch the tide', 'Use the tidebook.',
         '{chart}', '{text}', '{}', NULL, NULL, '{}', '{}'),
        ('audio', 3002, 'house', NULL, 'Check the level', 'Listen before mixing.',

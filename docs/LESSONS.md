@@ -93,23 +93,9 @@ If the outgoing request lacks the complete text, the retry cannot change the fil
 Each checkout needs its own delivery. A new conversation or a restart needs a new delivery.
 This check does not monitor shell commands.
 
-## Worker stage admission
+## Worker context
 
-A House `task` resolves scope **per child**, before reserving any child in the call. A worker in a staged checkout inherits its project. To dispatch from a directing room into another checkout, pass `"scope":{"projectRoot":"/absolute/project"}` to `house_dispatch` or `familiar_dispatch`. Add `"stages":["ship"]` inside the scope when the worker will ship. For a genuinely nonproject quest from an unbound room, use `"scope":{"roomOnly":true}`. This declares the assignment; it is not a filesystem sandbox.
-
-For a raw `task`, put exactly one declaration on the **first line of each slot's `task`**, not in shared `context`:
-
-```text
-Athanor-Worker-Scope: {"projectRoot":"/absolute/project","stages":["ship"]}
-```
-
-Follow it with the assignment on the next line. The nonproject form is `Athanor-Worker-Scope: {"roomOnly":true}`. A bare call from an unbound room is refused. A declaration cannot replace an already-bound project. When the target lies outside OMP's working directory, an isolated launch cannot fork that target and is refused; use non-isolated execution or launch OMP in the project.
-
-- A project with `lessons/` requires `start`, `plan`, `build` and `prove`; declaring a shorter list cannot subtract stages. The files choose the queries, and the registry supplies the bodies. A caller's lesson list, hash or filename cannot satisfy this check. An explicitly selected readable project with no `lessons/` remains bound to its root without a stage packet. Broken or incomplete policy never counts as absent.
-- **Reservation is not delivery.** If a slot fails scope or stage validation, the task hook blocks the entire native call: no new slot in that batch is reserved or launched. A child whose binding or artifact fails **after** admission can already have a reservation, but it cannot send its work request or edit. The native pre-spawn event's display name is not an enrollment credential; the child's opening token must match a reservation issued by its parent.
-- The parent assembles one verified, content-addressed session artifact per distinct packet. Each native project assignment names its root and, when required, the stages and packet digest. At wake the adapter verifies the reservation's artifact and supplies its **entire text as model instructions**. The lifecycle `prepare` call carries only the assignment (512 KiB limit); the book keeps its usual excerpt. The separate 64 KiB notebook-entry and familiar-role limits do not clip the project packet.
-- Staged workers support native Anthropic Messages, OpenAI Chat Completions, Responses, and Codex Responses with text instructions. Each Codex continuation carries the packet as request instructions. The adapter checks the complete text and the available context capacity before each request. Missing text, changed artifacts, unknown capacity, and unsupported transports stop the worker. Delivery does not prove understanding.
-- A successor inherits the predecessor's binding and rechecks the project before reservation and launch. An old reservation with no verifiable scope cannot issue a successor: start a new scoped task instead. Ordinary OMP sessions without a House home keep native behavior.
+Use OMP's native `task` to start a worker. OMP resolves the project from the worker's working directory using the same finder as lesson evaluation. See [Familiar role lessons](#familiar-role-lessons) and [task notebooks](../USAGE.md#work-with-task-notebooks).
 
 ## Choose the store
 
@@ -260,7 +246,7 @@ When a parent resolves `Auto` mode differently during preparation, `LessonPlan::
 
 ### Tool scopes in clean-core
 
-`update_lesson` accepts `text`, `tool`, `{"named_tool":"familiar_dispatch"}` and
+`update_lesson` accepts `text`, `tool`, `{"named_tool":"worker_notebook_append"}` and
 `{"named_tool_path":{"tool":"edit","glob":"**/*.{ts,tsx,wgsl}"}}` in `trigger_scope`.
 A path scope requires both the exact tool name and a matching path. A missing
 path never matches it. Windows separators are normalized to `/` for matching.
@@ -277,11 +263,7 @@ Use OMP `/omfg <complaint>` to author a new guard from an observed offense. Revi
 
 ## Familiar role lessons
 
-Fourteen named role-tagged familiars in the static roster receive their role lessons with every wake, resume included (`crates/hearth/src/worker_lifecycle/familiar.rs`).
-Each roster familiar needs the `familiar-role:shared` tag and its role tag.
-In addition, `<room>-kitten` or `<room>-fledgling` for any valid `RoomKey` (for example `kodo-kitten` or `tuner-fledgling`) is resolved dynamically and receives `familiar-role:shared` only, without editing the roster.
-The Host matches the exact agent definition name, not the spellbook lane.
-The match ignores ASCII letter case and surrounding whitespace.
+OMP passes the subagent definition name to `prepare_context`. Every subagent gets `familiar-role:shared` coding lessons. The names below also select a specialist tag. `scout`, `smol-scout`, `executor`, `smol-executor`, `tester`, `verifier` and `builder` work as role names. Other names, including room clones, select only the shared coding tag. Matching ignores ASCII case and surrounding whitespace.
 
 | Role tag | Familiars |
 |---|---|
@@ -292,20 +274,7 @@ The match ignores ASCII letter case and surrounding whitespace.
 | `familiar-role:builder` | `forja-kitten`, `lavra-dragonling` |
 | Shared tag only (dynamic) | `<room>-kitten` or `<room>-fledgling` for any valid `RoomKey` |
 
-Put these tags on coding lessons with the `house` scope or the room's scope.
-At each wake, the Host reads every matching lesson with its complete body.
-The adapter inserts the latest complete lesson set once per provider context, with the lesson IDs.
-The lessons remain separate from wake messages, so earlier handoffs stay in context.
-The titles and bodies of one delivery use at most 65,536 UTF-8 bytes. The Host never cuts a lesson to fit.
-The Host refuses the wake when a required tag has no lesson, when a matching lesson has no ID, title, or body, or when the delivery is above the limit.
-The adapter declares on each open that it can show these lessons. The Host refuses a familiar wake from an opener without that declaration.
-Vault mode has no lesson store, so it refuses every named familiar.
-Other agents, the lane agents, and the `gu-*` swarm keep the ordinary worker wake.
-
-A refused wake stops the worker, also in the middle of a task.
-The stopped worker cannot write its own handoff.
-The task book and its recorded entries stay.
-Fix the lessons, then continue the book with `worker_notebook` repair and successor. The parent's repair supplies the handoff.
+Put these tags on coding lessons in the room or the commons. When OMP finds a project, its project lessons join the selection. The Host interleaves these groups and includes whole lessons with IDs within the byte budget. It does not add personal memories or archived turns. Quiet mode, Vault, and an empty selection give the worker no context, not a failed wake.
 
 This table is a routing index only. The lesson bodies stay in PostgreSQL.
 

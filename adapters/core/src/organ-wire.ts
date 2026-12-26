@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import {
-  castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonFamily, lessonTrigger,
+  castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonFamily, lessonTag, lessonTrigger,
   operator, orihonMode, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, urgency, uuid,
   verdict,
 } from "./inputs.ts";
@@ -59,7 +59,7 @@ const roomState = z.strictObject({
 
 const lesson = z.strictObject({
   id: positiveId, scope: commonsOrRoom, project: z.string().nullable(), slug: z.string(), title: z.string(),
-  body: z.string(), tags: slug.array(), stage: slug.nullable(), trigger: lessonTrigger.nullable(),
+  body: z.string(), tags: lessonTag.array(), stage: slug.nullable(), trigger: lessonTrigger.nullable(),
 });
 
 const orihonSpan = { level: count.max(255), first: count, last: count };
@@ -150,6 +150,13 @@ function library<Tag extends z.ZodRawShape>(tag: Tag) {
     z.strictObject({ ...tag, type, action: z.literal("design_doc_write"), id: integer }),
     z.strictObject({ ...tag, type, action: z.literal("spellbook_write"), scope: commonsOrRoom, effective: spellbookPage }),
     z.strictObject({ ...tag, type, action: z.literal("familiar_status"), effective: spellbookPage }),
+    z.strictObject({ ...tag, type, action: z.literal("worker_notebook_append"), entry_id: positiveId }),
+    z.strictObject({
+      ...tag, type, action: z.literal("worker_notebook_read"), more: z.boolean(),
+      entries: z.strictObject({
+        entry_id: positiveId, familiar: z.string().nullable(), body: z.string(), created_at: timestamp,
+      }).array(),
+    }),
     z.strictObject({ ...tag, type, action: z.enum(["room_state_read", "room_state_set"]), state: roomState }),
     z.strictObject({
       ...tag, type, action: z.enum(["recall_policy_read", "recall_policy_set"]),

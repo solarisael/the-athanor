@@ -1,6 +1,8 @@
 //! Memory, Recall, Lesson, and Canon wire commands.
 
-use hearth_ids::{CalendarDate, CommonsOrRoomKey, NonEmptyText, PositiveId, Slug, VisibilityScope};
+use hearth_ids::{
+    CalendarDate, CommonsOrRoomKey, LessonTag, NonEmptyText, PositiveId, Slug, VisibilityScope,
+};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 
@@ -23,7 +25,7 @@ pub enum LessonWrite {
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
         #[serde(default)]
-        tags: Vec<Slug>,
+        tags: Vec<LessonTag>,
     },
     Project {
         project: Slug,

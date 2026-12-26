@@ -39,15 +39,18 @@ impl VaultHouse {
         })
     }
 
-    pub(crate) async fn prepare_inputs(
+    pub(crate) async fn prepare_context(
         &self,
-        query: &hearth_ids::NonEmptyText<512>,
-    ) -> F<(presence::RecallProfile, Vec<RecallHit>, Vec<presence::PastTurn>)> {
+        request: &protocol::commands::PrepareContext,
+    ) -> F<String> {
         let raw = self.modes.recall_mode().await.map_err(storage)?;
         let profile = dispatch_library::profile_for(dispatch_library::parse_mode(&raw));
-        crate::prepare_evidence(
+        let query = &request.query;
+        dispatch_library::prepare::context(
+            &self.identity.room,
+            request,
             profile,
-            query,
+            |_| async { Ok(String::new()) },
             |bound| async move { self.recall(&RecallQuery { include_neighbors: false, query: query.clone(), limit: Some(bound) }).await },
             |()| dispatch_research::past(&self.archive, query.as_str()),
         )

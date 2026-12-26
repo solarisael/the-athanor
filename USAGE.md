@@ -186,29 +186,14 @@ Boats remain room-scoped.
 
 ## Work with task notebooks
 
-OMP `task` children receive individual wakes and isolated notebooks.
-They do not receive room identity, paper boats, Anamnesis, Hallway Bell, or Presence.
-Sibling workers cannot read each other's notebooks.
+Start workers with OMP's native `task`. Subagents receive [familiar and project lessons](./docs/LESSONS.md#familiar-role-lessons) instead of personal Recall and conversation excerpts.
 
-When dispatching from a House room into a project, set `scope.projectRoot` on `house_dispatch` or `familiar_dispatch`.
-Use `scope.roomOnly: true` only for non-project work.
-Read [Worker stage admission](./docs/LESSONS.md#worker-stage-admission) and [Familiar role lessons](./docs/LESSONS.md#familiar-role-lessons) for dispatch rules.
+For work spanning multiple passes, agree on a `book_id` and include it in the assignment. Notebooks are optional. OMP and MCP callers in the same room share the book; the optional `familiar` label identifies a note, not an access boundary.
 
-Use `worker_notebook` with these actions:
+- `worker_notebook_append` takes `book_id`, `body` and optional `familiar`. Keep the returned `entry_id`.
+- `worker_notebook_read` takes `book_id`, optional `after` and optional `limit` (default 50). Entries are oldest first. When `more` is true, pass the last `entry_id` as `after` for the next page.
 
-| Action | Use |
-|---|---|
-| `inspect` | Read the owned book and instance summaries. |
-| `read` | Read up to 50 entries after a sequence number. |
-| `append` | Add a worker note or parent evidence. |
-| `accept` | Preserve a self-contained report and evidence before disposal. |
-| `retained` | Read accepted evidence by `swarmId`, including after disposal. |
-| `repair` | Append a parent-attributed repair to an incomplete handoff. |
-| `successor` | Build a task packet from an exact retired predecessor. |
-| `dispose` | Remove a whole inactive swarm's transient records. |
-
-Workers receive a context warning at 40% usage and enter handoff-only mode at 60%.
-After retirement, the parent continues the book with `successor` (or `repair` then `successor`).
+Both tools require PostgreSQL. A notebook neither starts a worker nor reserves a slot.
 
 ## Consult the Anamnesis Cabinet
 
@@ -282,12 +267,12 @@ A valid grant sets `mode: "active"`, `provider: "typesafe"`, matching `room`, `p
 
 Other harnesses connect to the same running Host without OMP:
 
-- **House MCP (`adapters/house-mcp`)**: exposes 50 of the 64 OMP tools over stdio MCP. It omits `worker_notebook` and 13 OMP-only tools (`zoom`, `date`, `unfold`, `house_model_default`, `house_dispatch`, `familiar_dispatch`, `house_routing_mode`, `kitten_lineage_status`, `home_resources`, `home_resource_write`, `house_sessions`, `session_control`, `request_restart`). See [`adapters/house-mcp/README.md`](./adapters/house-mcp/README.md).
+- **House MCP (`adapters/house-mcp`)**: exposes the shared catalog over stdio MCP, including notebook reads and appends.
 - **Google Antigravity (`adapters/antigravity`)**: run `bun adapters/antigravity/src/wire-room.ts <roomDir>`. It writes `<roomDir>/.agents/mcp_config.json` and `<roomDir>/.agents/hooks.json` (`SessionStart`, `PreInvocation`, and `Stop`). See [`adapters/antigravity/README.md`](./adapters/antigravity/README.md).
 
-## Tools and the Host (64 OMP tools)
+## Tools and the Host
 
-The OMP adapter registers 64 tools (`adapters/omp/house-proof/tools.ts`, `restart-door.ts`, `worker-lifecycle.ts`).
+The OMP adapter registers tools from the [shared catalog](./adapters/core/src/catalog.ts).
 House operations use authenticated Host API 3 commands; the adapter never spawns substrate children when the Host is absent.
 
 | Family | Count | Tools | Runtime |
@@ -300,10 +285,10 @@ House operations use authenticated Host API 3 commands; the adapter never spawns
 | Hallway | 7 | `hallway_create`, `hallway_join`, `hallway_post`, `hallway_knock_policy`, `hallway_knock`, `hallway_read`, `hallway_inbox` | Host and NATS/PostgreSQL |
 | Docket | 5 | `quest_post`, `quest_board`, `quest_claim`, `quest_report`, `quest_evidence` | Host with capability checks |
 | GIGA | 7 | `giga_candidate_list`, `giga_health`, `giga_queue_maintenance`, `giga_review`, `giga_promote_memory`, `giga_promote_coding_lesson`, `giga_promote_project_lesson` | Host-owned native services |
-| Dispatch and spellbooks | 5 | `house_lane_status`, `house_dispatch`, `familiar_status`, `familiar_dispatch`, `spellbook_write` | Host and PostgreSQL (`0049_spellbook_pages.sql`) |
+| Spellbooks | 2 | `familiar_status`, `spellbook_write` | Host and PostgreSQL |
 | Recall policy | 1 | `recall_policy` | Host |
 | Room book and folding | 4 | `orihon`, `zoom`, `date`, `unfold` | Host; PostgreSQL or Vault book |
-| Workers and local observation | 2 | `worker_notebook`, `kitten_lineage_status` | Host (notebook) and local adapter (lineage) |
+| Worker notebooks | 2 | `worker_notebook_append`, `worker_notebook_read` | Host and PostgreSQL |
 
 GIGA capture and classification remain opt-in and start only from an explicit top-level session setting.
 Read [Architecture § Harness adapters](./docs/ARCHITECTURE.md#4-harness-adapters) and [Limitations § Doors that need the Host](./docs/LIMITATIONS.md#7-doors-that-need-the-host) for ownership details.
@@ -328,7 +313,7 @@ A room marker `.athanor-room.json` can add project roots:
 ### AKASHA
 
 AKASHA (`crates/akasha`) adds PostgreSQL and pgvector authority for memories, Operator Canon, typed lessons, GIGA candidates, Docket, Insula, Orihon, spellbooks, spirits, and Spells.
-Use `house_lane_status` (requires Host) to inspect substrate health; `room_state` does not probe substrate health.
+`room_state` describes the room, not substrate health.
 
 ## First week
 

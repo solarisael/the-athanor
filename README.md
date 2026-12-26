@@ -45,9 +45,9 @@ Rooms are live rows, not hardcoded config files you restart the server to edit. 
 
 ### Harnesses and adapters
 
-- **`adapters/omp`**: registers 64 OMP tools (63 House tools via `registerSolarisaelTools` plus `worker_notebook`) and slash commands (`adapters/omp/house-proof/tools.ts`, `restart-door.ts`, `worker-lifecycle.ts`, `index.ts`). House calls speak Host API 3; `kitten_lineage_status` stays local.
+- **`adapters/omp`**: registers House tools and prepares [familiar and project lessons](docs/LESSONS.md#familiar-role-lessons) for subagents.
 - **`adapters/core`**: shared TypeScript runtime for Host discovery, room session bootstrap, state storage, model-honesty checks, and Spell grading.
-- **`adapters/house-mcp`**: stdio MCP server exposing 50 House tools from `registerSolarisaelTools` to any MCP harness, skipping 13 OMP-only tools (`adapters/house-mcp/src/server.ts`).
+- **`adapters/house-mcp`**: stdio MCP server exposing shared House tools, including the same [task notebooks](USAGE.md#work-with-task-notebooks) as OMP.
 - **`adapters/antigravity`**: Level 2 lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`) and idempotent room wiring (`adapters/antigravity/src/wire-room.ts`) for Google Antigravity.
 - **`adapters/workspace-search`**: optional local repository search adapter.
 

@@ -1,4 +1,4 @@
-//! Canon, design catalogue, spellbook pages, room state and Recall policy.
+//! Canon, design catalogue, spellbook pages, worker notebooks, room state and Recall policy.
 
 use hearth::machines::{authority::RecordAuthority, spirits::SpiritLifecycle};
 use hearth_ids::{
@@ -19,6 +19,8 @@ pub enum Command {
         page: SpellbookPage,
     },
     FamiliarStatus {},
+    WorkerNotebookAppend(WorkerNotebookAppend),
+    WorkerNotebookRead(WorkerNotebookRead),
     RoomStateRead {},
     RoomStateSet(RoomStateSet),
     RecallPolicyRead {},
@@ -33,10 +35,12 @@ impl Command {
             Self::CanonRead(_)
             | Self::DesignDocRead(_)
             | Self::FamiliarStatus {}
+            | Self::WorkerNotebookRead(_)
             | Self::RoomStateRead {}
             | Self::RecallPolicyRead {} => None,
             Self::DesignDocWrite(_) => Some("design_doc_write"),
             Self::SpellbookWrite { .. } => Some("spellbook_write"),
+            Self::WorkerNotebookAppend(_) => Some("worker_notebook_append"),
             Self::RoomStateSet(_) => Some("room_state_set"),
             Self::RecallPolicySet { .. } => Some("recall_policy_set"),
         }
@@ -70,6 +74,13 @@ pub enum Reply {
     },
     FamiliarStatus {
         effective: SpellbookPage,
+    },
+    WorkerNotebookAppend {
+        entry_id: PositiveId,
+    },
+    WorkerNotebookRead {
+        entries: Vec<WorkerNotebookEntry>,
+        more: bool,
     },
     RoomStateRead {
         state: RoomState,
@@ -283,6 +294,48 @@ pub enum WorkerLane {
     SmolExecutor,
     Tester,
     Verifier,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerNotebookAppend {
+    pub book_id: NonEmptyText<128>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub familiar: Option<NonEmptyText<128>>,
+    pub body: NonEmptyText<65_536>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerNotebookRead {
+    pub book_id: NonEmptyText<128>,
+    /// Exclusive entry cursor within the caller's room and book.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub after: Option<PositiveId>,
+    /// Defaults to 50.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub limit: Option<NonZeroU16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerNotebookEntry {
+    pub entry_id: PositiveId,
+    pub familiar: Option<String>,
+    pub body: String,
+    pub created_at: Rfc3339Timestamp,
 }
 
 /// Display names only. Room and operator keys come from the authenticated host.

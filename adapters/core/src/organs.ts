@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import {
-    calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonTrigger, nonnegative,
+    calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonTag, lessonTrigger, nonnegative,
     nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, toolName,
     uuid, verdict,
 } from "./inputs.ts";
@@ -115,6 +115,14 @@ export const organTools = [
         { type: "library", action: "spellbook_write" }, z.strictObject({ scope: room, page: spellbookPage })),
     tool("familiar_status", "Read this room's effective spellbook and familiars, including inherited House defaults.", shared,
         { type: "library", action: "familiar_status" }, z.strictObject({})),
+    tool("worker_notebook_append", "Append an entry to a notebook in this room, optionally naming its familiar.", shared,
+        { type: "library", action: "worker_notebook_append" }, z.strictObject({
+            book_id: text(128), familiar: text(128).optional(), body: text(65_536),
+        })),
+    tool("worker_notebook_read", "Read this room's notebook in entry order. Pass the last entry_id as after to continue. Limit defaults to 50.", shared,
+        { type: "library", action: "worker_notebook_read" }, z.strictObject({
+            book_id: text(128), after: positiveId.optional(), limit: nonzeroU16.default(50),
+        })),
     tool("room_state", "Read this room's operator, embodied spirit and lifecycle.", shared,
         { type: "library", action: "room_state_read" }, z.strictObject({})),
     tool("set_room_state", "Change the display name of this room's operator or embodied spirit.", shared,
@@ -144,7 +152,7 @@ export const organTools = [
 
     tool("lessons", "Search this room's lessons and the commons in one family. Project lessons need project unless ids are given. Limit defaults to 12, or all requested ids.", shared,
         { type: "commons", action: "lessons_query" }, z.strictObject({
-            family: lessonFamily, project: slug.nullish(), tag: slug.nullish(), stage: slug.nullish(),
+            family: lessonFamily, project: slug.nullish(), tag: lessonTag.nullish(), stage: slug.nullish(),
             query: text(512).nullish(), ids: positiveId.array().optional(), trigger_only: z.boolean().optional(),
             offset: z.uint32().optional(), limit: nonzeroU16.nullish(),
         }).refine(({ family, project, ids }) => family !== "project" || project != null || !!ids?.length,
@@ -154,7 +162,7 @@ export const organTools = [
             target: z.strictObject({ family: lessonFamily, id: positiveId, expected_title: text(1_024) }),
             patch: z.strictObject({
                 title: text(200).nullish(), body: text(16_384).nullish(),
-                tags: slug.array().nullish(), trigger: lessonTrigger.nullish(),
+                tags: lessonTag.array().nullish(), trigger: lessonTrigger.nullish(),
             }).refine(patch => Object.values(patch).some(field => field != null), "A lesson update needs at least one field"),
         })),
     tool("delete_lesson", "Permanently delete one lesson after confirming its current title.", shared,
@@ -187,7 +195,7 @@ export const organTools = [
             ...promotion,
             target: z.strictObject({
                 kind: z.literal("coding_lesson").default("coding_lesson"),
-                slug, title: text(200), body: text(16_384), tags: slug.array().optional(),
+                slug, title: text(200), body: text(16_384), tags: lessonTag.array().optional(),
             }),
         })),
     tool("giga_promote_project_lesson", "Promote one GIGA candidate into a project lesson.", shared,

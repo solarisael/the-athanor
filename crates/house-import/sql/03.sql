@@ -24,7 +24,7 @@ FROM legacy s WHERE rel = 'lessons' AND NOT EXISTS (
     WHERE l.family = s.doc->>'lesson_key' AND l.old_id = (s.doc->>'id')::bigint
 );
 
--- Only slug-valued tags and a single stage fit the typed metadata. Keep the
+-- Keep slug and familiar role tags and a single slug-valued stage. Keep the
 -- original arrays in import_source; never narrow or widen trigger filters.
 CREATE FUNCTION pg_temp.lesson_slug(value text) RETURNS boolean
 LANGUAGE sql IMMUTABLE STRICT AS $$
@@ -43,7 +43,7 @@ SELECT id, family,
        nullif(jsonb_strip_nulls(jsonb_build_object(
            'tags', (SELECT jsonb_agg(tag ORDER BY n)
                     FROM jsonb_array_elements_text(doc->'tags') WITH ORDINALITY AS tags(tag, n)
-                    WHERE pg_temp.lesson_slug(tag)),
+                    WHERE pg_temp.lesson_slug(tag) OR (family='coding' AND lesson_familiar_tag(tag))),
            'stage', CASE WHEN jsonb_array_length(doc->'stage') = 1 AND pg_temp.lesson_slug(doc->'stage'->>0)
                          THEN doc->'stage'->>0 END,
            'trigger', CASE WHEN doc->'condition' <> '[]' OR doc->'ast_condition' <> '[]' THEN

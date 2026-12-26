@@ -4,7 +4,7 @@ BEGIN
         SELECT FROM lessons l JOIN lesson_trigger_events e ON e.lesson_id = l.id
         WHERE l.id = 3001 AND l.family = 'coding' AND l.scope = 'study' AND l.project IS NULL
           AND l.title = 'Watch the tide' AND l.body = 'Check the tide before writing.'
-          AND l.trigger_spec = '{"tags":["timing"],"trigger":{
+          AND l.trigger_spec = '{"tags":["timing","familiar-role:scout"],"trigger":{
               "condition":["tide","ebb"],"ast_condition":[],"language_keys":["rust"],
               "trigger_scope":[{"named_tool":"write"},{"named_tool":"edit"}],
               "urgency":"remind","repeat_cooldown_secs":30}}'::jsonb

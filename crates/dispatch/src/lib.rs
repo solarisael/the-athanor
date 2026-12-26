@@ -42,20 +42,11 @@ impl HouseBackend {
             ClientCommand::RecallQuery(request) => Ok(ServerResponse::Recall {
                 hits: self.recall(request).await?,
             }),
-            ClientCommand::PrepareContext { query, max_bytes } => {
-                let (profile, hits, past) = match self {
-                    Self::Postgres(pg) => pg.prepare_inputs(query).await?,
-                    Self::Vault(vault) => vault.prepare_inputs(query).await?,
+            ClientCommand::PrepareContext(request) => {
+                let text = match self {
+                    Self::Postgres(pg) => pg.prepare_context(request).await?,
+                    Self::Vault(vault) => vault.prepare_context(request).await?,
                 };
-                let text = presence::prepare_with_profile(
-                    &self.identity().room,
-                    &profile,
-                    query.as_str(),
-                    &hits,
-                    &past,
-                    usize::from(max_bytes.get()),
-                );
-
                 Ok(ServerResponse::ContextPrepared { text })
             }
             ClientCommand::Subscribe { .. }
@@ -104,22 +95,3 @@ fn limit(request: &RecallQuery) -> usize {
     request.limit.map_or(12, |n| usize::from(n.get()))
 }
 
-pub(crate) async fn prepare_evidence<FR, FP>(
-    profile: presence::RecallProfile,
-    query: &hearth_ids::NonEmptyText<512>,
-    recall: impl FnOnce(std::num::NonZeroU16) -> FR,
-    past: impl FnOnce(()) -> FP,
-) -> F<(presence::RecallProfile, Vec<RecallHit>, Vec<presence::PastTurn>)>
-where
-    FR: std::future::Future<Output = F<Vec<RecallHit>>>,
-    FP: std::future::Future<Output = F<Vec<presence::PastTurn>>>,
-{
-    let Some(bound) = std::num::NonZeroU16::new(
-        u16::try_from(profile.plan(query.as_str()).limit()).map_err(failure_map::storage)?,
-    ) else {
-        return Ok((profile, Vec::new(), Vec::new()));
-    };
-    let hits = recall(bound).await?;
-    let past = past(()).await?;
-    Ok((profile, hits, past))
-}

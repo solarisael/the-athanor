@@ -103,6 +103,52 @@ test("lesson families accept only their own fields and shorter text limits", () 
     ]) expect(() => parseTool("remember", { ...base, ...fields })).toThrow();
 });
 
+test("familiar roles are lesson tags, not general-purpose slugs", () => {
+    const tags = ["shared", "scout", "executor", "tester", "verifier", "builder"].map(role => `familiar-role:${role}`);
+    const target = { ...organCommands.giga_promote_coding_lesson.target, tags };
+
+    expect(parseTool("giga_promote_coding_lesson", { candidate_id: 1, target })).toMatchObject({ target });
+    expect(parseTool("update_lesson", { ...organArgs("update_lesson"), patch: { tags } })).toMatchObject({ patch: { tags } });
+    for (const tag of tags) {
+        expect(parseTool("lessons", { family: "coding", tag })).toMatchObject({ tag });
+    }
+
+    const coding = { kind: "lesson", family: "coding", slug: "lamp", title: "Lamp", body: "Trim the wick.", tags };
+    expect(parseTool("remember", coding)).toMatchObject({ tags });
+    expect(() => parseTool("remember", { ...coding, slug: tags[0] })).toThrow();
+    for (const tag of ["familiar-role:unknown", "other:scout", "familiar-role:Scout"]) {
+        expect(() => parseTool("remember", { ...coding, tags: [tag] })).toThrow();
+        expect(() => parseTool("lessons", { family: "coding", tag })).toThrow();
+    }
+});
+
+test("prepared context accepts a familiar and project without widening slugs or room authority", () => {
+    const args = { query: "torch", max_bytes: 8192, familiar: "Scout One", project: "door-reef" };
+    const command = { type: "prepare_context", ...args } as const;
+
+    expect(parseTool("prepare_context", args)).toEqual(command);
+    expect(clientCommand.parse(command)).toEqual(command);
+    for (const change of [{ familiar: "" }, { familiar: "x".repeat(129) }, { project: "familiar-role:shared" }, { room: "garden" }]) {
+        expect(() => parseTool("prepare_context", { ...args, ...change })).toThrow();
+    }
+});
+
+test("both notebook tools are shared and reads accept the full positive u16 range", () => {
+    for (const name of ["worker_notebook_append", "worker_notebook_read"]) {
+        expect(catalog.find(tool => tool.name === name)?.surfaces).toEqual(shared);
+    }
+
+    const book_id = "Harbour notes";
+    expect(parseTool("worker_notebook_read", { book_id })).toEqual({
+        type: "library", action: "worker_notebook_read", book_id, limit: 50,
+    });
+    expect(parseTool("worker_notebook_read", { book_id, limit: 65_535 })).toMatchObject({ limit: 65_535 });
+    const body = "é".repeat(65_536);
+    expect(parseTool("worker_notebook_append", { book_id, body })).toEqual({
+        type: "library", action: "worker_notebook_append", book_id, body,
+    });
+});
+
 test("text limits count trimmed Unicode scalar values, not UTF-16 units", () => {
     const query = "𝔽".repeat(512);
     expect(parseTool("recall", { query: `\u0085${query}\t` })).toEqual({ type: "recall_query", query });
@@ -134,6 +180,17 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["canon_read", { selector: { by: "id", name: "Tower" } }],
         ["spellbook_write", { scope: "house" }],
         ["spellbook_write", { page: { version: 1, guide: null } }],
+        ["worker_notebook_append", { book_id: " " }],
+        ["worker_notebook_append", { familiar: "x".repeat(129) }],
+        ["worker_notebook_append", { body: "x".repeat(65_537) }],
+        ["worker_notebook_append", { room: "garden" }],
+        ["worker_notebook_append", { after: 1 }],
+        ["worker_notebook_read", { book_id: "x".repeat(129) }],
+        ["worker_notebook_read", { after: 0 }],
+        ["worker_notebook_read", { limit: 0 }],
+        ["worker_notebook_read", { limit: 65_536 }],
+        ["worker_notebook_read", { room: "garden" }],
+        ["worker_notebook_read", { familiar: "gull" }],
         ["set_room_state", { embodied_spirit: undefined }],
         ["hallway_create", { allowed_rooms: [] }],
         ["hallway_read", { after: 3 }],

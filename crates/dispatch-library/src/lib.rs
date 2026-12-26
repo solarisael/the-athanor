@@ -1,5 +1,6 @@
-//! Canon, design catalogue, spellbook, room state and Recall policy doors.
+//! Canon, design catalogue, spellbook, worker notebook, room state and Recall policy doors.
 //! The caller holds the active-spirit lock, except where `owns_spirit_lock` says not to.
+pub mod prepare;
 mod room;
 pub use room::{mode_tag, parse_mode, profile_for, recall_mode, recall_profile, vault_command};
 mod spellbook;
@@ -28,6 +29,18 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
         Command::DesignDocWrite(request) => write_design(ctx, request).await,
         Command::SpellbookWrite { scope, page } => spellbook::write(ctx, scope, page).await,
         Command::FamiliarStatus {} => spellbook::status(ctx).await,
+        Command::WorkerNotebookAppend(request) => {
+            let entry_id = worker_store::notebooks::append(ctx.pool, &ctx.actor.room, request)
+                .await
+                .map_err(dispatch_context::sql)?;
+            Ok(Reply::WorkerNotebookAppend { entry_id })
+        }
+        Command::WorkerNotebookRead(request) => {
+            let (entries, more) = worker_store::notebooks::read(ctx.pool, &ctx.actor.room, request)
+                .await
+                .map_err(dispatch_context::sql)?;
+            Ok(Reply::WorkerNotebookRead { entries, more })
+        }
         Command::RoomStateRead {} => room::read(ctx).await,
         Command::RoomStateSet(request) => room::set(ctx, request).await,
         Command::RecallPolicyRead {} => room::recall_policy(ctx).await,

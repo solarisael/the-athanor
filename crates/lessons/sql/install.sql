@@ -42,3 +42,33 @@ CREATE OR REPLACE TRIGGER lesson_trigger_events_no_truncate
 
 CREATE INDEX IF NOT EXISTS lesson_trigger_history
     ON lesson_trigger_events (lesson_id, room, session_id, fired_at DESC);
+
+-- Earlier projections retained namespaced tags only in the source snapshot.
+-- Recover them once when installing the predicate, never after a later retag.
+DO $install$
+BEGIN
+    IF to_regprocedure('public.lesson_familiar_tag(text)') IS NOT NULL THEN
+        RETURN;
+    END IF;
+    CREATE FUNCTION public.lesson_familiar_tag(tag text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE STRICT AS $tag$
+        SELECT tag IN ('familiar-role:shared', 'familiar-role:scout', 'familiar-role:executor',
+                       'familiar-role:tester', 'familiar-role:verifier', 'familiar-role:builder')
+    $tag$;
+
+    IF to_regclass('public.import_source') IS NOT NULL THEN
+        WITH roles AS (
+            SELECT doc->>'id' AS old_id, (doc->>'created_at')::timestamptz AS created_at,
+                   jsonb_agg(DISTINCT tag) AS tags
+            FROM public.import_source
+            CROSS JOIN LATERAL jsonb_array_elements_text(doc->'tags') AS t(tag)
+            WHERE rel='lessons' AND doc->>'lesson_key'='coding' AND lesson_familiar_tag(tag)
+            GROUP BY doc->>'id', doc->>'created_at'
+        )
+        UPDATE lessons l SET trigger_spec = jsonb_set(coalesce(l.trigger_spec, '{}'), '{tags}',
+            coalesce(l.trigger_spec->'tags', '[]') || roles.tags)
+        FROM roles WHERE l.family='coding' AND l.slug='legacy-coding-' || roles.old_id
+            AND l.created_at=roles.created_at;
+    END IF;
+END
+$install$;

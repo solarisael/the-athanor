@@ -135,8 +135,9 @@ export class HostClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.#disconnect(new Error("Host request timed out; outcome unknown")), this.#timeout);
       // Let Bun finish parsing the frame before a caller can re-enter the socket (oven-sh/bun#33261).
+      // Use setTimeout(0), not setImmediate (which stalls ~900ms waiting to wake Bun epoll) or queueMicrotask (drains inside the WS parser).
       const settle = (result: ServerResponse | Error) => {
-        setImmediate(() => result instanceof Error ? reject(result) : resolve(result));
+        setTimeout(() => result instanceof Error ? reject(result) : resolve(result), 0);
       };
       this.#pending.set(request_id, { frame: parsed.data, settle, timer });
 

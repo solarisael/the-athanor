@@ -152,7 +152,7 @@ function library<Tag extends z.ZodRawShape>(tag: Tag) {
     z.strictObject({ ...tag, type, action: z.literal("familiar_status"), effective: spellbookPage }),
     z.strictObject({ ...tag, type, action: z.enum(["room_state_read", "room_state_set"]), state: roomState }),
     z.strictObject({
-      ...tag, type, action: z.literal("recall_policy_read"),
+      ...tag, type, action: z.enum(["recall_policy_read", "recall_policy_set"]),
       policy: z.strictObject({
         requested_mode: z.enum(["auto", "conversation", "work", "mixed", "quiet"]), max_candidates: count.max(0xffff),
       }),

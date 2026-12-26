@@ -776,7 +776,9 @@ dependencies = [
  "hearth-ids",
  "presence",
  "protocol",
+ "serde",
  "serde_json",
+ "sqlx",
 ]
 
 [[package]]

@@ -33,10 +33,9 @@ export async function latestPrompt(path: string, answeredOnly: boolean): Promise
     let raw: unknown;
     try {
       raw = JSON.parse(line);
-    } catch (error) {
-      // The writer may still be appending the final record.
-      if (i === lines.length - 1) continue;
-      throw error;
+    } catch {
+      // Skip malformed or half-written JSONL lines rather than degrading the whole hook.
+      continue;
     }
 
     const parsed = step.safeParse(raw);

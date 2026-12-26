@@ -17,6 +17,19 @@ pub async fn evaluate(
     project: Option<&Slug>,
     inputs: &[LessonSurface],
 ) -> F<Reply> {
+    let quiet: Option<String> = sqlx::query_scalar(
+        "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='recall-mode'",
+    )
+    .bind(ctx.actor.room.as_str())
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(sql)?;
+    if quiet.as_deref() == Some("quiet") {
+        return Ok(Reply::LessonsEvaluate {
+            fired: Vec::new(),
+            ast_unavailable: 0,
+        });
+    }
     let surfaces: Vec<_> = inputs.iter().map(surface).collect();
     let report = firing::match_and_record(ctx.pool, &ctx.actor.room, session, project, &surfaces)
         .await

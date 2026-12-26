@@ -336,3 +336,12 @@ fn missing_parent_keeps_compaction_live_and_cut_excludes_future_evidence() -> an
     assert!(view.cut(3).is_err());
     Ok(())
 }
+
+#[test]
+fn bare_provider_secrets_are_redacted() {
+    let raw = "bare sk-proj-AAAABBBBCCCCDDDDEEEE11112222 and ghp_1234567890abcdefghijklmnopqrstuvwxyz and github_pat_11ABCDEFGH_0123456789abcdef and AKIAIOSFODNN7EXAMPLE and xoxb-1234567890-abcdef12345 and AIzaSyD-1234567890abcdef1234567890abcde";
+    let entry = Entry::new(Key::Unit(0), raw).expect("entry");
+    for leak in ["AAAABBBB", "1234567890abcdef", "11ABCDEFGH", "AKIAIOSFODNN7EXAMPLE", "xoxb-", "AIzaSyD"] {
+        assert!(!entry.text().contains(leak), "leaked {leak} in {}", entry.text());
+    }
+}

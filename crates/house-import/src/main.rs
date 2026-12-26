@@ -121,13 +121,13 @@ async fn import(
         "source and target are the same database"
     );
 
-    let extras = catalog::check_source(&mut source).await?;
+    let (source_names, extras) = catalog::check_source(&mut source).await?;
     let floors = sequences::source_floors(&mut source).await?;
     let replay = catalog::lock_target(&mut target, options.idempotent).await?;
-    let source_tables = receipt::measure(&mut source, catalog::SOURCE).await?;
+    let source_tables = receipt::measure(&mut source, &source_names).await?;
 
     if !replay {
-        stage::copy_snapshot(&mut source, &mut target, &source_tables).await?;
+        stage::copy_snapshot(&mut source, &mut target, &source_names, &source_tables).await?;
     }
 
     source

@@ -182,3 +182,51 @@ impl ModeLog {
         Ok(edge)
     }
 }
+
+const RECALL_KEY: &str = "recall_mode";
+
+pub async fn recall_mode_pg(pool: &sqlx::PgPool, room: &RoomKey) -> Result<String, Error> {
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key=$2",
+    )
+    .bind(room.as_str())
+    .bind(RECALL_KEY)
+    .fetch_optional(pool)
+    .await?;
+    Ok(stored.unwrap_or_else(|| "auto".to_owned()))
+}
+
+impl ModeLog {
+    pub async fn recall_mode(&self) -> Result<String, Error> {
+        let _gate = self.gate.lock().await;
+        let path = self.directory.join(RECALL_KEY);
+        tokio::task::spawn_blocking(move || match fs::read_to_string(path) {
+            Ok(text) => Ok(text.trim().to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("auto".to_owned()),
+            Err(error) => Err(error.into()),
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    pub async fn maybe_set_recall_mode(&self, mode: Option<&str>) -> Result<(), Error> {
+        match mode {
+            Some(value) => self.set_recall_mode(value).await,
+            None => Ok(()),
+        }
+    }
+
+    pub async fn set_recall_mode(&self, mode: &str) -> Result<(), Error> {
+        let _gate = self.gate.lock().await;
+        let path = self.directory.join(RECALL_KEY);
+        let value = mode.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let temp = path.with_extension("tmp");
+            fs::write(&temp, value)?;
+            fs::rename(temp, path)?;
+            Ok::<_, Error>(())
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+}

@@ -43,30 +43,13 @@ impl HouseBackend {
                 hits: self.recall(request).await?,
             }),
             ClientCommand::PrepareContext { query, max_bytes } => {
-                let limit = presence::RecallProfile::default()
-                    .plan(query.as_str())
-                    .limit();
-                let (hits, past) = if limit == 0 {
-                    (Vec::new(), Vec::new())
-                } else {
-                    let bound = u16::try_from(limit).map_err(failure_map::storage)?;
-                    let hits = self
-                        .recall(&RecallQuery {
-                            include_neighbors: false,
-                            query: query.clone(),
-                            limit: std::num::NonZeroU16::new(bound),
-                        })
-                        .await?;
-                    let past = match self {
-                        Self::Postgres(pg) => pg.past(query.as_str()).await?,
-                        Self::Vault(vault) => {
-                            dispatch_research::past(&vault.archive, query.as_str()).await?
-                        }
-                    };
-                    (hits, past)
+                let (profile, hits, past) = match self {
+                    Self::Postgres(pg) => pg.prepare_inputs(query).await?,
+                    Self::Vault(vault) => vault.prepare_inputs(query).await?,
                 };
-                let text = presence::prepare(
+                let text = presence::prepare_with_profile(
                     &self.identity().room,
+                    &profile,
                     query.as_str(),
                     &hits,
                     &past,
@@ -119,4 +102,24 @@ impl HouseBackend {
 
 fn limit(request: &RecallQuery) -> usize {
     usize::from(request.limit.map_or(12, |n| n.get().min(100)))
+}
+
+pub(crate) async fn prepare_evidence<FR, FP>(
+    profile: presence::RecallProfile,
+    query: &hearth_ids::NonEmptyText<512>,
+    recall: impl FnOnce(std::num::NonZeroU16) -> FR,
+    past: impl FnOnce(()) -> FP,
+) -> F<(presence::RecallProfile, Vec<RecallHit>, Vec<presence::PastTurn>)>
+where
+    FR: std::future::Future<Output = F<Vec<RecallHit>>>,
+    FP: std::future::Future<Output = F<Vec<presence::PastTurn>>>,
+{
+    let Some(bound) = std::num::NonZeroU16::new(
+        u16::try_from(profile.plan(query.as_str()).limit()).map_err(failure_map::storage)?,
+    ) else {
+        return Ok((profile, Vec::new(), Vec::new()));
+    };
+    let hits = recall(bound).await?;
+    let past = past(()).await?;
+    Ok((profile, hits, past))
 }

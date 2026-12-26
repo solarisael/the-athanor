@@ -1,4 +1,4 @@
-use crate::{catalog, receipt, sequences};
+use crate::{receipt, sequences};
 use anyhow::{Context, Result, ensure};
 use futures_util::TryStreamExt;
 use lessons::store::Metadata;
@@ -28,6 +28,7 @@ pub fn digest() -> String {
 pub async fn copy_snapshot(
     source: &mut PgConnection,
     target: &mut PgConnection,
+    tables: &[&str],
     expected: &receipt::Tables,
 ) -> Result<()> {
     sqlx::raw_sql("CREATE TABLE public.import_source (rel text NOT NULL, doc jsonb NOT NULL);
@@ -37,7 +38,7 @@ pub async fn copy_snapshot(
         CREATE TEMP TABLE legacy (LIKE public.import_source) ON COMMIT DROP")
         .execute(&mut *target).await.context("cannot create import staging tables")?;
 
-    for rel in catalog::SOURCE.split_whitespace() {
+    for &rel in tables {
         copy_table(source, target, rel)
             .await
             .with_context(|| format!("cannot stage {rel}"))?;

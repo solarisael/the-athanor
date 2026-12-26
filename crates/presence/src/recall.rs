@@ -61,9 +61,8 @@ impl RecallProfile {
     pub fn plan<'a>(&self, query: &'a str) -> Plan<'a> {
         let query = query.trim();
         let mode = self.requested.unwrap_or_else(|| self.automatic());
-        let limit = match (mode, query, self.requested) {
-            (Mode::Quiet, _, _) | (_, "", _) => 0,
-            (_, _, Some(Mode::Conversation)) => MAX_CANDIDATES,
+        let limit = match (mode, query) {
+            (Mode::Quiet, _) | (_, "") => 0,
             _ if acknowledgement(query) => 0,
             _ => MAX_CANDIDATES,
         };
@@ -91,48 +90,43 @@ impl RecallProfile {
 
 pub const MAX_CANDIDATES: usize = 5;
 
+fn fold_latin(c: char) -> char {
+    const MAP: &[(char, char)] = &[
+        ('à', 'a'), ('á', 'a'), ('â', 'a'), ('ã', 'a'), ('ä', 'a'), ('å', 'a'),
+        ('ç', 'c'), ('è', 'e'), ('é', 'e'), ('ê', 'e'), ('ë', 'e'),
+        ('ì', 'i'), ('í', 'i'), ('î', 'i'), ('ï', 'i'), ('ñ', 'n'),
+        ('ò', 'o'), ('ó', 'o'), ('ô', 'o'), ('õ', 'o'), ('ö', 'o'),
+        ('ù', 'u'), ('ú', 'u'), ('û', 'u'), ('ü', 'u'), ('ý', 'y'), ('ÿ', 'y'),
+    ];
+    let lower = c.to_lowercase().next().unwrap_or(c);
+    MAP.iter().find(|(from, _)| *from == lower).map_or(lower, |(_, to)| *to)
+}
+
+fn canonical_ack(word: &str) -> alloc::string::String {
+    let mut out = alloc::string::String::with_capacity(word.len());
+    for ch in word.chars().map(fold_latin) {
+        if !out.ends_with(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn acknowledgement(query: &str) -> bool {
+    // Canonical forms after Latin diacritic folding + repeated-letter collapse (#7529).
     const ACK: &[&str] = &[
-        "",
-        "ok",
-        "okay",
-        "yes",
-        "yeah",
-        "yep",
-        "yup",
-        "no",
-        "nah",
-        "nope",
-        "thanks",
-        "thank",
-        "you",
-        "great",
-        "sure",
-        "alright",
-        "alrighty",
-        "understood",
-        "hello",
-        "hi",
-        "hey",
-        "good",
-        "morning",
-        "evening",
-        "night",
-        "owo",
-        "uwu",
-        "yipee",
-        "yippee",
-        "yay",
-        "inshallah",
-        "welp",
-        "nodders",
-        "sorry",
-        "lol",
-        "lmao",
+        "", "ok", "okay", "yes", "yeah", "yep", "yup", "no", "nah", "nope",
+        "thanks", "thank", "you", "great", "sure", "alright", "alrighty",
+        "understod", "helo", "hi", "hey", "god", "morning", "evening", "night",
+        "owo", "uwu", "yipe", "yay", "inshalah", "welp", "noders", "sory",
+        "lol", "lmao", "sim", "nao", "blz", "beleza", "valeu", "obrigado", "obrigada",
     ];
     query
         .split(|c: char| !c.is_alphanumeric())
-        .all(|word| ACK.iter().any(|ack| word.eq_ignore_ascii_case(ack)))
+        .all(|word| {
+            let norm = canonical_ack(word);
+            ACK.contains(&norm.as_str())
+        })
 }
 
 /// Scores here are judge probabilities, never lexical or embedding scores.

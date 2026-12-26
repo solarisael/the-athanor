@@ -46,7 +46,18 @@ pub fn prepare(
     past: &[PastTurn],
     max_bytes: usize,
 ) -> String {
-    let plan = RecallProfile::default().plan(query);
+    prepare_with_profile(room, &RecallProfile::default(), query, hits, past, max_bytes)
+}
+
+pub fn prepare_with_profile(
+    room: &RoomKey,
+    profile: &RecallProfile,
+    query: &str,
+    hits: &[RecallHit],
+    past: &[PastTurn],
+    max_bytes: usize,
+) -> String {
+    let plan = profile.plan(query);
     let viewport = Viewport {
         max_bytes,
         max_tokens: usize::MAX,

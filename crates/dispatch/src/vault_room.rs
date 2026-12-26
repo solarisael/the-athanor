@@ -4,7 +4,6 @@ use crate::{
     failure_map::{refuse, storage, vault},
 };
 use hearth_ids::{CommonsOrRoomKey, VisibilityScope};
-use protocol::commands::library;
 use protocol::{
     ClientCommand as C, FailureClass, RecallHit, ServerResponse as R,
     commands::memory::{RecallQuery, RememberWrite},
@@ -38,6 +37,21 @@ impl VaultHouse {
             modes,
             transitions: Arc::default(),
         })
+    }
+
+    pub(crate) async fn prepare_inputs(
+        &self,
+        query: &hearth_ids::NonEmptyText<512>,
+    ) -> F<(presence::RecallProfile, Vec<RecallHit>, Vec<presence::PastTurn>)> {
+        let raw = self.modes.recall_mode().await.map_err(storage)?;
+        let profile = dispatch_library::profile_for(dispatch_library::parse_mode(&raw));
+        crate::prepare_evidence(
+            profile,
+            query,
+            |bound| async move { self.recall(&RecallQuery { include_neighbors: false, query: query.clone(), limit: Some(bound) }).await },
+            |()| dispatch_research::past(&self.archive, query.as_str()),
+        )
+        .await
     }
 
     pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
@@ -89,16 +103,16 @@ impl VaultHouse {
 
                 Ok(R::WorkerStep { phase })
             }
-            C::Library(library::Command::RoomStateRead {}) => {
-                Ok(R::Library(library::Reply::RoomStateRead {
-                    state: library::RoomState {
-                        room: self.identity.room.clone(),
-                        operator: self.identity.operator.clone(),
-                        operator_name: None,
-                        embodied_spirit: None,
-                        lifecycle: hearth::machines::spirits::SpiritLifecycle::Active,
-                    },
-                }))
+            C::Library(command) => {
+                let raw = self.modes.recall_mode().await.map_err(storage)?;
+                let current = dispatch_library::parse_mode(&raw);
+                let (reply, updated) =
+                    dispatch_library::vault_command(&self.identity, current, command)?;
+                self.modes
+                    .maybe_set_recall_mode(updated.map(dispatch_library::mode_tag))
+                    .await
+                    .map_err(storage)?;
+                Ok(R::Library(reply))
             }
             C::Research(request) => dispatch_research::vault(
                 &self.archive, &self.modes, &self.identity.room, request,

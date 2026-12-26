@@ -22,6 +22,9 @@ pub enum Command {
     RoomStateRead {},
     RoomStateSet(RoomStateSet),
     RecallPolicyRead {},
+    RecallPolicySet {
+        mode: RecallMode,
+    },
 }
 
 impl Command {
@@ -35,6 +38,7 @@ impl Command {
             Self::DesignDocWrite(_) => Some("design_doc_write"),
             Self::SpellbookWrite { .. } => Some("spellbook_write"),
             Self::RoomStateSet(_) => Some("room_state_set"),
+            Self::RecallPolicySet { .. } => Some("recall_policy_set"),
         }
     }
 
@@ -74,6 +78,9 @@ pub enum Reply {
         state: RoomState,
     },
     RecallPolicyRead {
+        policy: RecallPolicy,
+    },
+    RecallPolicySet {
         policy: RecallPolicy,
     },
 }

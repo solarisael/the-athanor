@@ -196,6 +196,20 @@ impl PgHouse {
         Ok(fence)
     }
 
+    pub(crate) async fn prepare_inputs(
+        &self,
+        query: &hearth_ids::NonEmptyText<512>,
+    ) -> F<(presence::RecallProfile, Vec<RecallHit>, Vec<presence::PastTurn>)> {
+        let profile = dispatch_library::recall_profile(&self.pool, &self.actor()?).await?;
+        crate::prepare_evidence(
+            profile,
+            query,
+            |bound| async move { self.recall(&RecallQuery { include_neighbors: false, query: query.clone(), limit: Some(bound) }).await },
+            |()| self.past(query.as_str()),
+        )
+        .await
+    }
+
     pub(crate) async fn past(&self, query: &str) -> F<Vec<presence::PastTurn>> {
         let actor = self.actor()?;
         let _fence = self.fence(&actor, true).await?;

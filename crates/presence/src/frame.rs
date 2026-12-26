@@ -133,10 +133,10 @@ impl<'a> PresenceFrame<'a> {
             }
 
             let mut row = format!(
-                "\n- [{:?}] {:?}: {:?}",
-                prefix(&hit.id, 2048),
-                prefix(&hit.title, 512),
-                prefix(&hit.excerpt, 900)
+                "\n- [{}] {}: {}",
+                clean_line(prefix(&hit.id, 2048)),
+                clean_line(prefix(&hit.title, 512)),
+                clean_line(prefix(&hit.excerpt, 900))
             );
             clip(&mut row, share);
             out.push_str(&row);
@@ -148,7 +148,7 @@ impl<'a> PresenceFrame<'a> {
             out.push_str(NOTES);
             for (index, turn) in past.iter().take(turns).enumerate() {
                 let share = (budget - out.len()) / (turns - index);
-                let mut row = format!("\n- [turn {}] {:?}", turn.seq, prefix(&turn.excerpt, 900));
+                let mut row = format!("\n- [turn {}] {}", turn.seq, clean_line(prefix(&turn.excerpt, 900)));
                 clip(&mut row, share);
                 out.push_str(&row);
             }
@@ -177,4 +177,12 @@ fn clip(text: &mut String, bytes: usize) {
 
     text.truncate(text.floor_char_boundary(bytes - '…'.len_utf8()));
     text.push('…');
+}
+
+fn clean_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .into()
 }

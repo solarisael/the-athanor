@@ -123,6 +123,10 @@ export const organTools = [
         }).refine(state => state.operator_name != null || state.embodied_spirit != null, "Room state needs at least one name")),
     tool("recall_policy", "Read the Recall mode and candidate limit applied to prepared context.", shared,
         { type: "library", action: "recall_policy_read" }, z.strictObject({})),
+    tool("set_recall_policy", "Set this room's Recall mode (auto, conversation, work, mixed or quiet).", shared,
+        { type: "library", action: "recall_policy_set" }, z.strictObject({
+            mode: z.enum(["auto", "conversation", "work", "mixed", "quiet"]),
+        })),
 
     tool("hallway_create", "Create a Hallway, join it and choose which rooms may join later.", shared,
         { type: "commons", action: "hallway_create" }, z.strictObject({ hallway: slug, allowed_rooms: room.array().min(1).max(32) })),

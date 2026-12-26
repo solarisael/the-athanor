@@ -168,7 +168,10 @@ fn explicit_policy_and_project_lookup_outrank_tool_and_judge() {
     profile.requested = Some(Mode::Quiet);
     assert_eq!(profile.plan("memory 7").limit(), 0);
     profile.requested = Some(Mode::Conversation);
-    assert!(profile.plan("thanks").limit() > 0);
+    assert_eq!(profile.plan("thanks").limit(), 0);
+    assert_eq!(profile.plan("òwó").limit(), 0);
+    assert_eq!(profile.plan("yipeeeeeeeeee").limit(), 0);
+    assert!(profile.plan("tell me about our agreement").limit() > 0);
     assert_eq!(profile.plan(" ").limit(), 0);
 }
 

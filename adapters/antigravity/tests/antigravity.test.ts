@@ -83,8 +83,10 @@ test("session, new turn and answered Stop inject live context without exposing t
       { step_index: 3, type: "PLANNER_RESPONSE", source: "MODEL", content: "private-canary" },
     ];
     const stop = { hookEventName: "Stop", transcriptPath };
-    writeFileSync(transcriptPath, steps.map(step => JSON.stringify(step)).join("\n") + '\n{"incomplete":');
+    writeFileSync(transcriptPath, '{"corrupted-mid-line\n' + steps.map(step => JSON.stringify(step)).join("\n") + '\n{"incomplete":');
     const after = await run(stop);
+    const ack = await run({ hookEventName: "PreInvocation", lastUserInput: "<USER_REQUEST>òwó yipeeeeeeeeee</USER_REQUEST>" });
+    expect(ack.reply).toEqual({});
 
     expect(after.reply.decision).toBe("allow");
     expect(after.text).toContain(evidence);

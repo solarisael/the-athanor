@@ -11,4 +11,6 @@ hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 presence = { path = "../presence" }
 protocol = { path = "../protocol" }
+serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true

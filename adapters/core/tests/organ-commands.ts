@@ -29,6 +29,7 @@ export const organCommands = {
     room_state: { type: "library", action: "room_state_read" },
     set_room_state: { type: "library", action: "room_state_set", embodied_spirit: "Wick" },
     recall_policy: { type: "library", action: "recall_policy_read" },
+    set_recall_policy: { type: "library", action: "recall_policy_set", mode: "auto" },
 
     hallway_create: { type: "commons", action: "hallway_create", hallway: "tide", allowed_rooms: ["study"] },
     hallway_join: { type: "commons", action: "hallway_join", hallway: "tide" },

@@ -87,6 +87,7 @@ fn decode_string(token: &str) -> Result<String> {
 const AUTH_HEADER: &str =
     r"(?i)(\b(?:proxy-)?authorization\s*:\s*(?:bearer|basic|token)\s+)[^\s,;]+";
 const AUTH_TOKEN: &str = r"(?i)(\b(?:bearer|basic|token)\s+)[\w.~+/=-]{16,}";
+const BARE_SECRET: &str = r"()\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35})\b";
 const QUOTED_ASSIGNMENT: &str = r#"(?i)(\b[a-z0-9_.-]*(?:KEY)\s*=\s*)(?:VALUE|'(?:\\.|[^'\\])*')"#;
 const ENV_ASSIGNMENT: &str = r#"(?i)(\b[a-z0-9_.-]*(?:KEY)=)[^\s,;"'\\}=>(][^\s,;"'\\})]*"#;
 const JSON_FIELD: &str =
@@ -97,7 +98,7 @@ struct Patterns {
     strings: Regex,
     urls: Regex,
     surrogates: Regex,
-    credentials: [Regex; 5],
+    credentials: [Regex; 6],
 }
 fn patterns() -> Result<&'static Patterns> {
     static RULES: LazyLock<Result<Patterns, regex::Error>> = LazyLock::new(compile);
@@ -119,6 +120,7 @@ fn compile() -> Result<Patterns, regex::Error> {
             assignment(ENV_ASSIGNMENT)?,
             Regex::new(AUTH_HEADER)?,
             Regex::new(AUTH_TOKEN)?,
+            Regex::new(BARE_SECRET)?,
         ],
     })
 }

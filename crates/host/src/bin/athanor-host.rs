@@ -158,7 +158,7 @@ async fn main() -> Result<()> {
     let house = House::start(config).await.map_err(|error| {
         anyhow::anyhow!(
             "House initialization failed: {}",
-            protocol::redact_secrets(&error.to_string())
+            protocol::redact_secrets(&format!("{error:#}"))
         )
     })?;
     let app = host::router(house.clone(), token);

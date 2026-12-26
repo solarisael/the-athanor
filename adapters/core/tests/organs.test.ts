@@ -11,7 +11,7 @@ if (!url || !token || (mode !== "postgres" && mode !== "vault")) throw new Error
 type OrganReply = Extract<ServerResponse, { action: string }>;
 
 const names = Object.keys(organCommands) as OrganTool[];
-const vaultTools: OrganTool[] = ["room_state", "orihon", "orihon_status", "orihon_record", "orihon_fold_view"];
+const vaultTools: OrganTool[] = ["room_state", "recall_policy", "set_recall_policy", "orihon", "orihon_status", "orihon_record", "orihon_fold_view"];
 const study = new HostClient({ url, token, room: "study", operator: "reader" });
 const garden = new HostClient({ url, token, room: "garden", operator: "reader" });
 const called = new Set<string>();
@@ -90,6 +90,19 @@ test("a room's Orihon mode decides what is archived, folded and found", async ()
 });
 
 describe.if(mode === "vault")("a Vault House", () => {
+    test("recall_policy persists across modes and quiet suppresses prepared context", async () => {
+        try {
+            expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("auto");
+            expect((await ask(study, "set_recall_policy", { mode: "quiet" })).policy.requested_mode).toBe("quiet");
+            expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("quiet");
+            const quiet = await study.request(parseTool("prepare_context", { query: "lighthouse", max_bytes: 2048 }));
+            expect(quiet.type).toBe("context_prepared");
+            if (quiet.type === "context_prepared") expect(quiet.text).not.toContain("Recall (background");
+        } finally {
+            await ask(study, "set_recall_policy", { mode: "auto" });
+        }
+    });
+
     test("a commons write never turns into a local Vault note", async () => {
         await expect(remember({ kind: "memory", room: "house", scope: { scope: "private" },
             title: "Vault commons", body: "sandalwoodsignal" })).rejects.toMatchObject({
@@ -192,6 +205,12 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect(state).toMatchObject({ room: "study", operator: "reader", embodied_spirit: "Wick", lifecycle: "active" });
         expect((await ask(study, "room_state")).state).toEqual(state);
         expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("auto");
+        try {
+            expect((await ask(study, "set_recall_policy", { mode: "quiet" })).policy.requested_mode).toBe("quiet");
+            expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("quiet");
+        } finally {
+            expect((await ask(study, "set_recall_policy", { mode: "auto" })).policy.requested_mode).toBe("auto");
+        }
     });
 
     test("a Hallway counts only what the other room has not read", async () => {

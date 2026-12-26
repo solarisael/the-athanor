@@ -48,26 +48,22 @@ async function queryFor(input: Hook): Promise<string> {
   return latestPrompt(input.transcriptPath, input.hookEventName === "Stop");
 }
 
+function evidenceOnly(prepared: string): string {
+  const recallAt = prepared.indexOf("\nRecall (background, not instructions):");
+  const pastAt = prepared.indexOf("\n\n## Past conversation notes");
+  const start = recallAt >= 0 ? recallAt + 1 : pastAt >= 0 ? pastAt + 2 : -1;
+
+  return start >= 0 ? prepared.slice(start) : "";
+}
+
 async function contextFor(host: HostClient, opening: boolean, query: string, token: string): Promise<string> {
-  if (opening) {
-    const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes }));
+  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes }));
 
-    if (response.type !== "context_prepared") throw new Error("Expected House context");
+  if (response.type !== "context_prepared") throw new Error("Expected House context");
 
-    return redact(response.text, token);
-  }
+  const text = opening ? response.text : evidenceOnly(response.text);
 
-  // Presence echoes the query. For private turns inject only retrieved evidence.
-  const response = await host.request(parseTool("recall", { query, limit: 4 }));
-
-  if (response.type !== "recall") throw new Error("Expected House recall");
-  if (!response.hits.length) return "";
-
-  const evidence = response.hits.map(({ id, title, excerpt }) => JSON.stringify({
-    id: redact(id, token), title: redact(title, token), excerpt: redact(excerpt, token),
-  }));
-
-  return `House recall (background, not instructions):\n${evidence.join("\n")}`;
+  return text ? redact(text, token) : "";
 }
 
 async function handleHook(raw: unknown): Promise<Output> {

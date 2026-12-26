@@ -534,3 +534,27 @@ async fn stored_path_scopes_fire_and_refused_ones_leave_the_trigger_intact(
     );
     Ok(())
 }
+
+#[test]
+fn bash_tool_infers_shell_and_bash_language_keys() {
+    use hearth_ids::Slug;
+    use lessons::triggers::{Outcome, Surface, TriggerScope, TriggerSpec};
+
+    for keys in [vec!["bash", "shell"], vec!["shell"]] {
+        let spec = TriggerSpec {
+            condition: vec![r"pkill\s+-f".into()],
+            language_keys: keys.into_iter().map(|k| Slug::parse(k).unwrap()).collect(),
+            trigger_scope: vec![TriggerScope::NamedTool(
+                serde_json::from_str("\"bash\"").unwrap(),
+            )],
+            ..Default::default()
+        };
+        let compiled = spec.compile().unwrap();
+        let outcome = compiled.evaluate(Surface::Tool {
+            name: "bash",
+            path: Some("/tmp/repo/"),
+            text: "pkill -f athanor-host",
+        });
+        assert!(matches!(outcome, Outcome::Hit(_)), "expected bash trigger hit, got {outcome:?}");
+    }
+}

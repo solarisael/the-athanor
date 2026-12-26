@@ -426,6 +426,20 @@ async fn room_state_renames_without_waiting_on_its_own_lock(pool: PgPool) -> Res
     assert_eq!(policy.requested_mode, RecallMode::Auto);
     assert!(policy.max_candidates > 0);
 
+    let Reply::RecallPolicySet { policy: quiet } =
+        ask(&north, json!({"action":"recall_policy_set","mode":"quiet"})).await?
+    else {
+        bail!("missing set policy")
+    };
+    assert_eq!(quiet.requested_mode, RecallMode::Quiet);
+    let Reply::RecallPolicyRead { policy: reread } =
+        ask(&north, json!({"action":"recall_policy_read"})).await?
+    else {
+        bail!("missing reread policy")
+    };
+    assert_eq!(reread.requested_mode, RecallMode::Quiet);
+    ask(&north, json!({"action":"recall_policy_set","mode":"auto"})).await?;
+
     let others: Vec<String> =
         sqlx::query_scalar("SELECT spirit_name FROM spirits WHERE room='south'")
             .fetch_all(&pool)
@@ -446,6 +460,7 @@ async fn wrong_operator_and_retired_room_are_refused_everywhere(pool: PgPool) ->
         json!({"action":"room_state_read"}),
         json!({"action":"room_state_set","embodied_spirit":"Intruder","operator_name":"Intruder"}),
         json!({"action":"recall_policy_read"}),
+        json!({"action":"recall_policy_set","mode":"quiet"}),
     ];
 
     // The stranger is trusted by the host but does not hold this room.

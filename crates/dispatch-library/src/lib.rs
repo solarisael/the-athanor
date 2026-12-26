@@ -1,6 +1,7 @@
 //! Canon, design catalogue, spellbook, room state and Recall policy doors.
 //! The caller holds the active-spirit lock, except where `owns_spirit_lock` says not to.
 mod room;
+pub use room::{mode_tag, parse_mode, profile_for, recall_mode, recall_profile, vault_command};
 mod spellbook;
 
 use akasha::{
@@ -29,7 +30,8 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
         Command::FamiliarStatus {} => spellbook::status(ctx).await,
         Command::RoomStateRead {} => room::read(ctx).await,
         Command::RoomStateSet(request) => room::set(ctx, request).await,
-        Command::RecallPolicyRead {} => room::recall_policy(),
+        Command::RecallPolicyRead {} => room::recall_policy(ctx).await,
+        Command::RecallPolicySet { mode } => room::set_recall_policy(ctx, *mode).await,
     }
 }
 

@@ -18,11 +18,26 @@ pub const SOURCE: &str = "
     named_entities operators orihon orihon_cursor orihon_folds orihon_jobs orihon_live
     orihon_nodes orihon_prefixes orihon_units orihon_views presence_sessions
     restart.intent_events restart.intent_instances restart.intents restart.principal_capabilities
-    restart.successor_proofs room_settings schema_migrations semantic_vocabulary spell_casts
-    spell_eval_runs spell_tier_chains spellbook_pages spells spirit_texts spirits thread_event_archive
+    restart.successor_proofs room_settings schema_migrations semantic_vocabulary
+    spellbook_pages spirit_texts spirits thread_event_archive
     thread_event_links thread_events threads units worker_lifecycle.books worker_lifecycle.dispositions
-    worker_lifecycle.entries worker_lifecycle.instance_admissions worker_lifecycle.instances
+    worker_lifecycle.entries worker_lifecycle.instances
     worker_lifecycle.operations worker_lifecycle.requests worker_lifecycle.retained worker_lifecycle.swarms";
+
+const SOURCE_52: &[&str] = &["worker_lifecycle.instance_admissions"];
+const SOURCE_53: &[&str] = &["spell_casts", "spell_eval_runs", "spell_tier_chains", "spells"];
+
+pub fn source_tables_for(max_migration: i32) -> Vec<&'static str> {
+    let mut list: Vec<&'static str> = SOURCE.split_whitespace().collect();
+    if max_migration >= 52 {
+        list.extend_from_slice(SOURCE_52);
+    }
+    if max_migration >= 53 {
+        list.extend_from_slice(SOURCE_53);
+    }
+    list.sort_unstable();
+    list
+}
 
 pub const TARGET: &str = "
     active_boat_paths akasha_commons_rooms akasha_embeddings akasha_memory_search
@@ -77,9 +92,8 @@ async fn tables(conn: &mut PgConnection, target: bool) -> sqlx::Result<BTreeSet<
     Ok(rows.into_iter().collect())
 }
 
-async fn extra_tables(conn: &mut PgConnection) -> Result<Vec<ExtraTable>> {
+async fn extra_tables(conn: &mut PgConnection, expected: &[&str]) -> Result<Vec<ExtraTable>> {
     // format(%I) output is both the reported name and the only text that reaches the count query.
-    let expected = SOURCE.split_whitespace().collect::<Vec<_>>();
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT format('%I.%I',n.nspname,c.relname) COLLATE \"C\" AS name,
                c.relkind <> 'f' AND c.relispopulated
@@ -112,32 +126,38 @@ async fn extra_tables(conn: &mut PgConnection) -> Result<Vec<ExtraTable>> {
     Ok(extras)
 }
 
-pub async fn check_source(conn: &mut PgConnection) -> Result<Vec<ExtraTable>> {
-    let lineage = sqlx::query_scalar::<_, bool>(
-        "SELECT current_setting('transaction_read_only')='on'
-        AND current_setting('transaction_isolation')='repeatable read'
-        AND ARRAY(SELECT version FROM ONLY public.schema_migrations ORDER BY version)
-            = ARRAY(SELECT generate_series(1,53))",
+pub async fn check_source(conn: &mut PgConnection) -> Result<(Vec<&'static str>, Vec<ExtraTable>)> {
+    let max_version: Option<i32> = sqlx::query_scalar(
+        "SELECT CASE
+            WHEN current_setting('transaction_read_only')='on'
+             AND current_setting('transaction_isolation')='repeatable read'
+             AND (SELECT max(version) FROM ONLY public.schema_migrations) BETWEEN 51 AND 53
+             AND ARRAY(SELECT version FROM ONLY public.schema_migrations ORDER BY version)
+                 = ARRAY(SELECT generate_series(1, (SELECT max(version) FROM ONLY public.schema_migrations)))
+            THEN (SELECT max(version)::int FROM ONLY public.schema_migrations)
+            ELSE NULL
+        END",
     )
     .fetch_one(&mut *conn)
     .await
     .context("cannot read legacy migration ledger")?;
+    let Some(version) = max_version else {
+        anyhow::bail!("expected read-only snapshot of migrations 1 through 51..53");
+    };
+    let expected = source_tables_for(version);
     let actual = tables(conn, false)
         .await
         .context("cannot inspect source tables")?;
 
-    ensure!(
-        lineage,
-        "expected read-only snapshot of migrations 1 through 53"
-    );
-    for name in SOURCE.split_whitespace() {
+    for name in &expected {
         ensure!(
-            actual.contains(name),
+            actual.contains(*name),
             "missing legacy table {name}; refusing incomplete snapshot"
         );
     }
 
-    extra_tables(conn).await
+    let extras = extra_tables(conn, &expected).await?;
+    Ok((expected, extras))
 }
 
 pub async fn lock_target(conn: &mut PgConnection, idempotent: bool) -> Result<bool> {

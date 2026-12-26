@@ -2,10 +2,10 @@
 //! what puts a lease into [`Authority`] for later reports.
 
 use crate::Authority;
-use dispatch_context::{Context, storage};
+use dispatch_context::{Context, refuse, sql, storage};
 use docket::{Docket, Error, Receipt};
 use hearth_ids::PositiveId;
-use protocol::{Failure, ServerResponse, commands::planes::DocketAction};
+use protocol::{Failure, FailureClass, ServerResponse, commands::planes::DocketAction};
 
 pub async fn docket(
     ctx: &Context<'_>,
@@ -22,7 +22,7 @@ pub async fn docket(
     let (receipt, changes) = Docket::new(ctx.pool)
         .execute_with_transitions(&request, action)
         .await
-        .map_err(storage)?;
+        .map_err(docket_error)?;
 
     let mut attempt_id = named.map(PositiveId::get);
     match receipt {
@@ -57,5 +57,46 @@ fn target(action: &DocketAction) -> (Option<i64>, Option<PositiveId>) {
         DocketAction::Claim { quest_id }
         | DocketAction::Abandon { quest_id, .. }
         | DocketAction::SettleItem { quest_id, .. } => (Some(quest_id.get()), None),
+    }
+}
+
+fn docket_error(error: Error) -> Failure {
+    match error {
+        Error::Database(e) => sql(e),
+        Error::Unauthorized => refuse(
+            FailureClass::Forbidden,
+            "docket_unauthorized",
+            "Room is not authorized for this Docket action",
+        ),
+        Error::NotFound => refuse(
+            FailureClass::NotFound,
+            "docket_not_found",
+            "Docket record not found",
+        ),
+        Error::InvalidTransition => refuse(
+            FailureClass::IllegalTransition,
+            "docket_illegal_transition",
+            "Docket quest cannot perform that transition in its current state",
+        ),
+        Error::InvalidState => refuse(
+            FailureClass::PreconditionFailed,
+            "docket_invalid_state",
+            "Docket quest state does not satisfy this operation",
+        ),
+        Error::MissingAcceptance => refuse(
+            FailureClass::PreconditionFailed,
+            "docket_missing_acceptance",
+            "Docket quest has missing acceptance criteria",
+        ),
+        Error::StaleLease => refuse(
+            FailureClass::Conflict,
+            "docket_stale_lease",
+            "Docket lease is stale or no longer held by this session",
+        ),
+        Error::Conflict => refuse(
+            FailureClass::Conflict,
+            "docket_conflict",
+            "Docket record conflicted with a concurrent update",
+        ),
     }
 }

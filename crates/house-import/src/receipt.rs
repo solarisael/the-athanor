@@ -38,8 +38,8 @@ impl ImportReceipt {
         ignored_extra_tables: Vec<catalog::ExtraTable>,
         source_next_ids: sequences::Floors,
     ) -> Result<Self> {
-        let mut target = measure(conn, catalog::TARGET).await?;
-        target.extend(measure(conn, catalog::SNAPSHOT).await?);
+        let mut target = measure(conn, &catalog::TARGET.split_whitespace().collect::<Vec<_>>()).await?;
+        target.extend(measure(conn, &catalog::SNAPSHOT.split_whitespace().collect::<Vec<_>>()).await?);
         let reasons = sqlx::query_as::<_, (String, String, i64)>(
             "SELECT rel, reason, count(*) FROM public.import_archive GROUP BY rel, reason",
         )
@@ -110,9 +110,9 @@ impl ImportReceipt {
 const FINGERPRINT: &str = "count(*) AS count,
     encode(sha256(coalesce(string_agg(h, ''::bytea ORDER BY h), ''::bytea)), 'hex') AS sha256";
 
-pub async fn measure(conn: &mut PgConnection, names: &'static str) -> Result<Tables> {
+pub async fn measure(conn: &mut PgConnection, names: &[&'static str]) -> Result<Tables> {
     let mut result = Tables::new();
-    for rel in names.split_whitespace() {
+    for &rel in names {
         let sql = format!(
             "SELECT {FINGERPRINT} FROM
             (SELECT sha256(convert_to(to_jsonb(r)::text,'UTF8')) h FROM ONLY {rel} r) hashes"

@@ -30,7 +30,7 @@ impl<'a> CompiledTrigger<'a> {
     pub fn evaluate(&self, surface: Surface<'_>) -> Outcome<'a> {
         let (text, language) = match surface {
             Surface::Prose(text) => (text, None),
-            Surface::Tool { path, text, .. } => (text, path.and_then(extension_language)),
+            Surface::Tool { name, path, text } => (text, path.and_then(extension_language).or(tool_language(name))),
         };
 
         if !self
@@ -128,4 +128,13 @@ fn extension_language(path: &str) -> Option<&'static Language> {
             .iter()
             .any(|ext| ext.eq_ignore_ascii_case(extension))
     })
+}
+
+fn tool_language(tool: &str) -> Option<&'static Language> {
+    ["bash", "sh", "zsh"]
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(tool))?;
+    EXTENSION_LANGUAGES
+        .iter()
+        .find(|entry| entry.extensions.contains(&"sh"))
 }

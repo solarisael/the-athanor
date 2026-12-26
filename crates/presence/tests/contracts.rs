@@ -45,7 +45,7 @@ fn supplied_evidence_alone_determines_each_rooms_viewport() -> Check {
             max_bytes: usize::MAX,
             max_tokens: bound,
         };
-        assert_eq!(text, frame.render(&plan, &hits, &[], viewport));
+        assert_eq!(text, frame.render(&plan, &hits, &[], &[], viewport));
     }
     let clipped = prepare(&room, plan.query, &hits, &[], 400);
     assert!(clipped.contains("source-1"));
@@ -76,6 +76,7 @@ fn conflicting_material_cannot_borrow_identity() -> Check {
     )?;
     let text = frame.render(
         &RecallProfile::default().plan("query"),
+        &[],
         &[],
         &[],
         Viewport {

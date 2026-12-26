@@ -349,8 +349,12 @@ function textOf(value: unknown): string {
 }
 
 function describe(fires: Fire[]): string {
-  return fires.map(({ lesson_id, title, matched_pattern, body }) =>
-    `Lesson ${lesson_id}: ${title}\nMatched: ${matched_pattern}\n\n${body}`).join("\n\n");
+  return fires.map(({ lesson_id, title, urgency, matched_pattern, body }) => {
+    if (urgency === "block") return `Lesson ${lesson_id}: ${title}\nMatched: ${matched_pattern}\n\n${body}`;
+
+    const card = body === title ? title : `${title} — ${body}`;
+    return `Lesson ${lesson_id}: ${card.replace(/[\r\n\u2028\u2029]+/g, " ")}`;
+  }).join("\n\n");
 }
 
 function showLessons(ctx: ExtensionContext, fires: Fire[], type: "info" | "warning"): void {

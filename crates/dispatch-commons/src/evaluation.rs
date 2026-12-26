@@ -72,7 +72,7 @@ async fn repeated_blocks(
                       WHERE e.lesson_id = l.id AND e.room = $1) AS fires
          FROM lessons l
          WHERE l.scope IN ('house', $1) AND (l.project IS NULL OR l.project = $2)
-           AND l.trigger_spec ? 'trigger'
+           AND l.authority_state='active' AND l.trigger_spec ? 'trigger'
            AND l.trigger_spec #>> '{trigger,urgency}' IS DISTINCT FROM 'remind'
            AND l.id <> ALL($4)
            AND EXISTS (SELECT 1 FROM lesson_trigger_events e
@@ -134,8 +134,13 @@ fn view(
             Family::Design => LessonFamily::Design,
             Family::Audio => LessonFamily::Audio,
         },
+        body: match urgency {
+            lessons::triggers::Urgency::Remind => {
+                lesson.rule.unwrap_or_else(|| lesson.title.clone())
+            }
+            lessons::triggers::Urgency::Block => lesson.body,
+        },
         title: lesson.title,
-        body: lesson.body,
         urgency,
         pattern_kind,
         matched_pattern,

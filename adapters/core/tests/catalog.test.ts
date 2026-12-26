@@ -80,7 +80,7 @@ test("memory dates, identifiers and nested scope cannot smuggle invalid authorit
         { event_date: "2023-02-29" }, { event_date: "0000-01-01" }, { supersedes: 2 ** 53 }, { supersedes: 0 },
         { scope: { scope: "private", min_elevation: 1 } }, { scope: { scope: "up", min_elevation: 32_768 } },
         { scope: { scope: "company", room: "study" } }, { family: "coding" },
-        { room: "garden" },
+        { room: "garden" }, { rule: "Check the tide." }, { rule: null },
     ]) expect(() => parseTool("remember", { ...memory, ...change })).toThrow();
 });
 
@@ -93,6 +93,8 @@ test("lesson families accept only their own fields and shorter text limits", () 
     ] as const) {
         const lesson = { ...base, ...fields };
         expect(parseTool("remember", lesson)).toEqual({ type: "remember_write", ...lesson });
+        const replacement = { ...lesson, rule: "Keep the lens clean.", supersedes: 401 };
+        expect(parseTool("remember", replacement)).toEqual({ type: "remember_write", ...replacement });
         expect(() => parseTool("remember", { ...lesson, event_date: null })).toThrow();
         expect(() => parseTool("remember", { ...lesson, room: "house" })).toThrow();
     }
@@ -100,7 +102,22 @@ test("lesson families accept only their own fields and shorter text limits", () 
     for (const fields of [
         { family: "project" }, { family: "audio" }, { family: "writing", tags: [] }, { family: "coding", tags: ["bad--slug"] },
         { family: "design", title: "x".repeat(201) }, { family: "coding", body: "x".repeat(16_385) },
+        { family: "coding", supersedes: 0 }, { family: "writing", authority_state: "active" },
     ]) expect(() => parseTool("remember", { ...base, ...fields })).toThrow();
+});
+
+test("lesson rules are one nonempty line of at most 240 Unicode characters on write and patch", () => {
+    const lesson = { kind: "lesson", family: "design", slug: "optics", title: "Lens", body: "Polish" };
+    const write = (rule: string) => parseTool("remember", { ...lesson, rule });
+    const patch = (rule: string) => parseTool("update_lesson", { ...organArgs("update_lesson"), patch: { rule } });
+    const full = "𝔽".repeat(240);
+
+    expect(write(full)).toMatchObject({ rule: full });
+    expect(patch(full)).toMatchObject({ patch: { rule: full } });
+    for (const bad of ["", " \t", "\u200b", `${full}x`, "a\rb", "a\nb", "a\u2028b", "a\u2029b"]) {
+        expect(() => write(bad)).toThrow();
+        expect(() => patch(bad)).toThrow();
+    }
 });
 
 test("familiar roles are lesson tags, not general-purpose slugs", () => {
@@ -195,7 +212,12 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["hallway_create", { allowed_rooms: [] }],
         ["hallway_read", { after: 3 }],
         ["lessons", { family: "project" }],
+        ["lessons", { include_inactive: "true" }],
         ["update_lesson", { patch: {} }],
+        ["update_lesson", { patch: { archive: false } }],
+        ["update_lesson", { patch: { archive: "yes" } }],
+        ["update_lesson", { patch: { authority_state: "active" } }],
+        ["update_lesson", { patch: { superseded_by: 1 } }],
         ["giga_promote_memory", { target: { kind: "coding_lesson", title: "Tide", body: "Turned" } }],
         ["orihon", { mode: "range" }],
         ["orihon", { mode: "unfold", level: 1, first: 0, start: 0 }],

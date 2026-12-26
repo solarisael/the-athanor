@@ -51,7 +51,16 @@ impl VaultHouse {
             request,
             profile,
             |_| async { Ok(String::new()) },
-            |bound| async move { self.recall(&RecallQuery { include_neighbors: false, query: query.clone(), limit: Some(bound) }).await },
+            |bound, _| async move {
+                let hits = self
+                    .recall(&RecallQuery {
+                        include_neighbors: false,
+                        query: query.clone(),
+                        limit: Some(bound),
+                    })
+                    .await?;
+                Ok((hits, Vec::new()))
+            },
             |()| dispatch_research::past(&self.archive, query.as_str()),
         )
         .await

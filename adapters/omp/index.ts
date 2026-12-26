@@ -188,17 +188,15 @@ class Session {
   fold?: Fold;
   calls = 0;
 
-  #projects?: ProjectFinder;
+  readonly #projects = new ProjectFinder();
 
   async prepareContext(query: string, ctx: ExtensionContext) {
-    const args = { query, max_bytes: 8192 };
-    if (ctx.agent.kind !== "sub") return this.request("prepare_context", args);
-
     // Missing identity must never degrade into a request for the main agent's personal Recall.
-    const familiar = ctx.agent.name;
-    if (!familiar) throw new Error("Missing subagent name");
-    const project = await (this.#projects ??= new ProjectFinder()).find(ctx.cwd);
-    return this.request("prepare_context", { ...args, familiar, project });
+    const familiar = ctx.agent.kind === "sub" ? ctx.agent.name : undefined;
+    if (ctx.agent.kind === "sub" && !familiar) throw new Error("Missing subagent name");
+
+    const project = await this.#projects.find(ctx.cwd);
+    return this.request("prepare_context", { query, max_bytes: 8192, familiar, project });
   }
 
   async request(name: string, raw: unknown): Promise<ServerResponse> {

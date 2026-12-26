@@ -139,7 +139,7 @@ test("each file in one edit is checked against its own project, and a shared les
   ]);
   expect(result?.block).toBe(true);
   expect(Array.from(result?.reason.matchAll(/Title \d/g) ?? [], ([title]) => title)).toEqual(["Title 1", "Title 2"]);
-  expect(omp.notices).toEqual([expect.stringContaining("Title 3")]);
+  expect(omp.notices).toEqual([expect.stringContaining("Title 3 — Body 3")]);
 });
 
 test.each([
@@ -274,6 +274,17 @@ describe("a failed check never blocks", () => {
       input: `[${reef}/a.ts#A1B2]\nPUT 1.=1:\n+one\n[${shoal}/b.ts#A1B2]\nPUT 1.=1:\n+two`,
     })).toMatchObject({ block: true, reason: expect.stringContaining("Body 1") });
   });
+});
+
+test("a reminder falling back to its title rings once without match details", async () => {
+  const answer = fires([1, "remind"]);
+  answer.fired[0].body = answer.fired[0].title;
+  const omp = open([answer]);
+  await omp.prose("All done.");
+
+  expect(omp.notices).toHaveLength(1);
+  expect(omp.notices[0].match(/Title 1/g)).toEqual(["Title 1"]);
+  expect(omp.notices[0]).not.toContain("Matched:");
 });
 
 test("a block lesson in prose, which nothing can block, still reaches the operator", async () => {

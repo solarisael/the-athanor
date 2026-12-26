@@ -17,7 +17,7 @@ use protocol::{
     commands::{
         commons::TriggerScope,
         hallway::{HallwayKnockCreate, HallwayKnockStep, HallwayPost},
-        memory::{AmendMemory, CanonWrite, LessonWrite, RecallQuery, RememberWrite},
+        memory::{AmendMemory, CanonWrite, LessonRequest, LessonWrite, RecallQuery, RememberWrite},
         planes::{DocketAction, GigaReviewCommand, RestartAction},
         runtime::{ChatSay, OrihonModeSet, SpellCastRecord, SpiritStep, WorkerStep},
     },
@@ -59,33 +59,53 @@ fn every_client_command_variant_round_trips_through_serde_json() {
             event_date: Some(CalendarDate::parse("2026-12-25").unwrap()),
             supersedes: Some(id1),
         }),
-        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonWrite::Coding {
-            slug: slug.clone(),
-            title: NonEmptyText::parse("T").unwrap(),
-            body: NonEmptyText::parse("B").unwrap(),
-            tags: vec!["familiar-role:shared".to_owned().try_into().unwrap()],
+        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            rule: Some(NonEmptyText::parse("Keep one owner").unwrap()),
+            supersedes: Some(id1),
+            lesson: LessonWrite::Coding {
+                slug: slug.clone(),
+                title: NonEmptyText::parse("T").unwrap(),
+                body: NonEmptyText::parse("B").unwrap(),
+                tags: vec!["familiar-role:shared".to_owned().try_into().unwrap()],
+            },
         })),
-        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonWrite::Project {
-            project: Slug::parse("the-athanor").unwrap(),
-            slug: slug.clone(),
-            title: NonEmptyText::parse("T").unwrap(),
-            body: NonEmptyText::parse("B").unwrap(),
+        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            rule: None,
+            supersedes: None,
+            lesson: LessonWrite::Project {
+                project: Slug::parse("the-athanor").unwrap(),
+                slug: slug.clone(),
+                title: NonEmptyText::parse("T").unwrap(),
+                body: NonEmptyText::parse("B").unwrap(),
+            },
         })),
-        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonWrite::Writing {
-            slug: slug.clone(),
-            title: NonEmptyText::parse("T").unwrap(),
-            body: NonEmptyText::parse("B").unwrap(),
+        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            rule: None,
+            supersedes: None,
+            lesson: LessonWrite::Writing {
+                slug: slug.clone(),
+                title: NonEmptyText::parse("T").unwrap(),
+                body: NonEmptyText::parse("B").unwrap(),
+            },
         })),
-        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonWrite::Design {
-            slug: slug.clone(),
-            title: NonEmptyText::parse("T").unwrap(),
-            body: NonEmptyText::parse("B").unwrap(),
+        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            rule: None,
+            supersedes: None,
+            lesson: LessonWrite::Design {
+                slug: slug.clone(),
+                title: NonEmptyText::parse("T").unwrap(),
+                body: NonEmptyText::parse("B").unwrap(),
+            },
         })),
-        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonWrite::Audio {
-            slug: slug.clone(),
-            stage: Slug::parse("mix").unwrap(),
-            title: NonEmptyText::parse("T").unwrap(),
-            body: NonEmptyText::parse("B").unwrap(),
+        ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            rule: None,
+            supersedes: None,
+            lesson: LessonWrite::Audio {
+                slug: slug.clone(),
+                stage: Slug::parse("mix").unwrap(),
+                title: NonEmptyText::parse("T").unwrap(),
+                body: NonEmptyText::parse("B").unwrap(),
+            },
         })),
         ClientCommand::AmendMemory(AmendMemory {
             target_id: id1,
@@ -246,6 +266,21 @@ fn unknown_fields_and_illegal_wire_states_are_rejected() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn lesson_cards_reject_other_families_fields_and_multiline_rules() {
+    use serde_json::json;
+    let mut lesson = json!({"type":"remember_write", "kind":"lesson", "family":"coding",
+        "slug":"one","title":"One","body":"Detail","rule":"界".repeat(240)});
+    assert!(serde_json::from_value::<ClientCommand>(lesson.clone()).is_ok());
+    for rule in ["x\ny".to_owned(), "x\u{2028}y".to_owned(), "界".repeat(241)] {
+        lesson["rule"] = rule.into();
+        assert!(serde_json::from_value::<ClientCommand>(lesson.clone()).is_err());
+    }
+    lesson["rule"] = "One".into();
+    lesson["project"] = "other".into();
+    assert!(serde_json::from_value::<ClientCommand>(lesson).is_err());
 }
 
 #[test]

@@ -118,7 +118,7 @@ fn acknowledgement(query: &str) -> bool {
         "", "ok", "okay", "yes", "yeah", "yep", "yup", "no", "nah", "nope",
         "thanks", "thank", "you", "great", "sure", "alright", "alrighty",
         "understod", "helo", "hi", "hey", "god", "morning", "evening", "night",
-        "owo", "uwu", "yipe", "yay", "inshalah", "welp", "noders", "sory",
+        "owo", "uwu", "hel", "yipe", "yay", "inshalah", "welp", "noders", "sory",
         "lol", "lmao", "sim", "nao", "blz", "beleza", "valeu", "obrigado", "obrigada",
     ];
     query

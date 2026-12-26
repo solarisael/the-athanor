@@ -14,7 +14,7 @@ pub mod lessons;
 pub mod recall;
 pub mod routing;
 
-pub use frame::{Capability, Material, PresenceFrame, Role, Viewport};
+pub use frame::{Capability, LessonCard, Material, PresenceFrame, Role, Viewport};
 pub use recall::{Mode, RecallProfile};
 
 // Dispatch checks this against Origami at the boundary where both crates are available.
@@ -46,22 +46,28 @@ pub fn prepare(
     past: &[PastTurn],
     max_bytes: usize,
 ) -> String {
-    prepare_with_profile(room, &RecallProfile::default(), query, hits, past, max_bytes)
+    prepare_plan(
+        room,
+        &RecallProfile::default().plan(query),
+        hits,
+        past,
+        &[],
+        max_bytes,
+    )
 }
 
-pub fn prepare_with_profile(
+pub fn prepare_plan(
     room: &RoomKey,
-    profile: &RecallProfile,
-    query: &str,
+    plan: &recall::Plan<'_>,
     hits: &[RecallHit],
     past: &[PastTurn],
+    cards: &[LessonCard],
     max_bytes: usize,
 ) -> String {
-    let plan = profile.plan(query);
     let viewport = Viewport {
         max_bytes,
         max_tokens: usize::MAX,
     };
 
-    PresenceFrame::room(room).render(&plan, hits, past, viewport)
+    PresenceFrame::room(room).render(plan, hits, past, cards, viewport)
 }

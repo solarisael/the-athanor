@@ -118,11 +118,11 @@ describe.if(SANDBOX_MODE === "vault")("a Vault House", () => {
 describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
   const foamLesson = {
     family: "project", project: "door-shoal", slug: "live-ttsr-foam",
-    title: "Count the foam passes", body: "Every pass resolves the whole target.",
+    title: "Count the foam passes", rule: "Use a single pass.", body: "Every pass resolves the whole target.",
   };
   const shoalLesson = {
     family: "project", project: "door-shoal", slug: "live-ttsr-shoal",
-    title: "Keep the shoal depth pass whole", body: "Fade the fragment instead of dropping it.",
+    title: "Keep the shoal depth pass whole", rule: "Keep all fragments.", body: "Fade the fragment instead of dropping it.",
   };
   const reefLesson = {
     family: "project", project: "door-reef", slug: "live-ttsr-reef",
@@ -209,6 +209,9 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
 
     expect(await omp.call("write", foam)).toBeUndefined();
     expect(reminders()).toHaveLength(1);
+    expect(reminders()[0]).toContain(`${foamLesson.title} — ${foamLesson.rule}`);
+    expect(reminders()[0]).not.toContain(foamLesson.body);
+    expect(reminders()[0]).not.toContain("Matched:");
     expect(await omp.call("write", foam)).toBeUndefined();
     expect(reminders()).toHaveLength(1);
   });

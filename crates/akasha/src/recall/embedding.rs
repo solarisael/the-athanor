@@ -68,9 +68,18 @@ impl EmbedClient {
         })
     }
 
+    pub fn dimensions(&self) -> usize {
+        self.dimensions.get()
+    }
+
+    /// Borrowed passage for registries that fence the source row themselves.
+    pub async fn passage_values(&self, text: &str) -> Result<Vec<f32>, Error> {
+        self.fetch_embedding("passage", text).await
+    }
+
     /// Embed stored content using the same model and dimensions as query embedding.
     pub async fn passage(&self, body: NonEmptyText<65_536>) -> Result<Embedding, Error> {
-        let values = self.fetch_embedding("passage", body.as_str()).await?;
+        let values = self.passage_values(body.as_str()).await?;
         Ok(Embedding {
             model: self.model.clone(),
             values,
@@ -79,12 +88,35 @@ impl EmbedClient {
     }
 
     async fn fetch_embedding(&self, role: &str, text: &str) -> Result<Vec<f32>, Error> {
+        let [vector]: [Vec<f32>; 1] = self
+            .request(format!("{role}: {text}"))
+            .await?
+            .try_into()
+            .map_err(|_| Error::Refused("expected exactly one embedding"))?;
+        Ok(vector)
+    }
+
+    /// One Ollama request per bounded backfill batch, in input order.
+    pub async fn passages(
+        &self,
+        texts: impl ExactSizeIterator<Item = String>,
+    ) -> Result<Vec<Vec<f32>>, Error> {
+        let count = texts.len();
+        let inputs: Vec<_> = texts.map(|text| format!("passage: {text}")).collect();
+        let vectors = self.request(inputs).await?;
+        if vectors.len() != count {
+            return Err(Error::Refused("unexpected embedding count"));
+        }
+        Ok(vectors)
+    }
+
+    async fn request(&self, input: impl Serialize) -> Result<Vec<Vec<f32>>, Error> {
         let response = self
             .http
             .post(self.endpoint.clone())
             .json(&EmbedRequest {
                 model: self.model.as_str(),
-                input: format!("{role}: {text}"),
+                input,
             })
             .send()
             .await
@@ -98,20 +130,20 @@ impl EmbedClient {
 
         let EmbedResponse { model, embeddings } =
             response.json().await.map_err(reqwest::Error::without_url)?;
-        let [embedding]: [Vec<f32>; 1] = embeddings
-            .try_into()
-            .map_err(|_| Error::Refused("expected exactly one embedding"))?;
 
         if model != self.model.as_str() {
             return Err(Error::Refused(
                 "embedding response came from a different model",
             ));
         }
-        if embedding.len() != self.dimensions.get() || !usable_vector(&embedding) {
+        if embeddings
+            .iter()
+            .any(|v| v.len() != self.dimensions.get() || !usable_vector(v))
+        {
             return Err(Error::Refused("invalid embedding dimensions or values"));
         }
 
-        Ok(embedding)
+        Ok(embeddings)
     }
 }
 
@@ -125,14 +157,56 @@ impl EmbeddingProvider for EmbedClient {
     }
 }
 
+/// One validated query can rank several local registries without another HTTP call.
+pub struct QueryVector<'a> {
+    model: &'a str,
+    values: Vec<f32>,
+}
+
+impl<'a> QueryVector<'a> {
+    pub(super) async fn new(
+        provider: &'a impl EmbeddingProvider,
+        query: &NonEmptyText<512>,
+    ) -> Result<Self, Error> {
+        let values = provider.embed(query).await?;
+        if !usable_vector(&values) {
+            return Err(Error::Refused("invalid query embedding"));
+        }
+        Ok(Self {
+            model: provider.model().as_str(),
+            values,
+        })
+    }
+
+    pub async fn optional(
+        client: Option<&'a EmbedClient>,
+        query: &NonEmptyText<512>,
+    ) -> Option<Self> {
+        Self::new(client?, query)
+            .await
+            .map_err(|error| {
+                eprintln!("Semantic retrieval unavailable, using lexical search: {error}");
+            })
+            .ok()
+    }
+
+    pub fn model(&self) -> &str {
+        self.model
+    }
+
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+}
+
 pub(super) fn usable_vector(values: &[f32]) -> bool {
     values.iter().all(|value| value.is_finite()) && values.iter().any(|value| *value != 0.0)
 }
 
 #[derive(Serialize)]
-struct EmbedRequest<'a> {
+struct EmbedRequest<'a, T> {
     model: &'a str,
-    input: String,
+    input: T,
 }
 
 #[derive(Deserialize)]

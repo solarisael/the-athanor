@@ -1,7 +1,7 @@
 //! Optional embeddings. A stopped provider costs meaning-based recall, never the command.
 use std::sync::Arc;
 
-use akasha::{Actor, EmbedClient, Error, recall};
+use akasha::{Actor, EmbedClient, recall};
 use hearth_ids::{NonEmptyText, UnitFraction};
 use protocol::commands::memory::RecallQuery;
 
@@ -16,26 +16,22 @@ impl PgHouse {
         self
     }
 
-    pub(crate) async fn search(&self, actor: &Actor, request: &RecallQuery) -> F<recall::Recall> {
-        let profile = recall::RankingProfile::Flat;
-
-        if let Some(client) = self.embed_client.as_deref() {
-            let minimum = UnitFraction::parse(MINIMUM_SIMILARITY).map_err(failure_map::storage)?;
-            let found =
-                recall::search_semantic(&self.pool, actor, request, profile, client, minimum).await;
-
-            match found {
-                // Both describe the provider's reply. A database failure must stay visible.
-                Err(error @ (Error::Embed(_) | Error::Refused(_))) => {
-                    eprintln!("Semantic recall unavailable, using lexical recall: {error}");
-                }
-                settled => return settled.map_err(failure_map::akasha),
-            }
-        }
-
-        recall::search(&self.pool, actor, request, profile)
-            .await
-            .map_err(failure_map::akasha)
+    pub(crate) async fn search(
+        &self,
+        actor: &Actor,
+        request: &RecallQuery,
+        vector: Option<&recall::QueryVector<'_>>,
+    ) -> F<recall::Recall> {
+        let minimum = UnitFraction::parse(MINIMUM_SIMILARITY).map_err(failure_map::storage)?;
+        recall::search_prepared(
+            &self.pool,
+            actor,
+            request,
+            recall::RankingProfile::Flat,
+            vector.map(|v| (v, minimum)),
+        )
+        .await
+        .map_err(failure_map::akasha)
     }
 
     /// Call after commit. The memory is already durable, so a failure here must not

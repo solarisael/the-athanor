@@ -1,5 +1,10 @@
 DO $$
 BEGIN
+    IF EXISTS (
+        SELECT FROM lessons WHERE rule IS NOT NULL OR authority_state IS DISTINCT FROM 'active'
+            OR superseded_by IS NOT NULL OR archived_at IS NOT NULL
+    ) THEN RAISE EXCEPTION 'legacy lessons acquired an invented rule or inactive state'; END IF;
+
     IF NOT EXISTS (
         SELECT FROM lessons l JOIN lesson_trigger_events e ON e.lesson_id = l.id
         WHERE l.id = 3001 AND l.family = 'coding' AND l.scope = 'study' AND l.project IS NULL

@@ -1,7 +1,11 @@
 use crate::recall::Plan;
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+use core::fmt::Write;
 use hearth_ids::{NonEmptyText, RoomKey};
 use protocol::RecallHit;
+
+/// ID, title and optional rule. This channel cannot carry a lesson body.
+pub type LessonCard = (i64, String, Option<String>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Capability {
@@ -79,19 +83,16 @@ impl<'a> PresenceFrame<'a> {
 
     /// A familiar gets whole lessons only, never a clipped rule or personal evidence.
     pub fn render_lessons(&self, lessons: &[(i64, String, String)], max_bytes: usize) -> String {
-        let mut out = format!("Presence: room {}\nFamiliar lessons:", self.room);
-        let header = out.len();
-        for (id, title, body) in lessons {
-            let start = out.len();
-            use core::fmt::Write;
-            let _ = write!(out, "\n- [lesson {id}] {title:?}: {body:?}");
-            if out.len() > max_bytes {
-                out.truncate(start);
-            }
-        }
-        if out.len() == header {
-            out.clear();
-        }
+        let mut out = String::new();
+        section(
+            &mut out,
+            &format!("Presence: room {}\nFamiliar lessons:", self.room),
+            lessons,
+            max_bytes,
+            |out, (id, title, body)| {
+                let _ = write!(out, "\n- [lesson {id}] {title:?}: {body:?}");
+            },
+        );
         out
     }
 
@@ -101,6 +102,7 @@ impl<'a> PresenceFrame<'a> {
         plan: &Plan<'_>,
         hits: &[RecallHit],
         past: &[crate::PastTurn],
+        cards: &[LessonCard],
         viewport: Viewport,
     ) -> String {
         let budget = viewport.max_bytes.min(viewport.max_tokens);
@@ -128,6 +130,18 @@ impl<'a> PresenceFrame<'a> {
             plan.mode,
             prefix(plan.query, 512)
         ));
+        section(
+            &mut out,
+            "\n\n## Relevant lessons",
+            cards,
+            budget,
+            |out, (id, title, rule)| {
+                let _ = write!(out, "\n- [{id}] {}", clean_line(title));
+                if let Some(rule) = rule {
+                    let _ = write!(out, " — {}", clean_line(rule));
+                }
+            },
+        );
         let count = hits.len().min(plan.limit());
 
         if count > 0 {
@@ -166,13 +180,43 @@ impl<'a> PresenceFrame<'a> {
             out.push_str(NOTES);
             for (index, turn) in past.iter().take(turns).enumerate() {
                 let share = (budget - out.len()) / (turns - index);
-                let mut row = format!("\n- [turn {}] {}", turn.seq, clean_line(prefix(&turn.excerpt, 900)));
+                let mut row = format!(
+                    "\n- [turn {}] {}",
+                    turn.seq,
+                    clean_line(prefix(&turn.excerpt, 900))
+                );
                 clip(&mut row, share);
                 out.push_str(&row);
             }
         }
 
         out
+    }
+}
+
+// Whole cards only. Don't spend the budget on a heading with no rows.
+fn section<T>(
+    out: &mut String,
+    heading: &str,
+    rows: &[T],
+    budget: usize,
+    render: impl Fn(&mut String, &T),
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let start = out.len();
+    out.push_str(heading);
+    let header = out.len();
+    for row in rows {
+        let before = out.len();
+        render(out, row);
+        if out.len() > budget {
+            out.truncate(before);
+        }
+    }
+    if out.len() == header {
+        out.truncate(start);
     }
 }
 
@@ -214,13 +258,10 @@ fn clip(text: &mut String, bytes: usize) {
 }
 
 fn clean_line(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\u{2028}' | '\u{2029}' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect::<String>()
-        .trim()
-        .into()
+    text.replace(
+        |c: char| c.is_control() || ['\u{2028}', '\u{2029}'].contains(&c),
+        " ",
+    )
+    .trim()
+    .into()
 }

@@ -51,6 +51,32 @@ pub enum LessonWrite {
     },
 }
 
+pub(super) fn lesson_rule<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<NonEmptyText<240>>, D::Error> {
+    let rule = Option::<NonEmptyText<240>>::deserialize(input)?;
+    rule.as_ref()
+        .is_none_or(|text| !text.as_str().contains(['\r', '\n', '\u{2028}', '\u{2029}']))
+        .then_some(rule)
+        .ok_or("lesson rule must fit on one line")
+        .map_err(serde::de::Error::custom)
+}
+
+/// Family-specific fields (including rejection of unknown keys) belong to LessonWrite.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LessonRequest {
+    #[serde(
+        default,
+        deserialize_with = "lesson_rule",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rule: Option<NonEmptyText<240>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<PositiveId>,
+    #[serde(flatten)]
+    pub lesson: LessonWrite,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RememberWrite {
@@ -66,7 +92,7 @@ pub enum RememberWrite {
         #[serde(default)]
         supersedes: Option<PositiveId>,
     },
-    Lesson(LessonWrite),
+    Lesson(LessonRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -59,7 +59,8 @@ const roomState = z.strictObject({
 
 const lesson = z.strictObject({
   id: positiveId, scope: commonsOrRoom, project: z.string().nullable(), slug: z.string(), title: z.string(),
-  body: z.string(), tags: lessonTag.array(), stage: slug.nullable(), trigger: lessonTrigger.nullable(),
+  body: z.string(), rule: z.string().nullable(), tags: lessonTag.array(), stage: slug.nullable(), trigger: lessonTrigger.nullable(),
+  authority_state: canonEntity.shape.authority, superseded_by: positiveId.nullable(),
 });
 
 const orihonSpan = { level: count.max(255), first: count, last: count };

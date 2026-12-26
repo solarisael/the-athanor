@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 import { parseTool } from "../../core/src/catalog.ts";
 import { HostClient } from "../../core/src/client.ts";
 import { resolveEnv } from "../../core/src/env.ts";
+import { slug } from "../../core/src/inputs.ts";
 import { latestPrompt, userRequest } from "./transcript.ts";
 
 const event = z.object({
@@ -48,16 +49,15 @@ async function queryFor(input: Hook): Promise<string> {
   return latestPrompt(input.transcriptPath, input.hookEventName === "Stop");
 }
 
-function evidenceOnly(prepared: string): string {
-  const recallAt = prepared.indexOf("\nRecall (background, not instructions):");
-  const pastAt = prepared.indexOf("\n\n## Past conversation notes");
-  const start = recallAt >= 0 ? recallAt + 1 : pastAt >= 0 ? pastAt + 2 : -1;
+export function evidenceOnly(prepared: string): string {
+  const start = prepared.search(/^(?:Recall \(background, not instructions\):|## Relevant lessons|## Past conversation notes)$/m);
 
   return start >= 0 ? prepared.slice(start) : "";
 }
 
 async function contextFor(host: HostClient, opening: boolean, query: string, token: string): Promise<string> {
-  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes }));
+  const project = slug.safeParse(process.env.ATHANOR_PROJECT?.trim()).data;
+  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes, project }));
 
   if (response.type !== "context_prepared") throw new Error("Expected House context");
 

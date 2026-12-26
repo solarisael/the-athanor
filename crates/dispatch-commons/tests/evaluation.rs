@@ -75,7 +75,7 @@ impl Desk {
             insula: &self.insula,
             frame: &frame,
         };
-        let reply = dispatch_commons::execute(&ctx, command).await?;
+        let reply = dispatch_commons::execute(&ctx, command, None).await?;
         Ok(serde_json::to_value(reply)?)
     }
 

@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use akasha::{Actor, EmbedClient, canon, remember, spirits};
+use akasha::{Actor, EmbedClient, canon, recall::QueryVector, remember, spirits};
 use dispatch_context::{Context, require_active_spirit};
 use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
 use hearth_ids::{CommonsOrRoomKey, Slug};
@@ -163,9 +163,11 @@ impl PgHouse {
             frame,
         };
         let result = match &frame.command {
-            C::Commons(command) => dispatch_commons::execute(&ctx, command)
-                .await
-                .map(R::Commons),
+            C::Commons(command) => {
+                dispatch_commons::execute(&ctx, command, self.embed_client.as_deref())
+                    .await
+                    .map(R::Commons)
+            }
             C::Continuity(command) => dispatch_continuity::execute(&ctx, command)
                 .await
                 .map(R::Continuity),
@@ -208,7 +210,28 @@ impl PgHouse {
             request,
             profile,
             |name| dispatch_library::prepare::lessons(&self.pool, &actor, name, request),
-            |bound| async move { self.recall(&RecallQuery { include_neighbors: false, query: query.clone(), limit: Some(bound) }).await },
+            |bound, mode| async move {
+                let vector = QueryVector::optional(self.embed_client.as_deref(), query).await;
+                let hits = self
+                    .recall_prepared(
+                        &RecallQuery {
+                            include_neighbors: false,
+                            query: query.clone(),
+                            limit: Some(bound),
+                        },
+                        vector.as_ref(),
+                    )
+                    .await?;
+                let cards = dispatch_library::prepare::cards(
+                    &self.pool,
+                    &self.identity.room,
+                    request,
+                    mode,
+                    vector.as_ref(),
+                )
+                .await?;
+                Ok((hits, cards))
+            },
             |()| self.past(query.as_str()),
         )
         .await
@@ -222,13 +245,16 @@ impl PgHouse {
 
     async fn remember(&self, actor: &Actor, write: &RememberWrite) -> F<R> {
         let mut tx = self.begin(actor).await?;
+        let mut saved = None;
         let (id, change) = match write {
             RememberWrite::Lesson(lesson) => {
                 let scope = CommonsOrRoomKey::Room(actor.room.clone());
-                let row = lessons::store::write(&mut *tx, &scope, lesson)
+                let row = lessons::store::remember(&mut tx, &scope, lesson)
                     .await
                     .map_err(sql)?;
-                (row.id, None)
+                let id = row.id;
+                saved = Some(row);
+                (id, None)
             }
             RememberWrite::Memory { .. } => remember::write(&mut tx, actor, write, None)
                 .await
@@ -241,14 +267,26 @@ impl PgHouse {
         if let RememberWrite::Memory { body, .. } = write {
             self.embed_memory(id, body).await;
         }
+        if let Some(row) = saved {
+            dispatch_commons::embed_lesson(&self.pool, self.embed_client.as_deref(), &row).await;
+        }
         recorded?;
 
         Ok(R::RememberWrite { id: id.to_string() })
     }
 
     pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
+        let vector = QueryVector::optional(self.embed_client.as_deref(), &request.query).await;
+        self.recall_prepared(request, vector.as_ref()).await
+    }
+
+    async fn recall_prepared(
+        &self,
+        request: &RecallQuery,
+        vector: Option<&QueryVector<'_>>,
+    ) -> F<Vec<RecallHit>> {
         let actor = self.actor()?;
-        let found = self.search(&actor, request).await?;
+        let found = self.search(&actor, request, vector).await?;
         let mut neighbors = if request.include_neighbors {
             let ids = found
                 .memories

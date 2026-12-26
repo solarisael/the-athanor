@@ -12,8 +12,14 @@ use protocol::{
 
 type F<T> = Result<T, Failure>;
 
+pub use registry::embed_lesson;
+
 /// The caller holds the active operator binding until this returns.
-pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
+pub async fn execute(
+    ctx: &Context<'_>,
+    command: &Command,
+    client: Option<&akasha::EmbedClient>,
+) -> F<Reply> {
     let room = origami::Room {
         pool: ctx.pool,
         key: &ctx.actor.room,
@@ -27,8 +33,8 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
         Command::HallwayKnockPolicySet { from_room, allow } => {
             halls::set_knock_policy(&room, from_room, *allow).await
         }
-        Command::LessonsQuery(request) => registry::query(ctx, request).await,
-        Command::LessonUpdate(request) => registry::update(ctx, request).await,
+        Command::LessonsQuery(request) => registry::query(ctx, request, client).await,
+        Command::LessonUpdate(request) => registry::update(ctx, request, client).await,
         Command::LessonDelete(target) => registry::delete(ctx, target).await,
         Command::LessonsEvaluate {
             session_id,

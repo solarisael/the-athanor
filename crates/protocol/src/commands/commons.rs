@@ -106,6 +106,8 @@ pub struct LessonsQuery {
     #[serde(default)]
     pub trigger_only: bool,
     #[serde(default)]
+    pub include_inactive: bool,
+    #[serde(default)]
     pub offset: u32,
     /// Defaults to 12, or all requested IDs with `ids`.
     #[serde(default)]
@@ -139,7 +141,7 @@ pub enum LessonSurface {
 }
 
 /// The caller must know the current title before it can change or remove a lesson.
-/// Commons lessons are readable but never match here.
+/// Commons lessons can be edited or archived, but not deleted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LessonGuard {
@@ -159,6 +161,9 @@ pub struct LessonUpdate {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LessonPatch {
+    #[serde(default, deserialize_with = "super::memory::lesson_rule")]
+    pub rule: Option<NonEmptyText<240>>,
+    pub archive: bool,
     pub title: Option<NonEmptyText<200>>,
     pub body: Option<NonEmptyText<16_384>>,
     pub tags: Option<Vec<LessonTag>>,
@@ -301,6 +306,9 @@ pub struct WaitingKnock {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LessonView {
+    pub rule: Option<String>,
+    pub authority_state: String,
+    pub superseded_by: Option<i64>,
     pub id: PositiveId,
     pub scope: CommonsOrRoomKey,
     pub project: Option<String>,

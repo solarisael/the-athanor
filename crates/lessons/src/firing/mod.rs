@@ -55,7 +55,7 @@ pub async fn match_and_record(
     let rules: Vec<(i64, i64, Json<TriggerSpec>)> = sqlx::query_as(
         "SELECT id, revision, trigger_spec->'trigger' FROM lessons
          WHERE scope IN ('house', $1) AND (project IS NULL OR project = $2)
-           AND trigger_spec ? 'trigger' ORDER BY id",
+           AND authority_state='active' AND trigger_spec ? 'trigger' ORDER BY id",
     )
     .bind(room.as_str())
     .bind(project.map(Slug::as_str))
@@ -146,6 +146,7 @@ async fn record(
         "SELECT pg_advisory_xact_lock(hashtextextended('lesson-fire:' || $2::text, l.id))
          FROM lessons l JOIN jsonb_to_recordset($1) AS h(lesson_id bigint, revision bigint)
            ON l.id = h.lesson_id AND l.revision = h.revision
+         WHERE l.authority_state='active'
          ORDER BY l.id FOR SHARE OF l",
     )
     .bind(Json(hits))

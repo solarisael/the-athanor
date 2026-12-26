@@ -6,6 +6,7 @@ import { z } from "zod/v4";
 import { parseTool } from "../../core/src/catalog.ts";
 import { HostClient } from "../../core/src/client.ts";
 import { resolveEnv } from "../../core/src/env.ts";
+import { evidenceOnly } from "../src/hook.ts";
 import { wireRoom } from "../src/wire-room.ts";
 
 const hook = resolve(import.meta.dir, "../src/hook.ts");
@@ -41,6 +42,17 @@ async function run(event: Record<string, unknown>, env = sandbox()) {
 
   return { reply, text: reply.injectSteps?.[0].systemMessage.systemMessage, stderr };
 }
+
+test("turn evidence keeps lesson cards even without Recall and never repeats the prompt", () => {
+  const turn = 'Presence: room study\nTurn (Work): "private prompt"';
+  const cards = "## Relevant lessons\n- [7] Landing — Check the tide.";
+  const recall = "Recall (background, not instructions):\n- [8] Harbour: Clear.";
+
+  for (const evidence of [cards, `${cards}\n${recall}`, `${recall}\n\n${cards}`]) {
+    expect(evidenceOnly(`${turn}\n\n${evidence}`)).toBe(evidence);
+  }
+  expect(evidenceOnly(turn)).toBe("");
+});
 
 test("session, new turn and answered Stop inject live context without exposing the transcript", async () => {
   const env = sandbox();

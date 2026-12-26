@@ -2,21 +2,21 @@
 use crate::F;
 use dispatch_context::{require_active_spirit, sql, storage};
 use hearth_ids::{RoomKey, Slug};
-use presence::{Mode, PastTurn, PresenceFrame, RecallProfile};
+use presence::{LessonCard, Mode, PastTurn, PresenceFrame, RecallProfile, recall::Intent};
 use protocol::{RecallHit, commands::PrepareContext};
 use std::{future::Future, num::NonZeroU16};
 
 pub async fn context<'a, FL, FR, FP>(
     room: &RoomKey,
     request: &'a PrepareContext,
-    profile: RecallProfile,
+    mut profile: RecallProfile,
     familiar: impl FnOnce(&'a str) -> FL,
-    recall: impl FnOnce(NonZeroU16) -> FR,
+    recall: impl FnOnce(NonZeroU16, Mode) -> FR,
     past: impl FnOnce(()) -> FP,
 ) -> F<String>
 where
     FL: Future<Output = F<String>>,
-    FR: Future<Output = F<Vec<RecallHit>>>,
+    FR: Future<Output = F<(Vec<RecallHit>, Vec<LessonCard>)>>,
     FP: Future<Output = F<Vec<PastTurn>>>,
 {
     if let Some(name) = &request.familiar {
@@ -27,19 +27,70 @@ where
     }
 
     let query = request.query.as_str();
-    let bound = u16::try_from(profile.plan(query).limit()).map_err(storage)?;
-    let (hits, turns) = match NonZeroU16::new(bound) {
-        Some(limit) => (recall(limit).await?, past(()).await?),
-        None => (Vec::new(), Vec::new()),
+    if profile.requested.is_none() && task_request(query) {
+        profile.intent = Intent::TechnicalProject;
+    }
+    let plan = profile.plan(query);
+    let bound = u16::try_from(plan.limit()).map_err(storage)?;
+    let ((hits, cards), turns) = match NonZeroU16::new(bound) {
+        Some(limit) => (recall(limit, plan.mode).await?, past(()).await?),
+        None => Default::default(),
     };
-    Ok(presence::prepare_with_profile(
+    Ok(presence::prepare_plan(
         room,
-        &profile,
-        query,
+        &plan,
         &hits,
         &turns,
+        &cards,
         usize::from(request.max_bytes.get()),
     ))
+}
+
+// A staged project scopes retrieval but is not by itself evidence of work.
+// In Auto, look for a task verb rather than an incidental mention in conversation.
+fn task_request(query: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "build",
+        "code",
+        "debug",
+        "design",
+        "draft",
+        "edit",
+        "fix",
+        "implement",
+        "investigate",
+        "optimize",
+        "refactor",
+        "review",
+        "rewrite",
+        "test",
+        "write",
+    ];
+    query
+        .split_whitespace()
+        .find(|word| {
+            !["can", "could", "you", "please"]
+                .iter()
+                .any(|s| word.eq_ignore_ascii_case(s))
+        })
+        .is_some_and(|word| VERBS.iter().any(|verb| word.eq_ignore_ascii_case(verb)))
+}
+
+pub async fn cards(
+    pool: &sqlx::PgPool,
+    room: &RoomKey,
+    request: &PrepareContext,
+    mode: Mode,
+    vector: Option<&akasha::recall::QueryVector<'_>>,
+) -> F<Vec<LessonCard>> {
+    match (mode, vector) {
+        (Mode::Work | Mode::Mixed, Some(vector)) => {
+            lessons::store::cards(pool, room, request.project.as_ref(), vector)
+                .await
+                .map_err(sql)
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 fn role(name: &str) -> Option<&'static str> {
@@ -75,7 +126,7 @@ pub async fn lessons(
         "WITH candidates AS (
              SELECT id, title, body, CASE WHEN family='project' THEN 2
                     WHEN trigger_spec->'tags' ? 'familiar-role:shared' THEN 0 ELSE 1 END AS lane
-             FROM lessons WHERE scope IN ('house', $1)
+             FROM lessons WHERE scope IN ('house', $1) AND authority_state='active'
                AND octet_length(title) + octet_length(body) <= $4
                AND ((family='coding' AND (trigger_spec->'tags' ? 'familiar-role:shared'
                                           OR trigger_spec->'tags' ? $2))

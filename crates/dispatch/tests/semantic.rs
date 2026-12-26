@@ -10,7 +10,10 @@ use akasha::EmbedClient;
 use anyhow::{Context, Result, bail};
 use dispatch::{HouseBackend, PgHouse, RoomIdentity};
 use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Slug};
-use protocol::{ClientEnvelope, RecallHit, ServerResponse as R};
+use protocol::{
+    ClientEnvelope, Failure, FailureClass, RecallHit, ServerResponse as R,
+    commands::commons::{LessonFire, LessonView, Reply},
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::{
@@ -21,6 +24,7 @@ use uuid::Uuid;
 
 const MODEL: &str = "test:latest";
 const FRUIT: &str = "Fruit grows on trees";
+const LESSON_BODY: &str = "Fruit forms on last year's growth";
 /// Shares no word and no trigram neighborhood with the stored memories.
 const DISTANT: &str = "zqxv jklm bcdp vvvv";
 
@@ -78,8 +82,11 @@ async fn answer(stream: TcpStream, fault: &Fault) -> Result<()> {
     let request: Value = serde_json::from_slice(&request)?;
     let input = request["input"].as_str().context("missing input")?;
 
-    // The distant query points the same way as the fruit passage; all else is orthogonal.
-    let vector = if input == format!("passage: {FRUIT}") {
+    // A lesson passage may also include its title and rule. Everything else is orthogonal.
+    let vector = if input
+        .strip_prefix("passage: ")
+        .is_some_and(|s| s == FRUIT || s.contains(LESSON_BODY))
+    {
         json!([3, 4])
     } else if input == format!("query: {DISTANT}") {
         json!([6, 8])
@@ -119,6 +126,7 @@ async fn install(pool: &PgPool) -> Result<()> {
         .await?;
     akasha::install(pool).await?;
     insula::install(pool).await?;
+    lessons::install(pool).await?;
     sqlx::raw_sql(
         "INSERT INTO operators(operator_key,display_name) VALUES ('reader','Reader');
          INSERT INTO spirits(room,operator_key,spirit_name) VALUES ('north','reader','North')",
@@ -148,13 +156,17 @@ async fn ask(house: &HouseBackend, command: Value) -> Result<R> {
     Ok(house.execute(&frame).await?)
 }
 
-async fn remember(house: &HouseBackend, title: &str, body: &str) -> Result<String> {
-    let write = json!({"type": "remember_write", "kind": "memory",
-        "scope": {"scope": "private"}, "title": title, "body": body});
-    let R::RememberWrite { id } = ask(house, write).await? else {
+async fn write(house: &HouseBackend, command: Value) -> Result<String> {
+    let R::RememberWrite { id } = ask(house, command).await? else {
         bail!("missing write receipt")
     };
     Ok(id)
+}
+
+async fn remember(house: &HouseBackend, title: &str, body: &str) -> Result<String> {
+    let command = json!({"type": "remember_write", "kind": "memory",
+        "scope": {"scope": "private"}, "title": title, "body": body});
+    write(house, command).await
 }
 
 async fn recall(house: &HouseBackend, query: &str) -> Result<Vec<RecallHit>> {
@@ -166,7 +178,12 @@ async fn recall(house: &HouseBackend, query: &str) -> Result<Vec<RecallHit>> {
 }
 
 async fn context(house: &HouseBackend, query: &str) -> Result<String> {
-    let query = json!({"type": "prepare_context", "query": query, "max_bytes": 2048});
+    prepare(house, query, None).await
+}
+
+async fn prepare(house: &HouseBackend, query: &str, project: Option<&str>) -> Result<String> {
+    let query =
+        json!({"type": "prepare_context", "query": query, "project": project, "max_bytes": 2048});
     let R::ContextPrepared { text } = ask(house, query).await? else {
         bail!("missing context")
     };
@@ -325,5 +342,323 @@ async fn upsert_replaces_an_old_model_and_refuses_another_body(pool: PgPool) -> 
             .fetch_all(&pool)
             .await?;
     assert_eq!(stored, [(id, MODEL.to_owned(), vec![3.0, 4.0])]);
+    Ok(())
+}
+
+async fn lesson(house: &HouseBackend, mut fields: Value) -> Result<i64> {
+    fields["type"] = "remember_write".into();
+    fields["kind"] = "lesson".into();
+    fields["family"] = "coding".into();
+    Ok(write(house, fields).await?.parse()?)
+}
+
+async fn search(house: &HouseBackend, mut filters: Value) -> Result<Vec<LessonView>> {
+    filters["type"] = "commons".into();
+    filters["action"] = "lessons_query".into();
+    filters["family"] = "coding".into();
+    let R::Commons(Reply::LessonsQuery { lessons, more }) = ask(house, filters).await? else {
+        bail!("missing lessons")
+    };
+    assert!(!more);
+    Ok(lessons)
+}
+
+async fn update(house: &HouseBackend, id: i64, title: &str, patch: Value) -> Result<LessonView> {
+    let command = json!({"type":"commons","action":"lesson_update","patch":patch,
+        "target":{"family":"coding","id":id,"expected_title":title}});
+    let R::Commons(Reply::LessonUpdate { lesson }) = ask(house, command).await? else {
+        bail!("missing updated lesson")
+    };
+    Ok(*lesson)
+}
+
+async fn mode(house: &HouseBackend, mode: &str) -> Result<()> {
+    let set = json!({"type":"library","action":"recall_policy_set","mode":mode});
+    ask(house, set).await?;
+    Ok(())
+}
+
+fn cards(text: &str) -> Vec<&str> {
+    let (_, section) = text.split_once("\n## Relevant lessons\n").expect(text);
+    section
+        .lines()
+        .take_while(|line| !line.is_empty() && !line.starts_with("## "))
+        .map(|line| line.strip_prefix("- ").unwrap_or(line))
+        .collect()
+}
+
+#[sqlx::test(migrations = false)]
+async fn lesson_vectors_follow_edits_and_never_outlive_a_failed_refresh(
+    pool: PgPool,
+) -> Result<()> {
+    install(&pool).await?;
+    let ollama = Ollama::start().await?;
+    let semantic = house(&pool, Some(patient(ollama.address)?))?;
+    let lexical = house(&pool, None)?;
+    mode(&semantic, "work").await?;
+    let seed =
+        json!({"slug":"prune","title":"Pruning","rule":"Cut above a bud","body":LESSON_BODY});
+    let id = lesson(&semantic, seed).await?;
+    let distant = json!({"query":DISTANT});
+    assert!(search(&lexical, distant.clone()).await?.is_empty());
+    assert!(
+        !context(&lexical, DISTANT)
+            .await?
+            .contains("## Relevant lessons")
+    );
+
+    for failed in [false, true] {
+        if failed {
+            // Only a successful update may restore the semantic match.
+            let patch = json!({"body":LESSON_BODY,"rule":"Cut above a bud"});
+            update(&semantic, id, "Pruning", patch).await?;
+        }
+        let found = search(&semantic, distant.clone()).await?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].id.get(), found[0].body.as_str()),
+            (id, LESSON_BODY)
+        );
+        let text = context(&semantic, DISTANT).await?;
+        assert_eq!(cards(&text), [format!("[{id}] Pruning — Cut above a bud")]);
+        assert!(!text.contains(LESSON_BODY), "{text}");
+
+        let (fallback, slug) = if failed {
+            ollama.fail_with(500, "{}");
+            (&semantic, "outage")
+        } else {
+            (&lexical, "offline")
+        };
+        let patch = json!({"body":"lantern beside the gate","rule":"Keep it lit"});
+        update(fallback, id, "Pruning", patch).await?;
+        let hits = search(fallback, json!({"query":"lantern"})).await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id.get(), id);
+        let text = context(fallback, "lantern").await?;
+        assert!(!text.contains("## Relevant lessons"), "{text}");
+        assert!(!text.contains("beside the gate"), "{text}");
+
+        let fresh = lesson(
+            fallback,
+            json!({"slug":slug,"title":slug,"body":LESSON_BODY}),
+        )
+        .await?;
+        let hits = search(fallback, json!({"query":slug})).await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id.get(), fresh);
+        ollama.recover();
+        assert!(search(&semantic, distant.clone()).await?.is_empty());
+        let text = context(&semantic, DISTANT).await?;
+        assert!(!text.contains("## Relevant lessons"), "{text}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn relevant_lesson_cards_obey_scope_mode_and_turn_intent(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let ollama = Ollama::start().await?;
+    let north = house(&pool, Some(patient(ollama.address)?))?;
+    sqlx::raw_sql(
+        "INSERT INTO lessons(id,family,scope,project,slug,title,body) VALUES
+         (101,'coding','south',NULL,'foreign','Foreign','berth uwu hell yeah'),
+         (102,'project','north','bay','bay','Bay','berth uwu hell yeah'),
+         (103,'coding','house',NULL,'rope','Rope','berth uwu hell yeah'),
+         (104,'coding','north',NULL,'sail','Sail','berth uwu hell yeah'),
+         (105,'project','north','port','pier','Pier','berth uwu hell yeah'),
+         (107,'coding','north',NULL,'low','Below threshold',repeat('berth ',250));
+         INSERT INTO lesson_embeddings(lesson_id, model, embedding)
+         SELECT id,'test:latest',CASE WHEN id=107 THEN ARRAY[3,4] ELSE ARRAY[1,0] END
+         FROM lessons",
+    )
+    .execute(&pool)
+    .await?;
+
+    mode(&north, "work").await?;
+    let text = context(&north, "berth").await?;
+    let mut visible = cards(&text);
+    visible.sort_unstable();
+    assert_eq!(visible, ["[103] Rope", "[104] Sail"]);
+
+    let port = Some("port");
+    for policy in ["work", "mixed", "auto"] {
+        mode(&north, policy).await?;
+        let text = prepare(&north, "design a berth", port).await?;
+        let mut visible = cards(&text);
+        visible.sort_unstable();
+        assert_eq!(
+            visible,
+            ["[103] Rope", "[104] Sail", "[105] Pier"],
+            "{text}"
+        );
+        assert!(!text.contains("uwu"), "{text}");
+        for ack in ["uwu", "hell yeah"] {
+            let text = prepare(&north, ack, port).await?;
+            assert!(!text.contains("## Relevant lessons"), "{text}");
+        }
+    }
+
+    assert!(
+        !prepare(&north, "how are you today?", port)
+            .await?
+            .contains("## Relevant lessons")
+    );
+
+    // A fourth match must compete for a slot, not grow the section.
+    sqlx::query(
+        "INSERT INTO lessons(id,family,scope,slug,title,body)
+         VALUES (106,'coding','north','dock','Dock','berth berth berth berth')",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO lesson_embeddings(lesson_id,model,embedding) VALUES (106,'test:latest',ARRAY[4,-3])")
+        .execute(&pool).await?;
+    for policy in ["work", "mixed", "auto"] {
+        mode(&north, policy).await?;
+        let text = prepare(&north, "design a berth", port).await?;
+        let visible = cards(&text);
+        assert_eq!(visible.len(), 3, "{text}");
+        assert_eq!(visible[0], "[106] Dock", "{text}");
+    }
+    for policy in ["conversation", "quiet"] {
+        mode(&north, policy).await?;
+        let text = prepare(&north, "design a berth", port).await?;
+        assert!(!text.contains("## Relevant lessons"), "{text}");
+    }
+    Ok(())
+}
+
+async fn evaluate(house: &HouseBackend, session: &str) -> Result<Vec<LessonFire>> {
+    let command = json!({"type":"commons","action":"lessons_evaluate","session_id":session,
+        "surfaces":[{"surface":"prose","text":"danger"}]});
+    let R::Commons(Reply::LessonsEvaluate { fired, .. }) = ask(house, command).await? else {
+        bail!("missing lesson evaluation")
+    };
+    Ok(fired)
+}
+
+#[sqlx::test(migrations = false)]
+async fn retired_lessons_keep_history_without_search_cards_or_blocks(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let ollama = Ollama::start().await?;
+    let north = house(&pool, Some(patient(ollama.address)?))?;
+    mode(&north, "work").await?;
+    let first = json!({"slug":"first","title":"Old","body":LESSON_BODY,"rule":"Stop"});
+    let old = lesson(&north, first).await?;
+    let block = json!({"trigger":{
+        "condition":["danger"],"urgency":"block","repeat_cooldown_secs":3600
+    }});
+    update(&north, old, "Old", block.clone()).await?;
+    for _ in 0..2 {
+        let fires = evaluate(&north, "watch").await?;
+        assert_eq!(fires.len(), 1);
+        assert_eq!(fires[0].lesson_id.get(), old);
+        assert_eq!(fires[0].body, LESSON_BODY);
+    }
+
+    let foreign: i64 = sqlx::query_scalar(
+        "INSERT INTO lessons(family,scope,slug,title,body)
+         VALUES ('coding','south','foreign','Foreign','Protected') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let denied = json!({"slug":"partial","title":"Denied","body":LESSON_BODY,"supersedes":foreign});
+    assert!(lesson(&north, denied).await.is_err());
+    assert_eq!(search(&north, json!({})).await?[0].id.get(), old);
+
+    let replacement = json!({"slug":"first","title":"New","body":LESSON_BODY,"supersedes":old});
+    let new = lesson(&north, replacement).await?;
+    assert_ne!(old, new);
+    assert!(
+        lesson(
+            &north,
+            json!({"slug":"again","title":"Late","body":LESSON_BODY,"supersedes":old})
+        )
+        .await
+        .is_err()
+    );
+    for session in ["watch", "fresh"] {
+        assert!(evaluate(&north, session).await?.is_empty());
+    }
+    let live = search(&north, json!({})).await?;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id.get(), new);
+    let view = serde_json::to_value(&live[0])?;
+    assert_eq!(view["authority_state"], "active");
+    assert_eq!(view.get("rule"), Some(&Value::Null));
+    assert_eq!(view.get("superseded_by"), Some(&Value::Null));
+    assert_eq!(
+        cards(&context(&north, DISTANT).await?),
+        [format!("[{new}] New")]
+    );
+
+    let hint = json!({"trigger":{"condition":["danger"],"urgency":"remind"}});
+    update(&north, new, "New", hint).await?;
+    assert_eq!(evaluate(&north, "hint").await?[0].body, "New");
+    update(&north, new, "New", json!({"rule":"Pause"})).await?;
+    assert_eq!(evaluate(&north, "rule").await?[0].body, "Pause");
+    update(&north, new, "New", block).await?;
+    let archive = json!({"archive":true});
+    let err = update(&north, new, "Stale", archive.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.downcast::<Failure>()?.class(), FailureClass::NotFound);
+    let fires = evaluate(&north, "watch").await?;
+    assert_eq!(fires.len(), 1);
+    assert_eq!(fires[0].lesson_id.get(), new);
+    assert_eq!(fires[0].body, LESSON_BODY);
+    let archived = update(&north, new, "New", archive).await?;
+    assert_eq!(
+        serde_json::to_value(&archived)?["authority_state"],
+        "archived"
+    );
+
+    for session in ["watch", "fresh"] {
+        assert!(evaluate(&north, session).await?.is_empty());
+    }
+    for filters in [
+        json!({}),
+        json!({"query":"fruit"}),
+        json!({"query":DISTANT}),
+    ] {
+        assert!(search(&north, filters).await?.is_empty());
+    }
+    assert!(
+        !context(&north, DISTANT)
+            .await?
+            .contains("## Relevant lessons")
+    );
+    let history = search(&north, json!({"include_inactive":true})).await?;
+    assert_eq!(history, search(&north, json!({"ids":[old,new]})).await?);
+    assert_eq!(history.len(), 2);
+    let prior = serde_json::to_value(&history[0])?;
+    assert_eq!(prior["id"], old);
+    assert_eq!(prior["authority_state"], "superseded");
+    assert_eq!(prior["superseded_by"], new);
+    assert_eq!(prior["rule"], "Stop");
+    assert_eq!(history[1], archived);
+    let events: Vec<i64> =
+        sqlx::query_scalar("SELECT lesson_id FROM lesson_trigger_events ORDER BY id")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(events, [old, new, new, new]);
+
+    let shared: i64 = sqlx::query_scalar(
+        "INSERT INTO lessons(family,scope,slug,title,body)
+         VALUES ('coding','house','shared','Shared','Commons') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let successor = lesson(
+        &north,
+        json!({"slug":"shared","title":"Current","body":LESSON_BODY,"supersedes":shared}),
+    )
+    .await?;
+    let active = search(&north, json!({})).await?;
+    assert_eq!(active.len(), 1);
+    assert_eq!(
+        (active[0].id.get(), active[0].scope.as_str()),
+        (successor, "house")
+    );
     Ok(())
 }

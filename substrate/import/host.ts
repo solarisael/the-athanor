@@ -63,7 +63,12 @@ try {
     const registry = await client.request({ type: 'commons', action: 'lessons_query',
         family: 'coding', ids: [3003], trigger_only: true });
     assert(registry.type === 'commons' && registry.action === 'lessons_query');
-    const trigger = registry.lessons[0]?.trigger;
+    const lesson = registry.lessons[0];
+    assert(lesson);
+    assert.equal(lesson.rule, null);
+    assert.equal(lesson.authority_state, 'active');
+    assert.equal(lesson.superseded_by, null);
+    const trigger = lesson.trigger;
     assert.deepEqual(trigger?.language_keys, ['typescript', 'tsx', 'wgsl', 'powershell', 'nix']);
     assert.deepEqual(trigger?.trigger_scope, [
         { named_tool_path: { tool: 'edit', glob: '**/*.{ts,tsx,wgsl}' } },

@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import {
-    calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonTag, lessonTrigger, nonnegative,
+    calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonRule, lessonTag, lessonTrigger, nonnegative,
     nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, toolName,
     uuid, verdict,
 } from "./inputs.ts";
@@ -150,27 +150,27 @@ export const organTools = [
     tool("hallway_knock_policy", "Allow or stop knocks from one room to this room.", shared,
         { type: "commons", action: "hallway_knock_policy_set" }, z.strictObject({ from_room: room, allow: z.boolean() })),
 
-    tool("lessons", "Search this room's lessons and the commons in one family. Project lessons need project unless ids are given. Limit defaults to 12, or all requested ids.", shared,
+    tool("lessons", "Search active lessons in one family across this room and the commons. Query blends text and semantic matches when available. Use ids or include_inactive for superseded and archived lessons. Project lessons need project unless ids are given. Limit defaults to 12, or all requested ids.", shared,
         { type: "commons", action: "lessons_query" }, z.strictObject({
             family: lessonFamily, project: slug.nullish(), tag: lessonTag.nullish(), stage: slug.nullish(),
             query: text(512).nullish(), ids: positiveId.array().optional(), trigger_only: z.boolean().optional(),
-            offset: z.uint32().optional(), limit: nonzeroU16.nullish(),
+            include_inactive: z.boolean().optional(), offset: z.uint32().optional(), limit: nonzeroU16.nullish(),
         }).refine(({ family, project, ids }) => family !== "project" || project != null || !!ids?.length,
             "Project lessons need project or ids")),
-    tool("update_lesson", "Change named fields of one lesson after confirming its current title. A trigger with no conditions disarms it.", shared,
+    tool("update_lesson", "Change a lesson after confirming its current title. Set rule to one line (≤240) for context and reminders. A trigger with no conditions disarms it. Set archive to true to retire the lesson while preserving its history.", shared,
         { type: "commons", action: "lesson_update" }, z.strictObject({
             target: z.strictObject({ family: lessonFamily, id: positiveId, expected_title: text(1_024) }),
             patch: z.strictObject({
-                title: text(200).nullish(), body: text(16_384).nullish(),
-                tags: lessonTag.array().nullish(), trigger: lessonTrigger.nullish(),
-            }).refine(patch => Object.values(patch).some(field => field != null), "A lesson update needs at least one field"),
+                title: text(200).nullish(), body: text(16_384).nullish(), rule: lessonRule.nullish(),
+                tags: lessonTag.array().nullish(), trigger: lessonTrigger.nullish(), archive: z.boolean().optional(),
+            }).refine(patch => Object.values(patch).some(field => field != null && field !== false), "A lesson update needs at least one change"),
         })),
-    tool("delete_lesson", "Permanently delete one lesson after confirming its current title.", shared,
+    tool("delete_lesson", "Permanently delete a lesson after confirming its current title. To preserve firing history, archive it with update_lesson instead.", shared,
         { type: "commons", action: "lesson_delete" }, z.strictObject({
             family: lessonFamily, id: positiveId, expected_title: text(1_024),
         })),
 
-    tool("lessons_evaluate", "Check 1 to 16 pieces of prose or tool input against this room's lesson triggers and record what fires. Only the named project's lessons and universal lessons apply.", ompOnly,
+    tool("lessons_evaluate", "Check 1 to 16 pieces of prose or tool input against active triggers and record what fires. Only the named project's lessons and universal lessons apply. Reminders return the rule or title as body; blocks return the full body.", ompOnly,
         { type: "commons", action: "lessons_evaluate" }, z.strictObject({
             session_id: text(128), project: slug.nullish(), surfaces: lessonSurface.array().min(1).max(16),
         })),

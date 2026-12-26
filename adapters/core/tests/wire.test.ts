@@ -100,6 +100,28 @@ test("notebook receipts and entries retain their own strict HTTP and WebSocket s
     ]) expect(serverResponse.safeParse(invalid).success).toBeFalse();
 });
 
+test("lesson reads and edits require the rule and authority fields even when null", () => {
+    const lesson = {
+        id: 1, scope: "study", project: null, slug: "moor", title: "Moor", body: "Tie up first.",
+        tags: [], stage: null, trigger: null, rule: null, authority_state: "active", superseded_by: null,
+    };
+    const replies = (row: object) => [
+        { type: "commons", action: "lessons_query", lessons: [row], more: false },
+        { type: "commons", action: "lesson_update", lesson: row },
+    ];
+
+    for (const row of [lesson, { ...lesson, rule: "Tie up.", authority_state: "superseded", superseded_by: 2 },
+        { ...lesson, authority_state: "archived" }]) {
+        for (const reply of replies(row)) expect(serverResponse.parse(reply) as object).toEqual(reply);
+    }
+    for (const change of [
+        { rule: undefined }, { rule: 3 }, { authority_state: undefined }, { authority_state: "retired" },
+        { superseded_by: undefined }, { superseded_by: 0 }, { superseded_by: 1.5 }, { archive: true },
+    ]) {
+        for (const reply of replies({ ...lesson, ...change })) expect(serverResponse.safeParse(reply).success).toBe(false);
+    }
+});
+
 test("Orihon and lesson evaluation replies refuse unknown states and stray fields", () => {
     const record = { type: "research", action: "orihon_record", seq: 0, digest: "c".repeat(64), folded_nodes: 0 } as const;
     const status = { type: "research", action: "orihon_status", mode: "fold" } as const;

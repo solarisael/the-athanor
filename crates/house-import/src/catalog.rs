@@ -47,7 +47,7 @@ pub const TARGET: &str = "
     giga_events giga_promotion_targets giga_reviews giga_turn_identities hallway_channels
     hallway_invitations hallway_knock_admission hallway_knocks hallway_members hallway_messages
     hallway_read_positions insula_observations insula_transition_houses insula_transitions
-    insula_transitions_daily lesson_trigger_events lessons memories memory_amendments
+    insula_transitions_daily lesson_embeddings lesson_trigger_events lessons memories memory_amendments
     memory_thread_archive memory_thread_links memory_thread_members memory_thread_refs
     memory_threads named_entities operators orihon_nodes orihon_units paper_boats
     restart_capabilities restart_intent_events restart_intents room_settings spell_casts
@@ -191,10 +191,10 @@ pub async fn lock_target(conn: &mut PgConnection, idempotent: bool) -> Result<bo
         "target is not a fresh or checkpointed installed v1 House"
     );
 
-    // Installed v1 and its organs have 86 regular and 3 deferred constraint triggers.
+    // Installed v1 and its organs have 88 regular and 3 deferred constraint triggers.
     let intact = sqlx::query_scalar::<_, bool>(
         "SELECT current_setting('session_replication_role')='origin'
-        AND count(*) FILTER (WHERE NOT t.tgisinternal)=89 AND bool_and(t.tgenabled='O')
+        AND count(*) FILTER (WHERE NOT t.tgisinternal)=91 AND bool_and(t.tgenabled='O')
         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
         WHERE c.relnamespace='public'::regnamespace",
     )

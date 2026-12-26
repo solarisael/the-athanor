@@ -123,6 +123,8 @@ missing = [name for name in required if not imported[name]['count']]
 require(not missing, f'fixture omitted table families: {missing}')
 # Legacy lifecycle notebooks remain in the archive, not in active room books.
 require(imported.get('worker_notebooks') == fingerprint([]), 'missing or populated worker_notebooks')
+# v0.7 has memory vectors only. Lesson vectors must be built from the installed text.
+require(imported.get('lesson_embeddings') == fingerprint([]), 'missing or populated lesson_embeddings')
 watermarks = verify_watermarks(receipt['sequences'])
 floors = {'anamnesis': 9402, 'anamnesis_reps': 9501, 'memory_threads': 9602,
           'memory_thread_members': 8222, 'memory_thread_refs': 8304}

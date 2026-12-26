@@ -78,6 +78,40 @@ test("the SDK lists the MCP catalog, rejects extra fields and reads live House r
 
     expect(response.hits.some(hit => hit.excerpt.includes("A tinpetrel flew inland."))).toBe(true);
 
+    if (mode === "postgres") {
+      const request = async (name: string, args: Record<string, unknown>) => {
+        const result = await call(name, args);
+        const content = result.content[0];
+        if (result.isError || content?.type !== "text") throw new Error(`MCP ${name} failed`);
+        return serverResponse.parse(JSON.parse(content.text));
+      };
+      const lesson = {
+        kind: "lesson", family: "coding", slug: "mcp-lantern", tags: ["mcp-beacon"], title: "Light", body: "Light the lantern.",
+      };
+      const first = await request("remember", lesson);
+      if (first.type !== "remember_write") throw new Error("Missing lesson receipt");
+      const rule = "Check the wick.";
+      const next = await request("remember", { ...lesson, rule, supersedes: Number(first.id) });
+      if (next.type !== "remember_write") throw new Error("Missing replacement receipt");
+
+      const id = Number(next.id);
+      const search = { family: lesson.family, tag: lesson.tags[0] };
+      expect(await request("lessons", search)).toMatchObject({ lessons: [{ id, rule, authority_state: "active" }] });
+      const target = { family: lesson.family, id, expected_title: lesson.title };
+      const stale = { ...target, expected_title: "Old title" };
+      expect((await call("update_lesson", { target: stale, patch: { archive: true } })).isError).toBe(true);
+      expect(await request("update_lesson", { target, patch: { archive: true } })).toMatchObject({
+        lesson: { id, rule, authority_state: "archived", superseded_by: null },
+      });
+      expect(await request("lessons", search)).toMatchObject({ lessons: [] });
+      const history = [
+        { id: Number(first.id), authority_state: "superseded", superseded_by: id },
+        { id, authority_state: "archived", superseded_by: null },
+      ];
+      expect(await request("lessons", { ...search, include_inactive: true })).toMatchObject({ lessons: history });
+      expect(await request("lessons", { family: lesson.family, ids: [Number(first.id), id] })).toMatchObject({ lessons: history });
+    }
+
     const state = await call("room_state", {});
     expect(state.content).toEqual([{ type: "text", text: expect.stringContaining('"lifecycle":"active"') }]);
 

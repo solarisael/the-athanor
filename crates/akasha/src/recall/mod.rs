@@ -3,7 +3,8 @@ mod cosine;
 mod embedding;
 mod profile;
 
-pub use embedding::{EmbedClient, Embedding};
+pub use cosine::{Hits, score_rows};
+pub use embedding::{EmbedClient, Embedding, QueryVector};
 pub use profile::RankingProfile;
 
 use crate::{Actor, EmbeddingProvider, Error};
@@ -47,7 +48,7 @@ pub async fn search(
     request: &RecallQuery,
     profile: RankingProfile,
 ) -> Result<Recall, Error> {
-    find(pool, actor, request, profile, None).await
+    search_prepared(pool, actor, request, profile, None).await
 }
 
 /// Embed the query once before acquiring a database connection. Provider failures
@@ -60,29 +61,23 @@ pub async fn search_semantic(
     provider: &impl EmbeddingProvider,
     minimum_similarity: UnitFraction,
 ) -> Result<Recall, Error> {
-    let vector = provider.embed(&request.query).await?;
-    let model = provider.model().as_str();
-
-    if !embedding::usable_vector(&vector) {
-        return Err(Error::Refused("invalid query embedding"));
-    }
-
-    find(
+    let vector = QueryVector::new(provider, &request.query).await?;
+    search_prepared(
         pool,
         actor,
         request,
         profile,
-        Some((model, &vector, minimum_similarity.get())),
+        Some((&vector, minimum_similarity)),
     )
     .await
 }
 
-async fn find(
+pub async fn search_prepared(
     pool: &PgPool,
     actor: &Actor,
     request: &RecallQuery,
     profile: RankingProfile,
-    semantic: Option<(&str, &[f32], f64)>,
+    semantic: Option<(&QueryVector<'_>, UnitFraction)>,
 ) -> Result<Recall, Error> {
     let limit = request.limit.map_or(12, |n| i64::from(n.get()));
     let query = request.query.as_str();
@@ -101,8 +96,15 @@ async fn find(
         .await?;
 
     let hits = match semantic {
-        Some((model, vector, minimum)) => {
-            cosine::score(&mut tx, actor, model, vector, minimum).await?
+        Some((vector, minimum)) => {
+            cosine::score(
+                &mut tx,
+                actor,
+                vector.model(),
+                vector.values(),
+                minimum.get(),
+            )
+            .await?
         }
         None => cosine::Hits::default(),
     };
@@ -115,7 +117,7 @@ async fn find(
         .bind(&hits.scores)
         .bind(bias.memory_kinds)
         .bind(bias.recency)
-        .bind(semantic.map(|(_, _, minimum)| minimum))
+        .bind(semantic.map(|(_, minimum)| minimum.get()))
         .fetch_all(&mut *tx)
         .await?;
     let canon = sqlx::query_as(include_str!("canon.sql"))

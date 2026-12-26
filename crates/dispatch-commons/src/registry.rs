@@ -1,6 +1,7 @@
 //! Rooms may edit commons lessons but delete only their own.
 
 use crate::F;
+use akasha::{EmbedClient, recall::QueryVector};
 use dispatch_context::{Context, refuse, sql, storage};
 use hearth_ids::{CommonsOrRoomKey, PositiveId};
 use lessons::store::{self, Lesson};
@@ -11,21 +12,48 @@ use protocol::{
     },
 };
 
-pub async fn query(ctx: &Context<'_>, request: &LessonsQuery) -> F<Reply> {
-    let page = store::search(ctx.pool, &ctx.actor.room, request)
-        .await
-        .map_err(failure)?;
+pub async fn query(
+    ctx: &Context<'_>,
+    request: &LessonsQuery,
+    client: Option<&EmbedClient>,
+) -> F<Reply> {
+    let vector = match request.query.as_ref() {
+        Some(query) => QueryVector::optional(client, query).await,
+        None => None,
+    };
+    let page = match vector {
+        Some(vector) => store::search_semantic(ctx.pool, &ctx.actor.room, request, &vector).await,
+        None => store::search(ctx.pool, &ctx.actor.room, request).await,
+    }
+    .map_err(failure)?;
     Ok(Reply::LessonsQuery {
         lessons: page.lessons.into_iter().map(view).collect::<F<_>>()?,
         more: page.more,
     })
 }
 
-pub async fn update(ctx: &Context<'_>, request: &LessonUpdate) -> F<Reply> {
+/// The lesson is already durable. An offline provider must not invite a retry.
+pub async fn embed_lesson(pool: &sqlx::PgPool, client: Option<&EmbedClient>, lesson: &Lesson) {
+    if let Some(client) = client
+        && let Err(error) = store::embed(pool, client, lesson).await
+    {
+        eprintln!("Lesson {} saved without an embedding: {error}", lesson.id);
+    }
+}
+
+pub async fn update(
+    ctx: &Context<'_>,
+    request: &LessonUpdate,
+    client: Option<&EmbedClient>,
+) -> F<Reply> {
     let lesson = store::update(ctx.pool, &own_scope(ctx), request)
         .await
         .map_err(failure)?
         .ok_or_else(no_match)?;
+    let patch = &request.patch;
+    if !patch.archive && (patch.title.is_some() || patch.rule.is_some() || patch.body.is_some()) {
+        embed_lesson(ctx.pool, client, &lesson).await;
+    }
     Ok(Reply::LessonUpdate {
         lesson: Box::new(view(lesson)?),
     })
@@ -49,6 +77,9 @@ fn own_scope(ctx: &Context<'_>) -> CommonsOrRoomKey {
 fn view(row: Lesson) -> F<LessonView> {
     let metadata = row.trigger_spec.unwrap_or_default();
     Ok(LessonView {
+        rule: row.rule,
+        authority_state: row.authority_state,
+        superseded_by: row.superseded_by,
         id: PositiveId::parse(row.id).map_err(storage)?,
         scope: CommonsOrRoomKey::parse(row.scope).map_err(storage)?,
         project: row.project,

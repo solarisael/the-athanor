@@ -252,8 +252,23 @@ CREATE TABLE lessons (
     trigger_spec JSONB,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (family, scope, slug)
+    revision     BIGINT NOT NULL DEFAULT 1,
+    rule         TEXT CHECK (char_length(rule) <= 240 AND rule ~ '[^[:space:]]' AND rule !~ E'[\r\n\u2028\u2029]'),
+    authority_state TEXT NOT NULL DEFAULT 'active' CHECK (authority_state IN ('active', 'superseded', 'archived')),
+    superseded_by   BIGINT REFERENCES lessons(id),
+    archived_at     TIMESTAMPTZ,
+    CHECK ((authority_state = 'superseded') = (superseded_by IS NOT NULL)),
+    CHECK ((authority_state = 'archived') = (archived_at IS NOT NULL)),
+    CHECK (superseded_by IS NULL OR (superseded_by > 0 AND superseded_by <> id))
 );
+
+CREATE UNIQUE INDEX lessons_active_slug_uidx
+    ON lessons (family, scope, slug)
+    WHERE authority_state = 'active';
+
+CREATE TRIGGER lessons_authority_guard
+    BEFORE INSERT OR UPDATE ON lessons
+    FOR EACH ROW EXECUTE FUNCTION athanor_guard_record_authority();
 
 -- ============================================================================
 -- 4. Hallways, Knocks & Crane Outbox (Origami)

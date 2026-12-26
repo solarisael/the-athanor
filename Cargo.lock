@@ -774,6 +774,7 @@ dependencies = [
  "dispatch-context",
  "hearth",
  "hearth-ids",
+ "lessons",
  "presence",
  "protocol",
  "serde",
@@ -1654,8 +1655,12 @@ dependencies = [
 name = "lessons"
 version = "0.1.0"
 dependencies = [
+ "akasha",
+ "anyhow",
  "ast-grep-core",
  "ast-grep-language",
+ "clap",
+ "embedding-config",
  "globset",
  "hearth-ids",
  "protocol",

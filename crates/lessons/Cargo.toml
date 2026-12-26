@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+akasha = { path = "../akasha" }
 hearth-ids = { path = "../hearth-ids" }
 protocol = { path = "../protocol" }
 serde.workspace = true
@@ -20,6 +21,9 @@ ast-grep-language = { version = "=0.45.1", default-features = false, features = 
 ] }
 
 [dev-dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+embedding-config = { path = "../embedding-config" }
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 tokio.workspace = true

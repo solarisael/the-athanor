@@ -258,10 +258,13 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         const target = { family: "coding", id, expected_title: "Moor" };
         const { trigger } = organCommands.update_lesson.patch;
         const tag = "familiar-role:verifier";
-        const patch = { title: "Moor early", trigger, tags: ["tide", tag] };
+        const rule = "Tie the bow first.";
+        const patch = { title: "Moor early", rule, trigger, tags: ["tide", tag] };
 
-        expect((await ask(study, "lessons")).lessons).toMatchObject([{ id, scope: "study", title: "Moor", tags: ["tide"] }]);
-        expect((await ask(study, "update_lesson", { target, patch })).lesson).toMatchObject({ id, title: "Moor early", trigger });
+        expect((await ask(study, "lessons")).lessons).toMatchObject([{
+            id, scope: "study", title: "Moor", tags: ["tide"], rule: null, authority_state: "active", superseded_by: null,
+        }]);
+        expect((await ask(study, "update_lesson", { target, patch })).lesson).toMatchObject({ id, title: "Moor early", rule, trigger });
 
         const tagged = await ask(study, "lessons", { family: "coding", tag });
         expect(tagged.lessons).toMatchObject([{ id, tags: expect.arrayContaining(["tide", tag]) }]);
@@ -270,7 +273,7 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         await expect(ask(study, "update_lesson", { target: renamed, patch: { trigger: broken } })).rejects.toMatchObject({
             failure: { class: "invalid_input", code: "invalid_lesson_request" },
         });
-        expect((await ask(study, "lessons", { family: "coding", ids: [id] })).lessons).toMatchObject([{ id, trigger }]);
+        expect((await ask(study, "lessons", { family: "coding", ids: [id] })).lessons).toMatchObject([{ id, rule, trigger }]);
 
         await expect(study.request(parseTool("delete_lesson", target))).rejects.toThrow();
         await ask(study, "delete_lesson", renamed);

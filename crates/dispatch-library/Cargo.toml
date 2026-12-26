@@ -9,6 +9,7 @@ akasha = { path = "../akasha" }
 dispatch-context = { path = "../dispatch-context" }
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
+lessons = { path = "../lessons" }
 presence = { path = "../presence" }
 protocol = { path = "../protocol" }
 serde.workspace = true

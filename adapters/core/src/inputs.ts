@@ -57,6 +57,8 @@ export function text(max: number) {
         .meta({ minLength: 1, maxLength: max });
 }
 
+export const lessonRule = text(240).regex(/^[^\r\n\u2028\u2029]*$/, "A lesson rule must fit on one line");
+
 export const visibilityScope = z.discriminatedUnion("scope", [
     z.strictObject({ scope: z.literal("private") }),
     z.strictObject({ scope: z.literal("company") }),
@@ -72,6 +74,7 @@ const rememberFields = z.strictObject({
     scope: visibilityScope.optional(),
     event_date: calendarDate.nullish(),
     supersedes: positiveId.nullish(),
+    rule: lessonRule.nullish(),
     family: lessonFamily.optional(),
     slug: slug.optional(),
     tags: lessonTag.array().optional(),
@@ -80,9 +83,9 @@ const rememberFields = z.strictObject({
 });
 
 type Fields = z.output<typeof rememberFields>;
-type Remember = Pick<Fields, "title" | "body"> & (
-    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "room" | "event_date" | "supersedes">)
-    | ({ kind: "lesson"; slug: string } & (
+type Remember = Pick<Fields, "title" | "body" | "supersedes"> & (
+    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "room" | "event_date">)
+    | ({ kind: "lesson"; slug: string } & Pick<Fields, "rule"> & (
         | { family: "coding"; tags?: string[] }
         | { family: "project"; project: string }
         | { family: "writing" | "design" }
@@ -92,17 +95,17 @@ type Remember = Pick<Fields, "title" | "body"> & (
 
 export const remember = rememberFields.refine((value): value is Remember => {
     if (value.kind === "memory") {
-        return value.scope !== undefined && value.family === undefined && value.slug === undefined
+        return value.scope !== undefined && value.rule === undefined && value.family === undefined && value.slug === undefined
             && value.tags === undefined && value.project === undefined && value.stage === undefined;
     }
 
-    if (value.room !== undefined || value.scope !== undefined || value.event_date !== undefined || value.supersedes !== undefined) return false;
+    if (value.room !== undefined || value.scope !== undefined || value.event_date !== undefined) return false;
     if (!value.family || !value.slug || !withinScalars(value.title, 200) || !withinScalars(value.body, 16_384)) return false;
 
     return (value.family === "project") === (value.project !== undefined)
         && (value.family === "audio") === (value.stage !== undefined)
         && (value.family === "coding" || value.tags === undefined);
-}, "Memory needs scope. Lessons need family and slug, title ≤200 and body ≤16384. Only project needs project, audio needs stage, and coding accepts tags.");
+}, "Memory needs scope and cannot have a rule. Lessons need family and slug, title ≤200 and body ≤16384. Only project needs project, audio needs stage, and coding accepts tags.");
 
 export const cast = z.strictObject({
     cast_id: uuid,

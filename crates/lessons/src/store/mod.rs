@@ -1,13 +1,15 @@
 //! PostgreSQL registry. Scope is assigned by the authenticated caller, not by the wire payload.
 
 mod search;
+mod semantic;
 
-pub use search::{Page, search};
+pub use search::{Page, search, search_semantic};
+pub use semantic::{cards, embed, embed_batch};
 
 use crate::{Error, triggers::TriggerSpec};
 use hearth_ids::{CommonsOrRoomKey, LessonTag, NonEmptyText, PositiveId, Slug};
 use protocol::commands::commons::{LessonFamily, LessonGuard, LessonUpdate};
-use protocol::commands::memory::LessonWrite;
+use protocol::commands::memory::{LessonRequest, LessonWrite};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, PgPool, types::Json};
 
@@ -46,6 +48,9 @@ pub struct Metadata {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Lesson {
+    pub rule: Option<String>,
+    pub authority_state: String,
+    pub superseded_by: Option<i64>,
     pub id: i64,
     pub family: Family,
     pub scope: String,
@@ -64,6 +69,56 @@ pub async fn write<'db>(
     db: impl PgExecutor<'db>,
     scope: &CommonsOrRoomKey,
     lesson: &LessonWrite,
+) -> Result<Lesson, sqlx::Error> {
+    persist(db, scope, lesson, None, false).await
+}
+
+/// The caller owns the transaction. A replacement inherits its predecessor's
+/// scope and always gets a fresh ID, even when reusing the active slug.
+pub async fn remember(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    room: &CommonsOrRoomKey,
+    request: &LessonRequest,
+) -> Result<Lesson, sqlx::Error> {
+    let rule = request.rule.as_ref().map(NonEmptyText::as_str);
+    let Some(old) = request.supersedes else {
+        return persist(&mut **tx, room, &request.lesson, rule, false).await;
+    };
+    let (scope, slug): (String, String) = sqlx::query_as(
+        "SELECT scope, slug FROM lessons WHERE id=$1 AND scope IN ('house',$2)
+         AND authority_state='active' FOR UPDATE",
+    )
+    .bind(old.get())
+    .bind(room.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    let scope = CommonsOrRoomKey::parse(scope).map_err(|e| sqlx::Error::Decode(e.into()))?;
+
+    // Move the active key aside until its successor exists for the authority
+    // guard. Restore the historical slug in the same terminal transition.
+    sqlx::query("UPDATE lessons SET slug='@replacing:' || id WHERE id=$1")
+        .bind(old.get())
+        .execute(&mut **tx)
+        .await?;
+    let successor = persist(&mut **tx, &scope, &request.lesson, rule, true).await?;
+    sqlx::query(
+        "UPDATE lessons SET slug=$2, authority_state='superseded', superseded_by=$3,
+         updated_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(old.get())
+    .bind(slug)
+    .bind(successor.id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(successor)
+}
+
+async fn persist<'db>(
+    db: impl PgExecutor<'db>,
+    scope: &CommonsOrRoomKey,
+    lesson: &LessonWrite,
+    rule: Option<&str>,
+    replacing: bool,
 ) -> Result<Lesson, sqlx::Error> {
     let mut metadata = WriteMetadata::default();
     let (family, project, slug, title, body) = match lesson {
@@ -96,14 +151,14 @@ pub async fn write<'db>(
     };
 
     sqlx::query_as(
-        "INSERT INTO lessons (family, scope, project, slug, title, body, trigger_spec)
-         VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7::jsonb, '{}'::jsonb))
-         ON CONFLICT (family, scope, slug) DO UPDATE
-         SET title = EXCLUDED.title, body = EXCLUDED.body,
+        "INSERT INTO lessons (family, scope, project, slug, title, body, trigger_spec, rule)
+         VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7::jsonb, '{}'::jsonb), $8)
+         ON CONFLICT (family, scope, slug) WHERE authority_state='active' DO UPDATE
+         SET title = EXCLUDED.title, body = EXCLUDED.body, rule = coalesce(EXCLUDED.rule, lessons.rule),
              trigger_spec = NULLIF(coalesce(lessons.trigger_spec, '{}'::jsonb) ||
                                    coalesce(EXCLUDED.trigger_spec, '{}'::jsonb), '{}'::jsonb),
              updated_at = clock_timestamp()
-         WHERE lessons.project IS NOT DISTINCT FROM EXCLUDED.project
+         WHERE NOT $9 AND lessons.project IS NOT DISTINCT FROM EXCLUDED.project
          RETURNING *",
     )
     .bind(family)
@@ -113,6 +168,8 @@ pub async fn write<'db>(
     .bind(title.as_str())
     .bind(body.as_str())
     .bind(Json(metadata))
+    .bind(rule)
+    .bind(replacing)
     .fetch_one(db)
     .await
 }
@@ -137,16 +194,17 @@ pub async fn set_trigger<'db>(
     id: PositiveId,
     trigger: Option<&TriggerSpec>,
 ) -> Result<Option<Lesson>, Error> {
-    if let Some(spec) = trigger {
-        spec.compile().map_err(Error::InvalidInput)?;
-    }
+    trigger
+        .map(TriggerSpec::compile)
+        .transpose()
+        .map_err(Error::InvalidInput)?;
 
     let lesson = sqlx::query_as(
         "UPDATE lessons SET trigger_spec = NULLIF(
              (coalesce(trigger_spec, '{}'::jsonb) - 'trigger') ||
              CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('trigger', $3::jsonb) END,
              '{}'::jsonb), updated_at = clock_timestamp()
-         WHERE scope = $1 AND id = $2 RETURNING *",
+         WHERE scope = $1 AND id = $2 AND authority_state='active' RETURNING *",
     )
     .bind(scope.as_str()).bind(id.get()).bind(trigger.map(Json))
     .fetch_optional(db).await?;
@@ -168,9 +226,10 @@ pub async fn update<'db>(
     let trigger = patch.trigger.clone().map(TriggerSpec::from);
     let armed = trigger.as_ref().filter(|spec| !spec.is_empty());
 
-    if let Some(spec) = armed {
-        spec.compile().map_err(Error::InvalidInput)?;
-    }
+    armed
+        .map(TriggerSpec::compile)
+        .transpose()
+        .map_err(Error::InvalidInput)?;
 
     let metadata = WriteMetadata {
         tags: patch.tags.as_deref(),
@@ -180,11 +239,15 @@ pub async fn update<'db>(
 
     let lesson = sqlx::query_as(
         "UPDATE lessons SET title = coalesce($5, title), body = coalesce($6, body),
+             rule = coalesce($9, rule),
+             authority_state = CASE WHEN $10 THEN 'archived' ELSE 'active' END,
+             archived_at = CASE WHEN $10 THEN clock_timestamp() END,
              trigger_spec = NULLIF(
                  (CASE WHEN $7 THEN coalesce(trigger_spec, '{}'::jsonb) - 'trigger'
                        ELSE coalesce(trigger_spec, '{}'::jsonb) END) || $8::jsonb, '{}'::jsonb),
              updated_at = clock_timestamp()
-         WHERE scope IN ('house', $1) AND family = $2 AND id = $3 AND title = $4 RETURNING *",
+         WHERE scope IN ('house', $1) AND family = $2 AND id = $3 AND title = $4
+           AND authority_state='active' RETURNING *",
     )
     .bind(scope.as_str())
     .bind(Family::from(target.family))
@@ -194,6 +257,8 @@ pub async fn update<'db>(
     .bind(patch.body.as_ref().map(NonEmptyText::as_str))
     .bind(trigger.is_some())
     .bind(Json(metadata))
+    .bind(patch.rule.as_ref().map(NonEmptyText::as_str))
+    .bind(patch.archive)
     .fetch_optional(db)
     .await?;
     Ok(lesson)
@@ -207,7 +272,8 @@ pub async fn delete<'db>(
     target: &LessonGuard,
 ) -> Result<bool, sqlx::Error> {
     let removed = sqlx::query(
-        "DELETE FROM lessons WHERE scope = $1 AND family = $2 AND id = $3 AND title = $4",
+        "DELETE FROM lessons WHERE scope = $1 AND family = $2 AND id = $3 AND title = $4
+           AND authority_state='active'",
     )
     .bind(scope.as_str())
     .bind(Family::from(target.family))

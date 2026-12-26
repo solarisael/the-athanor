@@ -1,5 +1,49 @@
 ALTER TABLE lessons ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;
 
+-- Add the authority columns and their checks together on pre-authority Houses.
+ALTER TABLE lessons
+    ADD COLUMN IF NOT EXISTS rule text
+        CHECK (char_length(rule) <= 240 AND rule ~ '[^[:space:]]' AND rule !~ E'[\r\n\u2028\u2029]'),
+    ADD COLUMN IF NOT EXISTS authority_state text NOT NULL DEFAULT 'active'
+        CHECK (authority_state IN ('active', 'superseded', 'archived')),
+    ADD COLUMN IF NOT EXISTS superseded_by bigint REFERENCES lessons(id)
+        CHECK ((authority_state = 'superseded') = (superseded_by IS NOT NULL))
+        CHECK (superseded_by IS NULL OR (superseded_by > 0 AND superseded_by <> id)),
+    ADD COLUMN IF NOT EXISTS archived_at timestamptz
+        CHECK ((authority_state = 'archived') = (archived_at IS NOT NULL));
+
+CREATE UNIQUE INDEX IF NOT EXISTS lessons_active_slug_uidx
+    ON lessons (family, scope, slug)
+    WHERE authority_state = 'active';
+ALTER TABLE lessons DROP CONSTRAINT IF EXISTS lessons_family_scope_slug_key;
+
+CREATE OR REPLACE TRIGGER lessons_authority_guard
+    BEFORE INSERT OR UPDATE ON lessons
+    FOR EACH ROW EXECUTE FUNCTION athanor_guard_record_authority();
+
+CREATE TABLE IF NOT EXISTS lesson_embeddings (
+    lesson_id bigint PRIMARY KEY REFERENCES lessons(id) ON DELETE CASCADE,
+    model text NOT NULL CHECK (model <> ''),
+    embedding real[] NOT NULL CHECK (cardinality(embedding) > 0),
+    dimensions integer GENERATED ALWAYS AS (cardinality(embedding)) STORED,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION invalidate_lesson_embedding() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM lesson_embeddings WHERE lesson_id = OLD.id;
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER lessons_invalidate_embedding
+    AFTER UPDATE ON lessons
+    FOR EACH ROW WHEN (OLD.title IS DISTINCT FROM NEW.title
+                    OR OLD.rule IS DISTINCT FROM NEW.rule
+                    OR OLD.body IS DISTINCT FROM NEW.body)
+    EXECUTE FUNCTION invalidate_lesson_embedding();
+
 CREATE OR REPLACE FUNCTION advance_lesson_revision() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -68,7 +112,7 @@ BEGIN
         UPDATE lessons l SET trigger_spec = jsonb_set(coalesce(l.trigger_spec, '{}'), '{tags}',
             coalesce(l.trigger_spec->'tags', '[]') || roles.tags)
         FROM roles WHERE l.family='coding' AND l.slug='legacy-coding-' || roles.old_id
-            AND l.created_at=roles.created_at;
+            AND l.created_at=roles.created_at AND l.authority_state='active';
     END IF;
 END
 $install$;

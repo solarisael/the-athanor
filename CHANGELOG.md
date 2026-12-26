@@ -20,6 +20,14 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.3] — 2026-12-26
+
+### Added
+- Fast local lesson lane (`#20`): Nemotron 2048-dim `lesson_embeddings` table, automatic embedding on lesson write/update, and resumable backfill example (`crates/lessons/examples/backfill-lesson-embeddings.rs`).
+- Optional 1-line `rule` field (`<= 240` chars) rendered as compact `## Relevant lessons` rule cards in `Presence` (`prepare_context`) and concise `remind` bells instead of full lesson bodies.
+- Automatic task-time surfacing of up to 3 semantically matched active lessons (`cosine >= 0.30`) in `prepare_context` during `work`, `mixed`, and task-verb `auto` turns (suppressed in `conversation` and `quiet` modes), plus hybrid semantic + FTS ranking on manual `lessons(query)`.
+- Transactional lesson supersession (`supersedes`) and guarded archival (`active | superseded | archived`, `superseded_by`) preserving `lesson_trigger_events` history while silencing retired rules across triggers, search, and `prepare_context`.
+
 ## [0.8.0-rc.2] — 2026-12-26
 
 ### Added

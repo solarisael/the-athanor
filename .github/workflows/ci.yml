@@ -19,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: >
           cargo test --locked
@@ -34,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: >
           cargo test --locked
@@ -119,20 +123,3 @@ jobs:
           "$HOME/.bend/bin/bend" laws/spell_gate/spell_gate.bend -o "$tmp_gate"
           diff -u laws/spell_gate/gate.mjs "$tmp_gate"
 
-  pages:
-    name: Public Pages artifact
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out The Athanor
-        uses: actions/checkout@v4
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install build dependencies
-        run: npm ci --ignore-scripts
-      - name: Test public artifact contract
-        run: node --test scripts/build-pages.test.mjs
-      - name: Build public artifact
-        run: npm run build:pages

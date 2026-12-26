@@ -1,144 +1,177 @@
-# Spells — Reliability Contract and Architecture
+# Spells
 
-Status: shipped runtime (`#44`). Verified against the code at commit `cf940f2`.
-The core engine (`0053_spells.sql`, `laws/spell_gate/`, `spells/locust-swarm/`, `evals/spell-eval.ts`) is live with a 3-trial OMP baseline recorded at commit `9a5ece8`.
-This document defines the contract that every House spell satisfies when it ships in The Athanor.
+A spell is a reusable House workflow for several workers.
+A spirit casts it, workers inspect or change their targets, code checks the mechanical proof, a verifier checks a sample, and the caster receives one compact report.
 
-## 1. Purpose
+This document covers what the House stores and enforces, and what a spell must do to earn a clean result.
+[The state machine contract](./state-machines/spells.md) owns the transitions.
 
-A spell is a reusable House workflow. A spirit casts a spell, the spell runner dispatches workers through the active harness, deterministic code checks every mechanical proof, a verifier familiar checks a semantic sample, and the caster receives one compact, trustworthy report.
+## What ships
 
-Shipping agent prompt files does not close a spell issue. A spell ships only when all four layers hold.
+| Part | State |
+|---|---|
+| Registry, tier bindings, cast receipts, eval ledger | Built, in PostgreSQL ([`crates/spells/`](../crates/spells/)) |
+| Cast and eval decisions | Built, in Rust ([`crates/hearth/src/machines/spells.rs`](../crates/hearth/src/machines/spells.rs)) |
+| Formal model of those decisions | Built and checked in CI ([`laws/spell_gate/`](../laws/spell_gate/)) |
+| First spell definition and its prompts | Built ([`spells/locust-swarm/`](../spells/locust-swarm/)) |
+| Automatic cast runner | Not in this repository |
+| Eval runner and fixture packs | Not in this repository |
 
-## 2. Authority Split — Git and PostgreSQL
+The House does not dispatch the workers, open the target files, or check a quote.
+The caster does that work through its harness and submits the counts.
+The House then decides whether those counts support the claimed result.
+**A stored receipt proves that the counts satisfy the rules. It does not prove that the counts are true.**
 
-Git and PostgreSQL work together by reference. Neither duplicates the other.
+Spells need PostgreSQL. Vault mode refuses the spell tools.
 
-| Store | Owns | Examples |
-|---|---|---|
-| **Git** (the work) | Built-in spell definitions, formal laws and proofs, fixture packs, eval harnesses, diffs, and releases | `spells/<id>/spell.json`, `laws/spell_gate/{LAWS,spell_gate,PROOF}.bend`, `laws/spell_gate/gate.mjs`, `evals/spells/<id>/` |
-| **PostgreSQL** (the House) | Live installation state, room and operator overrides, House model-chain bindings, cast logs, and longitudinal scorecards | `spells`, `spell_tier_chains`, `spell_casts`, `spell_eval_runs` (each linked by `git_sha` and `spell_version`) |
+## Who owns what
 
-## 3. Two Spell Classes, One Universal Contract
+- **Git** owns the definitions in this repository, their prompts, and the formal laws.
+- **PostgreSQL** owns what a House has registered: definitions, enabled state, model bindings, receipts, and evals.
 
-Spells fall into two classes:
+A definition in Git is not active until it is registered. Nothing registers it automatically.
 
-1. **Map-reduce scanners** (for example `locust-swarm`/`Enxame`, `gu-jar`, `gororoba`, `#46`): stateless workers inspect one target each and return structured findings.
-2. **Stateful workflows** (for example `gu-walk`/`gu-shepherd`, `#45` Exorcism, `#47` Serpentine, `#48` Ariadne, `#49` Torch, `#77` The Pillars): a workflow prepares fixtures, servers, or branches, runs checks or edits, cleans up, and returns one structured report.
+## A spell definition
 
-Every spell obeys the same universal invariants:
+[`spells/locust-swarm/spell.json`](../spells/locust-swarm/spell.json) is the working example: one read-only scout per file, one question, and an independent verifier.
 
-- A `run` receipt recording the harness, requested tier/chain, actual models, and four-state model honesty.
-- Explicit `covered` and `notCovered` (with reasons) accounting for 100% of the target manifest. If every target is unreadable, `covered == 0` is intentionally `Degraded` when each omission has a nonempty reason, clean sampling is not required, and all other gates pass. This reports the omissions, not a clean scan.
-- A `cleanup` receipt for stateful workflows.
-- A `verifier` receipt recording sampled findings, sampled clean targets, failures, and bounce count.
-- Typed `evidence[]` using one of five `ProofType` values (`adapters/core/src/spell-grader.ts`):
-  - `file-quote`: verified mechanically against the target file on disk (with line relocation).
-  - `command-repro`: currently validates JSON shape (`command`, integer `exitCode`, `outputExcerpt`) without re-executing the command (`mechanicallyVerified: false`).
-  - `browser-walk`: verified against recorded browser-walk evidence.
-  - `repo-diff`: verified against repository diff evidence.
-  - `inferred`: explicit non-mechanical rationale; never counted as mechanically verified (`mechanicallyVerified: false`) and never scores as a true positive.
+| Field | Meaning |
+|---|---|
+| `id`, `aliases` | Kebab-case names |
+| `version` | A positive integer or SemVer |
+| `class` | `map-reduce` for one worker per target, or `stateful-workflow` for a workflow that prepares, acts, and cleans up |
+| `purpose` | What the spell does |
+| `roles` | At least one role. Each has a capability `tier`, its `tools`, and a relative `promptFile` |
+| `proofCheckers` | At least one of `file-quote`, `command-repro`, `browser-walk`, `repo-diff`, without repeats |
+| `bounceCap` | How many bounces a cast can have before it is refused |
+| `inputsSchema`, `reportSchema` | Optional JSON Schemas for the caster and its report |
+| `gitSha` | Optional source revision, 7 to 40 lowercase hexadecimal characters |
+| `evalSuite` | Optional relative path to a fixture pack |
 
-## 4. The Four Reliability Layers
+`proofCheckers` declares the proof that the caster must check. The House stores the names and does not run the checks.
 
-### Layer 0 — Spell Record (Git + PostgreSQL)
+To register a definition, call `spell_upsert`. Send `inputsSchema` and `reportSchema` as JSON text, not as nested objects.
+Each schema can have at most 8 levels below its root, 256 values, and 64 entries in one container.
+The `locust-swarm` report schema uses a local `$ref` to stay within that depth. Keep `$defs` with the schema when you serialize it.
 
-- Built-in spells live in Git under `spells/<id>/spell.json` with `id`, `version`, `class`, `purpose`, `inputsSchema`, `roles` (declaring portable capability tiers), `reportSchema`, `proofCheckers`, and `evalSuite`.
-- Schema migration `0053_spells.sql` creates the PostgreSQL House tables:
-  - `spells`: live enabled/disabled registry and room/operator overrides seeded from Git definitions.
-  - `spell_tier_chains`: House-owned mapping from portable capability tier to an ordered list of concrete harness model identifiers.
-  - `spell_casts`: durable cast, bounce, coverage, and model-honesty receipts keyed by `spell_id`, `spell_version`, and `git_sha`.
-  - `spell_eval_runs`: dated scorecard history keyed by `spell_id`, `spell_version`, and `git_sha`.
+## Tools and scope
 
-#### Live spell tools and Host scope rules
+OMP and the House MCP server expose the same eight tools ([`adapters/core/src/organs.ts`](../adapters/core/src/organs.ts), [`adapters/core/src/catalog.ts`](../adapters/core/src/catalog.ts)).
 
-Eight spell tools are exposed on both OMP (`adapters/omp/house-proof/tools.ts`) and `athanor-house` MCP (`adapters/house-mcp/src/server.ts`).
-The Host enforces explicit room-versus-house target scope (`crates/host/src/organ/mod.rs`, `crates/host/tests/spell_scope_integration.rs`):
+| Tool | Scope |
+|---|---|
+| `spell_list` | Room by default, resolved over the House. `house` reads House entries only |
+| `spell_upsert` | This room |
+| `spell_tier_chains` | Room by default, resolved over the House. `house` reads House entries only |
+| `spell_tier_chain_upsert` | This room |
+| `spell_cast_evidence` | This room |
+| `spell_casts` | This room, or every room of the same operator with `house` |
+| `spell_eval_record` | This room |
+| `spell_eval_latest` | Exactly one scope. A room does not inherit a House verdict |
 
-| Tool | Host organ | Target scope policy |
-|---|---|---|
-| `spell_list` | `spell_list` | Room or `house` |
-| `spell_upsert` | `spell_upsert` | Room or `house` |
-| `spell_tier_chains` | `spell_tier_chains_resolve` | Room or `house` (room overrides `house`) |
-| `spell_tier_chain_upsert` | `spell_tier_chain_upsert` | Room or `house` |
-| `spell_cast_record` | `spell_cast_record` | Strictly room-scoped; Host refuses `house` target scope and binds the caller's room |
-| `spell_casts` | `spell_casts_list` | Room (caller's room only) or `house` (lists casts across rooms) |
-| `spell_eval_record` | `spell_eval_record` | Global eval history (room-independent) |
-| `spell_eval_latest` | `spell_eval_latest` | Global latest eval (room-independent) |
+A room's entry wins over the House entry with the same name, even when the room's entry is disabled. That is how a room turns off a House spell.
+Rooms cannot write House entries.
 
-### Layer 1 — Portable Capability Tiers and Loud Fallback
+## Model tiers and honesty
 
-- Portable spells never hardcode operator provider accounts or model IDs. Each slot declares a capability tier (such as `swarm-cheap`, `verifier-sharp`, `shepherd-bash`).
-- Each House binds tiers to its own ordered model chain in PostgreSQL. Harness adapters translate bindings to the active harness (`adapters/omp/house-proof/spell-agents.ts` in OMP; tier mapping in Antigravity).
-- Every worker execution carries a four-state `ModelHonesty` classification (TypeScript PascalCase / Rust wire snake_case, `adapters/core/src/model-honesty.ts`, `crates/hearth/src/spells.rs`):
-  1. `Primary` (`primary`): transcript or harness confirms the primary model ran with no fallback.
-  2. `DisclosedFallback` (`disclosed_fallback`): an entry inside the recorded chain ran and the fallback is explicitly recorded.
-  3. `Unverifiable` (`unverifiable`): the active harness does not expose per-worker model verification; refused when `strict_models = true`, downgraded to `Degraded` when `strict_models = false`.
-  4. `SilentFallback` (`silent_fallback`): a worker ran outside the primary without disclosure (for example OMP `resolvedModelIsFallback: true` absent from the receipt). `SilentFallback` is sticky across the entire cast and always refuses delivery.
+A definition names a capability tier, such as `swarm-cheap` or `verifier-sharp`. It never names a provider or model.
+`spell_tier_chain_upsert` binds a tier to an ordered list of model IDs and sets `strict_models`.
+The House stores the binding. The caster must choose the models from it.
 
-### Layer 2 — Two-Speed Eval Gate
+Each cast reports one honesty value. With several workers, report the worst one:
 
-Each spell carries a seeded fixture pack under `evals/spells/<id>/` containing:
+| Value | Meaning |
+|---|---|
+| `primary` | Every worker ran on its primary model |
+| `disclosed_fallback` | A worker used a fallback, and the report says so |
+| `unverifiable` | The harness cannot show which model ran |
+| `silent_fallback` | A worker used another model without saying so |
 
-- Positive cases: small self-contained fixtures with known planted defects drawn from real House incidents.
-- Clean decoys: valid targets where `expectedFindings` is empty, catching over-eager spells.
-- Fault cases: an excluded or unreadable target (must land in `notCovered`) and a forced fallback case.
-- Optional `private: true` held-out House cases (same privacy contract as `adapters/omp/evals/recall-eval.ts`) to prevent prompt overfitting.
+The table runs from best to worst. A later clean worker never erases an earlier bad value.
 
-The gate runs at two speeds:
+An `unverifiable` cast is refused under strict models.
+Strict is the default: one strict or unbound tier among the spell's roles makes the whole cast strict.
 
-1. **Fast deterministic CI (every PR, zero LLM cost):** schema checks, PostgreSQL migration checks, Bend2 `--check-only` + `--verdict` + mutation proofs, host-edge validation, and mutation-tested grader checks over poisoned reports.
-2. **Live model eval (`--mode live --harness omp|agy`):** compares trials against `baseline.json`. Only a harness executor can supply execution proof. `--receipts` replays findings for inspection; model claims, transcripts, and worker receipts in those files cannot establish `liveProven`.
+## Casting a spell
 
-Current harness status (`evals/spell-eval.ts`):
+1. List the targets before the first worker starts. This is the manifest.
+2. Give each worker its role prompt and target.
+3. Account for every target as covered or not covered, and give a reason for each target that is not covered.
+4. Check every mechanical proof in code. For a file quote, compare the quoted text with the file. Fix or drop the bad ones.
+5. Give the verifier a sample of the findings. If there are no findings, give it a sample of the clean targets instead. An empty report needs proof too.
+6. If a check fails, repair the gap and verify again, up to `bounceCap`.
+7. Clean up any servers, branches, or fixtures that the workflow created.
+8. Record the final result with `spell_cast_evidence`.
 
-- `--mode live --harness omp` runs live headless OMP trials (`evals/omp-executor.ts`).
-- `--mode live --harness agy` without `--receipts` is not yet wired; it exits with code `2` and reports `status: "harness-not-wired"`.
+The report to the caster keeps the findings, the omissions with their reasons, the models used, and the verifier's result.
+An inference can appear in a report, but label it. It is not mechanical proof.
 
-Recall is represented in integer basis points (`0..10000`) to avoid floating-point drift across platforms.
+### The decision
 
-#### Four-Way Eval Verdict (`Allow` | `RetryEval` | `Escalate` | `Block`)
+The House applies these rules in order. The first match decides.
 
-| Verdict | Condition | Meaning |
-|---|---|---|
-| **`Allow`** | Every cast is usable, all hard checks pass, `trials >= max(1, min_trials)`, recall `>=` baseline, and false findings `<=` baseline | Ship cleanly. |
-| **`RetryEval`** | All hard checks pass and `trials < max(1, min_trials)` | Run remaining trials before ruling. |
-| **`Escalate`** | All hard checks pass, `trials >= min_trials`, and results show a Pareto trade-off (one metric improved while the other worsened) | Present a ruling card to the operator to approve or reject a baseline update. |
-| **`Block`** | Any hard deterministic check fails (immediate, never retried), or pure regression once `trials >= min_trials` | Block the change. |
+| Condition | Decision |
+|---|---|
+| Any silent fallback | Refused: `silent_fallback` |
+| Unverifiable model under strict models | Refused: `unverifiable` |
+| Empty manifest | Refused: `empty_manifest` |
+| More bounces than `bounceCap` | Refused: `bounce_limit` |
+| Covered plus not covered does not equal the manifest | Retry: `coverage` |
+| Any bad quote | Retry: `quotes` |
+| Verifier did not pass, or did not take the required sample | Retry: `verify` |
+| Primary models and every target covered | **Delivered** |
+| Everything else | **Degraded** |
 
-### Layer 3 — Deterministic Control Plane and Verifier Gate
+- **Delivered** is a clean pass.
+- **Degraded** is usable work with a visible scar: a disclosed fallback, an unverifiable model that the room allows, or a target that was not covered. Do not call it clean.
+- **Retry** means that the cast is not finished. It cannot be recorded.
+- **Refused** is final. Do not use the result as a delivery.
 
-Deterministic code — never prose instructions inside the casting spirit's context — runs the spell loop:
+`spell_cast_evidence` takes the claimed phase (`delivered`, `degraded`, or `refused`), the honesty value, the bounce count, a target digest, the coverage, finding, and bad-quote counts, and the verifier status.
+The House works out the phase again from the evidence and the current registry policy.
+It rejects a claim that disagrees, and it rejects a cast of a disabled spell.
+A stored receipt keeps the policy, evidence, and decision together. Receipts are append-only.
 
-1. Enumerate the target manifest and batch workers through the harness primitive (`task`/shepherd in OMP; `run_workflow` in Antigravity).
-2. Verify **100%** of mechanical proofs deterministically (exact file quotes with line relocation, manifest coverage, and model-honesty transcripts).
-3. Dispatch a verifier familiar (`Plumb`, `Fiel`, or `Prumo`) strictly for **semantic verification**: sampled findings for non-empty reports, plus 1 to 2 sampled "clean" targets when `require_clean_sample` is armed on empty reports.
-4. Enforce a hard bounce cap (`max_bounces`, default `1`).
+## Evals
 
-#### Four-Way Cast Outcome (`Delivered` | `Degraded` | `Retry` | `Refused`)
+An eval asks whether a changed spell is still as good as its baseline.
+The House stores the scorecard and derives the verdict. The caller cannot supply a verdict.
 
-| Outcome | Condition | Meaning |
-|---|---|---|
-| **`Delivered`** | `manifest > 0`, `not_covered == 0`, `covered == manifest`, `bad_quotes == 0`, `model_honesty == Primary`, verifier passed | Spotless pass. Deliver compact report. |
-| **`Degraded`** | `manifest > 0`, `covered + not_covered == manifest`, `bad_quotes == 0`, no `SilentFallback`, no strict `Unverifiable`, verifier passed, and (`not_covered > 0` or `DisclosedFallback` or non-strict `Unverifiable`) | Usable, visibly scarred pass. Keep verified work; forbid spotless label. |
-| **`Retry`** (`RetryCoverage`, `RetryQuotes`, `RetryVerify`) | Recoverable gap while `bounces <= max_bounces` and no integrity breach | Runner re-runs missing slots, relocates or prunes bad quotes, or runs or re-runs verification. Never counts as delivered. |
-| **`Refused`** (`RSilentFallback`, `RUnverifiable`, `REmptyManifest`, `RBounceLimit`) | Integrity breach, empty manifest, or `bounces > max_bounces` | Hard stop. Never delivered and never retried. |
+A useful fixture pack has:
 
-## 5. Formal Gatekeeper (`laws/spell_gate/`)
+- small targets with known defects;
+- clean targets that catch an over-eager spell;
+- an unreadable target and a forced fallback.
 
-Following Lessons `#494`, `#496`, and `#737`, the pure state transitions and verdict laws live in Bend2 (`laws/spell_gate/`):
+Run the spell against the pack outside the House, then call `spell_eval_record`.
+The spell must be registered in this room itself. An inherited House entry is not enough.
+The scorecard holds three hard checks (`fidelityOk`, `coverageOk`, `fallbackOk`), the trial counts, and the recall and false-positive rates with their baselines.
+Rates are whole basis points from 0 to 10,000. `evidence` is the text of a JSON object.
 
-- `LAWS.bend`: operator-owned human wall. Never weakened to ease a proof.
-- `spell_gate.bend`: small pure reducer (`step`, `eval_decide`) with zero I/O.
-- `PROOF.bend`: machine-checked proofs verified with pinned Bend2 `--check-only` (`ALL PROOFS CHECK`) and `--verdict` (independent kernel check), plus mutation checks proving every forbidden transition fails.
-- `gate.mjs`: ES module emitted from `spell_gate.bend` and wrapped by a strict TypeScript host-edge validator (`adapters/core/src/spell-gate.ts`) so both Linux and Windows run the verified gate with zero Bend2 runtime dependency.
+| Verdict | Condition |
+|---|---|
+| `block` | A hard check failed. With enough trials: one metric got worse and the other did not improve |
+| `retry_eval` | The hard checks passed, but there are no trials or fewer than `minTrials` |
+| `escalate` | Enough trials, and one metric improved while the other got worse. The operator decides |
+| `allow` | Enough trials, and neither metric got worse |
 
-## 6. Shipped Foundation and Next Spells
+An `allow` is a measurement of the submitted trials. It is only as good as the fixtures behind it.
 
-The four foundation layers and first proved spell are shipped:
+## The formal gate
 
-1. **Gatekeeper (shipped):** `laws/spell_gate/{LAWS,spell_gate,PROOF}.bend`, emitted `laws/spell_gate/gate.mjs`, and host-edge wrapper `adapters/core/src/spell-gate.ts`.
-2. **Layer 0 and Layer 1 (shipped):** `substrate/migrations/0053_spells.sql`, `crates/hearth/src/spells.rs`, `crates/akasha/src/spells.rs`, and `adapters/core/src/model-honesty.ts`. Host organ routing exposes all eight live spell tools on OMP and `athanor-house` MCP.
-3. **Layer 2 and Layer 3 (shipped for OMP):** `adapters/core/src/spell-grader.ts`, `evals/spell-eval.ts`, and `evals/omp-executor.ts`. Live Antigravity execution (`--harness agy` without `--receipts`) and live `command-repro` execution remain open follow-ups.
-4. **First proved spell (shipped):** `spells/locust-swarm/spell.json` (`Enxame`) and its 10-case fixture pack (`evals/spells/locust-swarm/cases.json`). Its live 3-trial OMP baseline is recorded at `9a5ece8` (`minRecallBp: 8333`, `maxFalseFindings: 0`, `liveProven: true`).
-5. **Next spells (remaining):** `gu-walk`, `gu-jar`, `gororoba`, `#45`–`#55`, and `#77` plug into the same engine one at a time.
+[`LAWS.bend`](../laws/spell_gate/LAWS.bend) states the rules and belongs to the operator. Never weaken a law to make a proof pass.
+[`spell_gate.bend`](../laws/spell_gate/spell_gate.bend) is the pure model. [`PROOF.bend`](../laws/spell_gate/PROOF.bend) proves the laws about it.
+CI checks the proofs with a pinned Bend version, and checks that [`gate.mjs`](../laws/spell_gate/gate.mjs) matches a fresh build of the model.
+
+The Host does not run that JavaScript build. It runs the Rust version of the same rules in Hearth.
+The proofs cover the model, not the Rust code, so change both together.
+
+## Before a new spell ships
+
+- Its definition and prompts are in Git, and `spell_upsert` accepts the definition.
+- Its tiers are portable, and the room has bound each one.
+- Each declared proof checker has code that performs the check.
+- A real cast ends as delivered, or as degraded with the reason stated.
+- An eval against a fixture pack returns `allow`, or the operator has ruled on an `escalate`.
+
+Agent prompt files alone are not a shipped spell.

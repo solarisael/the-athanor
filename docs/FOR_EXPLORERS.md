@@ -63,16 +63,11 @@ flowchart LR
 
 The metaphor explains the design; it is not a claim about metaphysical identity.
 The implemented contract is concrete.
-Explicit room state, attributed retrieval, durable PostgreSQL records, single-transaction paper boats, and atomic chat checkpoints (`crates/host/src/chat.rs`) survive closed sessions, Host restarts, and model changes.
+In a PostgreSQL room the next model can read the same canon, search the same records and pick up the last written handoff. It does not inherit the previous model's reasoning.
 
 ## One project can stay light
 
-All House tools call the Host (`crates/host/`).
-Vault executes attributed BM25F and exact retrieval over configured Markdown,
-JSON, JSONL, and text roots without PostgreSQL, embeddings, or a GPU
-(`crates/vault/`).
-The Windows installer bundles PostgreSQL and NATS for the full AKASHA profile,
-while Vault itself stays file-authoritative.
+Vault searches a local folder through the Host without a database, embeddings or a GPU. It reads Markdown, JSON, JSONL and text. The files remain the authority.
 
 That keeps the smallest useful path direct:
 
@@ -84,13 +79,7 @@ flowchart LR
     EVIDENCE --> AGENT[Existing AI work tool]
 ```
 
-AKASHA is the governed PostgreSQL authority profile (`crates/akasha/`).
-It adds PostgreSQL 18.4-2, `pgvector` 0.8.6, local 2048-dimension Nemotron embeddings, and field-aware BM25F.
-It also adds typed memories, amendments, typed lessons, supersession, SQL operator scoping, and the GIGA substrate.
-
-Vault and AKASHA are not “small database” and “large database.”
-Vault treats configured local files as corpus authority.
-AKASHA provides governed typed database authority of its own.
+AKASHA (`crates/akasha`) answers a different question: which records may this operator read or change? PostgreSQL preserves authorship, corrections and supersession. Optional embeddings help find a record. They cannot authorize it.
 
 ## Retrieval is not authority
 
@@ -104,7 +93,7 @@ flowchart TB
     CANON --> RETRIEVE[Bounded retrieval]
     MEMORY --> RETRIEVE
     RETRIEVE --> CONTEXT[Model context with attribution]
-    EVENT[Conversation and harness events] --> GIGA[GIGA Stage 1]
+    EVENT[Queued evidence] --> GIGA[GIGA extraction]
     GIGA --> CAND[Candidates]
     CAND -. review and authorized promotion .-> STORE
 ```
@@ -142,18 +131,11 @@ Tokens fund discovery instead of rebuilding known machinery on every wake.
 The project has not yet published a controlled net token-savings study; see
 [Evidence](./EVIDENCE.md) for current proofs and open experiments.
 
-## The current organism
+## A test for the distinction
 
-At commit `cf940f2` (Host API `3`, 53 migrations), the implemented organism includes:
+Write a memory, then amend it. A manual search should return the original excerpt and its corrections. A short prompt should favor the latest correction. A familiar asking for role lessons should receive neither. The same record has three different uses; putting it in every prompt would be a bug.
 
-- **Live rooms and continuity:** PostgreSQL `spirits` table with live `NOTIFY athanor_spirits` (`athanor summon`/`retire`/`rename`/`move`/`spirits`), Presence reload, single-transaction paper boats, and atomic chat checkpoints.
-- **Retrieval and authority:** Vault file-authoritative retrieval and AKASHA hybrid BM25F plus semantic recall. This includes the semantic vocabulary bridge, memory amendments, typed lessons, design docs, and `ttsr-approved` triggers.
-- **Operator canon and SQL scoping:** `units` (`ltree`) and `operators` tables enforce pre-retrieval SQL visibility across `units`/`up` for memories and `company`/`private` for canon. Presence frames carry operator cards.
-- **Orihon live fold tree:** append-only room conversation books with a live binary tree of one-line summary nodes (`crates/origami/src/orihon/live/`, `crates/akasha/src/orihon_folder/`).
-- **Spells and formal gatekeeper:** reusable workflows (`0053_spells.sql`, [Spells](./SPELLS.md)) with a live 3-trial `locust-swarm` baseline. Pure laws in `laws/spell_gate/` prove in Bend `2.0.41` and Lean `v4.34.0` in CI.
-- **PostgreSQL spellbooks and worker lanes:** shared `house` and per-room familiar spellbooks (`0049_spellbook_pages.sql`) returning validated `spawnPacket` receipts without silent worker spawning.
-- **Hallways, Docket, Anamnesis, and GIGA:** cross-room Hallways with Bell and Knock, Docket quests, and Anamnesis counsel. Opt-in Hippocampus Stage 1 adds `curio` review state (`ATHANOR_GIGA_ENABLED=1`).
-- **Multi-harness adapters:** `adapters/omp` (64 tools), `adapters/house-mcp` (50 stdio MCP tools), and `adapters/antigravity` share `adapters/core`. Multi-room Pulse serves 18 Host routes.
+The [architecture](ARCHITECTURE.md) describes the boundaries. [Evidence](EVIDENCE.md) points to the tests. [Hippocampus](HIPPOCAMPUS.md) explains why an ordinary conversation does not automatically populate the review queue.
 
 ## Why the provocative voice exists
 
@@ -169,4 +151,4 @@ That bluntness served as a filter:
 
 That thesis still belongs here.
 For exact runtime wiring, read [Architecture](./ARCHITECTURE.md).
-For the full topic-by-topic reading map, read [Explaining The Athanor](./EXPLAINING_THE_ATHANOR.md#recommended-reading-by-question).
+For a worked example, read [Explaining The Athanor](./EXPLAINING_THE_ATHANOR.md).

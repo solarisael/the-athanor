@@ -1,73 +1,51 @@
 # State machines
 
-This folder holds one contract file for each state machine in the Athanor.
 A state machine is a stored or long-lived value that decides which operation is legal next.
+Each file here states one contract: the legal moves, the code that applies them, and the rules that guard them.
 
-The first census ran on 2026-11-06. Subsequent contracts and updates live directly in this folder.
-
-## Keep these files current
-
-A change to a machine's states, transition writers, or rules updates its file in the same commit.
-A finding that you cannot confirm stays marked `unverified`.
-When a defect is fixed, move it from "Defects" to "Rules" with the commit that fixed it.
-
-## Status values
-
-- `census`: the file records the census. Nobody has ruled on it.
-- `ruled`: Sol ruled on the open questions.
-- `modeled`: a Bend2 model proves the rules.
-- `hardened`: the code has one transition owner, and a test compares it with the model.
+`crates/hearth/src/machines/` owns every edge table.
+Hearth has no I/O, clock, SQL or JSON parsing.
+A store reads the current state under a lock, asks Hearth for the next state, writes it, and returns the `Transition`.
 
 ## Machines
 
-The order is by risk. Persisted and cross-process machines come first.
+| Contract | Hearth machine names | Writer |
+|---|---|---|
+| [Chat say](chat-say.md) | `chat_say` | `crates/sessions/src/chat.rs` |
+| [Docket](docket.md) | `docket_goal`, `docket_quest`, `docket_attempt` | `crates/docket/src/` |
+| [GIGA](giga.md) | `giga_queue`, `giga_review`, `giga_worker` | `crates/giga/src/` |
+| [Hallway knock](hallway-knock.md) | `hallway_knock`, plus the turn planner | `crates/origami/src/hallways.rs`, `crates/sessions/src/knock.rs` |
+| [Release activation](install-current.md) | `install_current` | `crates/install-journal/src/` |
+| [Record authority](memory-supersession.md) | `record_authority` | `crates/akasha/src/` |
+| [Orihon](orihon-mode.md) | `orihon_mode`, `orihon_view` | `crates/recording/src/lib.rs`, `crates/orihon/src/view.rs` |
+| [Restart intent](restart.md) | `restart_intent` | `crates/restart/src/` |
+| [Spell cast](spells.md) | `spell_cast` | `crates/spells/src/ledger.rs` |
+| [Spirit](spirits.md) | `spirit_lifecycle` | `crates/akasha/src/spirits.rs` |
+| [Worker](worker-lifecycle.md) | `worker_swarm`, `worker_instance` | `crates/worker-store/src/lib.rs`, `crates/vault/src/journal.rs` |
+| [Keeper, crane and session lease](minor.md) | `omp_keeper`, `crane_outbox` | `crates/omp-keeper/src/lib.rs`, `crates/origami/src/cranes.rs` |
 
-| # | Machine | File | Layers | Status |
-|---|---|---|---|---|
-| 1 | Chat say lifecycle | [chat-say.md](chat-say.md) | GUI, Host, adapter | census |
-| 2 | Hallway knock | [hallway-knock.md](hallway-knock.md) | SQL, hearth, origami, Host, adapter | ruled |
-| 3 | Restart | [restart.md](restart.md) | SQL, akasha, Host, adapter | census |
-| 4 | Docket | [docket.md](docket.md) | SQL, akasha | census |
-| 5 | GIGA queue, review, and `GigaRoomWorker` | [giga.md](giga.md) | SQL, hearth, akasha, Host | census |
-| 6 | Memory supersession, amendments, thread archive, and canon | [memory-supersession.md](memory-supersession.md) | SQL, akasha | census |
-| 7 | Install journal and `current` | [install-current.md](install-current.md) | hearth, install-journal, release-store, athanor-install | ruled |
-| 8 | Worker lifecycle | [worker-lifecycle.md](worker-lifecycle.md) | SQL, hearth, akasha, Host, adapter | census |
-| 9 | Spells gatekeeper, casts, tier chains, and evals | [spells.md](spells.md) | Bend2, SQL, hearth, akasha, adapter | modeled |
-| 10 | Orihon recording mode, folds, jobs, and live config | [orihon-mode.md](orihon-mode.md) | SQL, hearth, origami, Host | census |
-| 11 | Spirits registry and `spirit_texts` revisions | [spirits.md](spirits.md) | SQL, akasha, Host | census |
-| 12 | Medium and low machines | [minor.md](minor.md) | all | census |
+## Shared rules
 
-## File shape
+- An event that is not in the edge table is refused. No state changes.
+- A terminal state has no exit. Every other state has at least one.
+- State and event names have one spelling for Rust, SQL and the wire. The `StateAtom` table in `crates/hearth/src/machines/mod.rs` owns it.
+- `substrate/schema_v1.sql` repeats the edge rules in triggers for the PostgreSQL tables of these machines. A direct SQL update cannot skip an edge or change a terminal row.
+- The spirit trigger checks only the initial state. Both spirit states can move to the other.
+- The Orihon mode is a room setting. It has no SQL edge trigger.
+- PostgreSQL stores decide time-based moves with the database clock, after they hold the row lock.
 
-Each machine file has these sections, in this order:
+## Transition records
 
-1. **What it is**: one paragraph.
-2. **States**: each layer's declaration, with `file:line`.
-3. **Transitions today**: every writer, with `file:line`.
-4. **Rules**: numbered invariants `L1`, `L2`, and so on, each marked `holds` or `broken`, with evidence.
-5. **Defects**: illegal moves and illegal combinations that the code permits today.
-6. **Target shape**: the single transition owner and the Bend2 scope.
-7. **Open rulings**: the decisions that Sol must make.
+The Host writes committed moves to `insula_transitions` after the store commits (`crates/insula/src/transitions.rs`).
+Telemetry never authorizes a move.
+If the record fails on a command, the caller receives `telemetry_failed` with class `outcome_unknown`. The action is already committed, so do not repeat it blindly.
+Background workers log a missed record and continue.
+A Vault room counts moves in memory and stores no transition rows.
+Release activation and the keeper do not write to Insula.
 
-## Cross-layer finding
+## Change a machine
 
-No Postgres trigger guards a state-to-state edge on mutable status columns.
-CHECK constraints limit column values and row shapes; append-only triggers protect ledger and evidence tables (`quest_events`, `orihon_folds`, `orihon_units`, `orihon_nodes`, `orihon_jobs`, `orihon_prefixes`, `restart.intent_events`, `worker_lifecycle` entries/dispositions).
-Pure transition owners now live in `crates/hearth/src/machines/` (`hallway_knock.rs`, `knock_turn.rs`) and `laws/spell_gate/spell_gate.bend`.
-Committed moves from Hearth machines emit `Transition` records (`crates/hearth/src/machines/mod.rs`) through `record_transitions` (`crates/akasha/src/insula_writer.rs:439`) into `insula.transitions` and `insula.transitions_daily` (`substrate/migrations/0045_insula_transitions.sql`).
-Other machines still rely on Rust writers, some of which write string literals instead of a shared enum.
-
-## Reliability order
-
-Most defects have one of two shapes:
-
-- **A wait with no exit.** A machine enters a waiting state, and no deadline or owner moves it out.
-- **Two copies that disagree.** Two processes keep their own copy of one state, and the copies drift.
-
-Fix order, by harm that Sol has seen:
-
-1. Waits with no exit: chat-say D1, D2; hallway-knock D1, D2, D4; restart D2; docket submitted-without-exit; worker-lifecycle D2.
-2. Loss of classification or authority: giga D2 (purge retires turn identities), memory-supersession cycles.
-3. Copies that disagree: worker-lifecycle adapter replay, chat-say D3.
-4. SQL transition guards for each persisted machine, after its Rust owner exists.
-5. The `minor.md` machines.
+1. Change the edge table in `crates/hearth/src/machines/`.
+2. For a stored machine, change the matching trigger in `substrate/schema_v1.sql`.
+3. Update the contract file here in the same commit.
+4. Run `cargo test -p hearth`. `crates/hearth/tests/machines.rs` checks every state and event pair, name round trips, terminal states and dead ends.

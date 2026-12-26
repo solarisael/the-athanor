@@ -1,566 +1,353 @@
 # Install The Athanor
 
-The release workflow (`.github/workflows/release.yml`) publishes two platform packages with SHA-256 checksums:
+The Athanor runs as your own user on Linux x86_64 or Windows x86_64.
+Choose a storage mode before you install. An update cannot change it.
 
-```text
-The-Athanor-<version>-windows-x64.exe
-The-Athanor-<version>-windows-x64.exe.sha256
-The-Athanor-<version>-linux-x64.tar.gz
-The-Athanor-<version>-linux-x64.tar.gz.sha256
-```
-
-Windows x64 ships an Inno Setup native installer (`installer/athanor.iss`).
-Linux x64 ships a Host release archive (`installer/build-linux-host-release.sh`) and a local systemd user deployment script (`substrate/deploy-local.sh`).
-Read [Limitations § Supported install](./docs/LIMITATIONS.md#1-supported-install) and [Architecture](./docs/ARCHITECTURE.md) for platform boundaries and process roles.
-
-## Versions and compatibility
-
-- Product source version: `0.7.2.1` ([`package.json`](./package.json)).
-- OMP adapter component version: `0.10.0` ([`adapters/omp/package.json`](./adapters/omp/package.json)).
-- Wire protocol: `HOST_API_VERSION = 3` (`crates/protocol/src/host.rs`), `substrateApi = 1`, `deliveryApi = 2` (`installer/dependencies.json`).
-- Database migrations: 53 SQL files (`0001_initial.sql` through `0053_spells.sql`), with `hearth::SUBSTRATE_SCHEMA_VERSION` and `installer/dependencies.json` pinned at `51`.
-
-Local Windows builds add a timestamp and source revision to the product version.
-Read `current.json` and the OMP adapter pointer for the active installed versions.
-
-## What the runtime needs
-
-The Windows installer bundles PostgreSQL 18.4-2, pgvector 0.8.6, and NATS Server 2.14.4 (`installer/dependencies.json`).
-The Windows runtime needs no WSL, Python, Cargo, Rust toolchain, or separate database or broker (`installer/build-native-release.ps1`).
-PowerShell, MSVC, Cargo, and Inno Setup are build-time tools only (`.github/workflows/release.yml`).
-
-The native Windows build compiles `athanor-install`, `akasha`, and `host`; it omits the GUI (`installer/build-native-release.ps1`).
-You need Bun only if you run web Pulse (`gui-prototype/serve.ts`), `adapters/house-mcp`, or `adapters/antigravity`.
-The desktop Pulse window (`athanor-pulse`) builds separately (`scripts/install-pulse.ps1`).
-
-## Authenticated broker and Host API 3 rollout
-
-Delivery API 2 enforces authenticated NATS clients with separate Host and AKASHA credentials.
-Host API 3 requires matching native and OMP adapter components.
-
-> **Warning:** An older Host closes the OMP sessions it owns during shutdown. Close those sessions before stopping a pre-cutover Host.
-
-> **Warning:** A Delivery API 2 installer refuses installation or rollback to an unauthenticated Delivery API 1 release. Normal rollback requires another Delivery API 2 generation.
-
-Use the two-stage local deployment procedure below on Windows.
-Prepare from a verified source checkout.
-Do not prepare an older checkout over installed fixes.
-
-1. Stop the House Host when the deployment driver asks you to.
-   OMP sessions can stay open; see [OMP sessions during installation](#omp-sessions-during-installation).
-2. Let the installer write `secrets/nats-server.conf` and preserve credentials across later updates.
-3. Start the matching Host after installation.
-   The loader refuses an older running Host whose `hostApi` does not match the selected adapter.
-
-## Local Windows deployment in two stages
-
-Run `athanor deploy help` to view the commands and downtime rules.
-The CLI wraps the guarded PowerShell driver (`substrate/deploy-local.ps1`).
-
-Preparation keeps the Host and OMP sessions open.
-It runs workspace and adapter tests, builds the payload, verifies its files, and writes `prepared-release.json` beside `payload/`.
-The script uses one Cargo build job unless `CARGO_BUILD_JOBS` is set.
-
-1. Run preparation from the source checkout:
-
-   ```powershell
-   athanor deploy prepare
-   ```
-
-   Keep the receipt and its adjacent `payload/` directory together.
-   Do not edit files inside `payload/`.
-   `--skip-tests` records a skipped test gate, not a passed gate.
-
-2. Stop the House Host when prompted, then install from an elevated PowerShell 7 terminal:
-
-   ```powershell
-   athanor deploy install '<printed receipt path>'
-   ```
-
-   Pass `--source DIR` to select a source checkout explicitly.
-   Installation verifies the receipt and every payload file before touching the live runtime.
-   It installs the native release and adapter from that payload, runs backups and migrations, and runs Doctor and health checks.
-   Start the Host after installation finishes.
-
-With no arguments, `substrate/deploy-local.ps1` finds the newest preparation matching `HEAD` (or prepares one) and installs it.
-Use `-PreparedRelease` to install a specific preparation.
-Do not combine `-PreparedRelease` with preparation options.
-
-### OMP sessions during installation
-
-OMP sessions can stay open during installation.
-The driver writes `<operator state root>/cutover/cutover.json` before installing and removes it after health verification (or on failure).
-
-While the marker exists:
-
-- Each keeper stops its substrate child and starts no new child while its OMP child keeps running.
-- Each keeper writes `keeper-<pid>.json` beside the marker. The driver waits up to 15 seconds for acknowledgements and refuses silent keepers.
-- A pre-cutover keeper does not pause. Quit its OMP session and run installation again.
-- Open OMP sessions disconnect from the Host. Ordinary chat continues, while Orihon refuses fold turns until the Host returns.
-
-Start the Host after installation.
-Each open session reconnects automatically when the installed adapter stays compatible with its loaded adapter.
-The loader refreshes the Host credential and address it supplied while keeping explicit operator overrides.
-Restart OMP to load new adapter code and tool schemas.
-
-### Bootstrap an older Windows CLI
-
-An older installed CLI lacks `athanor deploy`.
-Run the PowerShell driver directly until an update supplies `deploy`:
-
-```powershell
-pwsh -NoProfile -File .\substrate\deploy-local.ps1 -PrepareOnly
-```
-
-Close the Host and OMP, then run:
-
-```powershell
-pwsh -NoProfile -File .\substrate\deploy-local.ps1
-```
-
-## Verify and install on Windows
-
-Verify the SHA-256 checksum before elevating.
-`.github/workflows/release.yml` writes `<lowercase-hex>  <filename>` in ASCII.
-
-```powershell
-$expected = (Get-Content .\The-Athanor-<version>-windows-x64.exe.sha256).Split(' ')[0]
-$actual = (Get-FileHash .\The-Athanor-<version>-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actual -ne $expected) { throw "installer checksum mismatch" }
-.\The-Athanor-<version>-windows-x64.exe
-```
-
-The installer requires Administrator privileges (`installer/athanor.iss`).
-Inno Setup copies `bin\athanor.exe` and the stable loader, then runs `athanor.exe install`.
-Installation verifies the size and SHA-256 of every staged artifact before writing `current.json`.
-It then migrates PostgreSQL, starts the `SolarisaelAthanor` Windows service, and waits for readiness (`crates/athanor-install/src/installer.rs`).
-
-## Linux x64 release and local deployment
-
-Linux has two supported deployment paths: the release Host archive and a local systemd user checkout.
-
-### Linux x64 release archive
-
-`.github/workflows/release.yml` runs `installer/build-linux-host-release.sh` on Ubuntu 22.04 (glibc 2.35 floor) to produce:
-
-```text
-The-Athanor-<version>-linux-x64.tar.gz
-The-Athanor-<version>-linux-x64.tar.gz.sha256
-```
-
-Verify the checksum and inspect the archive before deploying:
-
-```sh
-sha256sum -c The-Athanor-<version>-linux-x64.tar.gz.sha256
-tar -tzf The-Athanor-<version>-linux-x64.tar.gz
-```
-
-The archive root contains three files: `athanor-host`, `athanor-substrate`, and `release-manifest.json` (`format: 1`, `platform: "linux-x64"`, `release`, `hostSha256`, `substrateSha256`).
-To build the archive locally on Linux x64 (requires `pwsh` for version-contract validation):
-
-```sh
-bash installer/build-linux-host-release.sh 0.7.2.1 dist
-```
-
-### Build and deploy a Linux systemd user House
-
-A local Linux House runs three binaries built from the workspace: `athanor`, `athanor-host`, and `athanor-substrate`.
-
-1. Build the release binaries from your development checkout:
-
-   ```sh
-   cargo build --locked --release \
-     -p athanor-install -p host -p akasha \
-     --bin athanor --bin athanor-host --bin athanor-substrate
-   ```
-
-   Cargo writes binaries to `target/release` (or `$CARGO_TARGET_DIR/release` if set).
-   `athanor-pulse` is excluded from default workspace members (`Cargo.toml`) because Linux builds need desktop system libraries such as `dbus-1`. Build it separately with `cargo build --release -p athanor-pulse`.
-
-2. Deploy into a provisioned systemd user unit with `substrate/deploy-local.sh`.
-   Run the script as its own process (never source it) so its `EXIT` trap handles recovery cleanly.
-
-   ```sh
-   bash substrate/deploy-local.sh <LIVE_CHECKOUT> <DATA_ROOT> <RELEASE_BIN_DIR>
-   ```
-
-   To register an operator in the same cutover, append `--register-operator KEY DISPLAY_NAME UNIT UNIT_NAME`.
-   Set `ATHANOR_DEPLOY_UNIT` to target a unit other than `athanor.service`.
-
-The script requires separate source and live checkouts on the same filesystem.
-It also requires a provisioned `<DATA_ROOT>/substrate.env`, `<DATA_ROOT>/config/runtime.json`, and a matching systemd user unit (`ExecStart`, `EnvironmentFiles`, `ATHANOR_DATA_ROOT`, and `ATHANOR_PROGRAM_ROOT`).
-
-During cutover, the script runs these steps in order:
-
-1. Acquire `<DATA_ROOT>/deploy.lock` and write the cutover marker.
-2. Stop the unit and verify no installed process or listener remains on `hostPort`.
-3. Back up the database and run `athanor-substrate migrations`.
-4. Atomically swap the binaries and `adapters/omp/`, then start the unit.
-5. Verify `/room/<defaultRoom>/health` and `athanor-substrate health`, then list open OMP sessions that need a restart.
-
-### The `athanor` command on Linux
-
-The `athanor` binary lives at `<LIVE_CHECKOUT>/target/release/athanor`.
-To invoke it as `athanor`, link it onto your `PATH`:
-
-```sh
-ln -s <LIVE_CHECKOUT>/target/release/athanor ~/.local/bin/athanor
-```
-
-Without environment overrides, `InstallLayout::from_environment` (`crates/athanor-install/src/layout.rs`) resolves two roots on Linux:
-
-- **Program root**: the directory of the executable file (a symlink does not change it).
-- **Data root**: `$XDG_STATE_HOME/athanor`, or `$HOME/.local/state/athanor` when `XDG_STATE_HOME` is unset or relative.
-
-Set `ATHANOR_PROGRAM_ROOT` and `ATHANOR_DATA_ROOT` together if your unit uses custom roots.
-The binary refuses one variable without the other.
-
-## Installed topology
-
-On Windows, `P` is `%ProgramFiles%\Solarisael\Athanor` and `D` is `%ProgramData%\Solarisael\Athanor` (`crates/athanor-install/src/layout.rs`).
-On Linux, `P` is the binary folder and `D` is `$XDG_STATE_HOME/athanor` (or `$HOME/.local/state/athanor`).
-Immutable release code stays separate from mutable data and the OMP adapter component.
-
-```text
-P/
-  bin/
-    athanor.exe                Windows unified CLI
-    athanor-omp-loader.ts      stable OMP loader
-  current.json                 version, previousVersion, rollbackBackup
-  versions/<version>/
-    release-manifest.json
-    compatibility.json
-    bin/                       athanor.exe, athanor-substrate.exe, athanor-omp-loader.ts
-    runtime/postgresql/        PostgreSQL 18.4-2 + pgvector 0.8.6
-    runtime/nats/              nats-server.exe 2.14.4
-    components/omp-keeper/
-    components/omp-adapter/
-  components/omp-adapter/
-    current.json               format, releaseId, previousReleaseId
-    versions/<releaseId>/      component-manifest.json and adapter artifacts
-D/
-  config/runtime.json          House topology and ports
-  config/harnesses.json        optional OMP keeper registry (never written by installer)
-  secrets/runtime-secrets.json hostToken, postgresPassword, externalDatabaseUrl
-  data/postgresql/             managed PostgreSQL data (Windows managed mode)
-  data/nats/                   NATS JetStream store
-  state/host/<room>/           per-room Host state (for rooms under roomsRoot)
-  rooms/<room>/                rooms created by athanor summon or moved by athanor move
-  logs/
-  backups/
-~/.omp/agent/
-  config.yml                   OMP config with stable loader entry
-  athanor/client.json          client projection with hostToken copy (Windows installer)
-<roomDir>/
-  .athanor-room.json           room marker
-  .omp/runtime/athanor-house-state.json
-  .omp/runtime/omp-keeper.json
-```
-
-| Path | Role | Source |
+| Mode | Needs | Gives you |
 |---|---|---|
-| `P/bin/`, `P/current.json` | Stable binaries and native release pointer | `crates/athanor-install/src/installer.rs` |
-| `P/versions/<version>/` | Verified immutable release payload | `installer/build-native-release.ps1` |
-| `D/config/runtime.json` | Ports, `databaseMode`, `schemaVersion`, `houseId`, `roomsRoot`, `operatorStateRoot`, `defaultRoom`, `rooms`, OMP paths | `crates/athanor-install/src/supervisor.rs` |
-| `D/config/harnesses.json` | Keeper registry (`ATHANOR_HARNESS_REGISTRY` overrides path; missing means zero harnesses; malformed is refused) | `crates/athanor-install/src/harness/config.rs` |
-| `D/secrets/runtime-secrets.json` | `hostToken`, `postgresPassword`, `externalDatabaseUrl`, NATS credentials | `crates/athanor-install/src/installer.rs` |
-| `D/rooms/<room>/` | Installed room directories with local `host/` state folder | `crates/athanor-install/src/app.rs` |
-| `client.json` | Client projection (`houseId`, `hostToken`, `stateRoot`, `hostUrl`, `defaultRoom`, `rooms`) with operator-user ACL | `crates/athanor-install/src/installer.rs` |
+| `vault` | Nothing else | Notes, search, Orihon and room chat in local files |
+| `postgres` | Your own PostgreSQL 15 or newer, and NATS with JetStream | Every House tool |
 
-### Adapter pointer and loader
+The installers do not install PostgreSQL, NATS, OMP or Bun.
+Read [Security](docs/SECURITY.md) before you store private material.
 
-The stable loader reads native `current.json` to build the runtime environment and reads the component pointer to select imports (`adapters/omp/installed-loader.ts`).
-The manager verifies the component manifest, release ID, every artifact checksum, and compatibility fields before activation (`crates/athanor-install/src/component.rs`).
-The loader repeats those checks before import and refuses any failing adapter.
-Both pointers switch atomically, and at least the active and previous releases stay on disk.
+## Verify the download
 
-### Secrets and access
+The [release workflow](.github/workflows/release.yml) publishes these files as a GitHub prerelease:
 
-> **Warning:** The Host bearer token also lives in `client.json` on Windows and in `host.token` under the Linux data root. Protect those files as credentials.
+```text
+athanor-<version>-linux-x86_64.tar.gz
+athanor-<version>-linux-x86_64.tar.gz.sha256
+athanor-<version>-windows-x86_64-setup.exe
+athanor-<version>-windows-x86_64-setup.exe.sha256
+SHA256SUMS-linux-x86_64.txt      digests of the unpacked files
+SHA256SUMS-windows-x86_64.txt
+```
 
-The Windows installer strips inherited ACLs on `D` and `runtime-secrets.json`.
-It grants full control to `SYSTEM` and `Administrators`, and grants operator-user ACL on `client.json` (`crates/athanor-install/src/boundaries.rs`, `installer.rs`).
-Tokens and passwords come from the OS cryptographic random source.
-`NativeRuntimeControl` passes `DATABASE_URL` in child environment variables and does not print it in command output (`crates/athanor-install/src/native_runtime.rs`).
+Releases are not signed. A checksum detects a damaged download, but it does not prove who published it.
+Download only from the project's GitHub releases.
 
-## CLI and binary reference
+## Install on Linux
 
-### `athanor` subcommands
-
-`athanor` (`crates/athanor-install/src/cli/mod.rs`) combines Host runtime, service management, room management, and installer commands in one binary:
-
-| Command | Purpose |
-|---|---|
-| `athanor` (no arguments) | Run the multi-room Host for this House. |
-| `athanor status` | Report installed, running, reachable, and healthy status for each component. |
-| `athanor start [--service]` | Start missing components (`--service` starts the Windows service and needs Administrator rights). |
-| `athanor keeper <ROOM \| --config FILE>` | Run the OMP keeper for one room. |
-| `athanor chat [--room ROOM]` | Talk to a room from the terminal. |
-| `athanor summon ROOM SPIRIT --operator NAME` | Add a room to table `spirits` and create `D/rooms/<room>`. The running Host opens it. |
-| `athanor retire ROOM` | Retire a room in table `spirits`. The running Host closes it. |
-| `athanor rename OLD NEW [--spirit NAME]` | Rename a room that never woke. |
-| `athanor move ROOM [--file NAME]... [--offline]` | Move a room from `roomsRoot` into `D/rooms/<room>`. The running Host rebuilds it. |
-| `athanor spirits` | List active rooms from table `spirits` as JSON. |
-| `athanor launch-session --manifest FILE` | Internal: run a Host-prepared one-use terminal relaunch. |
-| `athanor doctor` | Verify pointers, manifests, artifact checksums, adapter compatibility, service, and data root. |
-| `athanor deploy <help\|prepare\|install>` | Prepare or install a local Windows release. |
-| `athanor install` / `update` | Install or upgrade from a staged manifest directory. |
-| `athanor install-omp-adapter --source DIR` | Stage, verify, and activate an OMP adapter component. |
-| `athanor rollback-omp-adapter [--release-id ID]` | Roll back the OMP adapter pointer only. |
-| `athanor rollback` | Roll back the native release to `previousVersion` and restore its pre-upgrade backup. |
-| `athanor uninstall` | Remove the Windows service, binaries, and loader registration while preserving `D`. |
-| `athanor purge --confirm-data-loss` | Delete both product binaries and persistent data under `D`. |
-| `athanor service` | Windows Service Control Manager entry point. |
-
-### `athanor-host` standalone binary
-
-`athanor-host` (`crates/host/src/bin/athanor-host.rs`) runs a single-room Host outside `athanor` (used by Linux Host archive deployments).
-
-- `athanor-host --version-json`: print `version`, `hostApi`, `schemaVersion`, `os`, and `arch` as JSON.
-- `athanor-host --config <absolute JSON file>`: start a single-room Host using `RoomSource::Configured`.
-
-The JSON file accepts `bind`, `houseId`, `room`, `spirit`, `roomDir`, `stateDir`, `bearerTokenFile` (must disallow group/other permissions on Unix), and optional `operator`.
-The process reads `DATABASE_URL` and NATS settings from the environment, prints a JSON ready line on stdout, and shuts down cleanly on `SIGINT` or `SIGTERM`.
-
-### `athanor-substrate` subcommands
-
-`athanor-substrate` (`crates/akasha/src/main.rs`) provides database maintenance subcommands (with no arguments, it runs the JSONL protocol loop):
-
-| Subcommand | Purpose |
-|---|---|
-| `backup --output-dir DIR --keep N` | Write a PostgreSQL dump and manifest, keeping the newest `N` backups. |
-| `restore --manifest FILE --confirm-database NAME` | Verify a backup manifest and restore into the named database. |
-| `health [--skip-embedding] [--env-file FILE] [--substrate-dir DIR] [--max-backup-age-hours N]` | Check PostgreSQL, schema, NATS, backup freshness, and optional embeddings. |
-| `migrations [--env-file FILE]` | Apply SQL migrations and seed starter spellbook pages. |
-| `operator-register --key K --display-name N --unit U --unit-name UN [--env-file FILE]` | Register an operator on the operator axis. |
-| `semantic-vocabulary-refresh` | Rebuild the shared company-visible semantic vocabulary table. |
-
-## The service, the Host, and dynamic rooms
-
-On Windows, the `SolarisaelAthanor` service starts managed PostgreSQL on `127.0.0.1:5432` in managed mode.
-It then starts NATS JetStream on `127.0.0.1:4222` and reports `RUNNING` (`crates/athanor-install/src/service.rs`, `supervisor.rs`).
-Boat delivery runs inside the Host process as a NATS `DeliveryService` task (`crates/host/src/house.rs`).
-
-Running `athanor` with no arguments starts the multi-room Host:
-
-1. Wait for the Windows service (on Windows) and both configured PostgreSQL and NATS ports (up to 90 seconds).
-2. Read `harnesses.json` once.
-3. Bind one loopback listener on `127.0.0.1:<hostPort>` (default `8787`) serving every room under `/room/<room-key>`.
-4. Open rooms from `RoomSource::Spirits` (`crates/athanor-install/src/app.rs`, `crates/host/src/house.rs`).
-5. Start each `autoStart: true` harness in `harnesses.json` in file order.
-
-### Dynamic `RoomSource::Spirits`
-
-The multi-room Host loads active rooms from PostgreSQL table `spirits` (`substrate/migrations/0051_spirits.sql`).
-When table `spirits` is empty at first start, the Host imports the seed list from `runtime.json` (`HostRoomConfig`: `room`, `spirit`, and optional `operator`, `crates/athanor-install/src/supervisor.rs`).
-After startup, the Host listens on `NOTIFY athanor_spirits` (`crates/host/src/house.rs`).
-Adding, retiring, renaming, or moving a room reconciles the running Host live without restarting the Host or disturbing other rooms.
-
-All rooms share one PostgreSQL connection pool and one `DATABASE_URL`.
-For each room, if `D/rooms/<room>` exists, the Host serves it from `D/rooms/<room>` with Host state in `D/rooms/<room>/host/`.
-Otherwise, the Host serves `<roomsRoot>/<room>` with Host state in `D/state/host/<room>`.
-
-## Add a room
-
-Use `athanor summon` to add a room while the Host runs.
-You do not need a new release, a system rebuild, or a Host restart.
+Replace `<version>` with the release number:
 
 ```sh
-athanor summon <room> <spirit> --operator <key>
+sha256sum -c athanor-<version>-linux-x86_64.tar.gz.sha256
+tar -xzf athanor-<version>-linux-x86_64.tar.gz
+./athanor-<version>-linux-x86_64/install.sh --mode vault
 ```
 
-The command inserts the room into table `spirits` and triggers `NOTIFY athanor_spirits`.
-It also creates `D/rooms/<room>` with `.athanor-room.json`, `.omp/runtime/athanor-house-state.json`, and `host/`.
-The running Host opens the room automatically.
+Use `--mode postgres` for PostgreSQL. The default is `vault`.
+The script verifies the archive, activates the release and runs `athanor doctor`.
+It installs the command at `~/.local/bin/athanor` and the House in `~/.local/share/athanor`.
+It does not install or start a service.
 
-- Use `athanor spirits` to list active rooms.
-- Use `athanor retire <room>` to close a room in the running Host.
-- Use `athanor rename <old> <new> [--spirit NAME]` to rename a room that never woke.
+> If you set `XDG_DATA_HOME`, pass `--root ~/.local/share/athanor` to every later `athanor` command.
+> The script always uses that folder, but the command follows `XDG_DATA_HOME`.
 
-For a room managed by an OMP keeper, configure `<roomDir>/.omp/runtime/omp-keeper.json`.
-Then add the room entry to `D/config/harnesses.json`, which the Host reads at startup.
-Read [Limitations § Rooms and sessions](./docs/LIMITATIONS.md#5-rooms-and-sessions) for remaining keeper boundaries.
+### Configure the Host
 
-## Move a room out of the vault
-
-Use `athanor move` to move a room from `<roomsRoot>/<room>` into `D/rooms/<room>`.
-The running Host detects the new folders and rebuilds the room without a Host restart.
-
-> **Warning:** `athanor move` refuses while the Host holds a live session for that room. Close every session of the room first.
-
-1. Confirm the room is active with `athanor spirits`.
-2. Confirm `<roomsRoot>/<room>/.athanor-room.json` names the room.
-3. Run `athanor move` and list each hand-written file or folder the room needs:
-
-   ```sh
-   athanor move <room> --file AGENTS.md --file active_spirit.md --file presence-pulse.md --file chargebook.md
-   ```
-
-4. Check the JSON receipt: `moved` lists moved paths and `rewrites` lists rewritten `@` references in `AGENTS.md`.
-5. Open sessions in `D/rooms/<room>` or attach with `/spirit <room>`.
-
-The command moves these items:
-
-- `.athanor-room.json` (with a new `library` key pointing to `<roomsRoot>/<room>`);
-- `.omp/runtime/` and `handoff-door.md` (if present);
-- each `--file` argument;
-- `D/state/host/<room>` into `host/`;
-- the room's OMP session folder in `~/.omp/agent/sessions/`.
-All other files stay in `<roomsRoot>/<room>` as the room library.
-Moved `AGENTS.md` files get absolute paths for vault `@` references plus a final line naming the room library.
-Pass `--offline` only when the Host is stopped.
-
-## Connect other harnesses
-
-### House MCP (`adapters/house-mcp`)
-
-`adapters/house-mcp` exposes 50 House tools over stdio MCP to any MCP-compatible harness (`adapters/house-mcp/README.md`).
-
-1. Install its dependencies once:
-
-   ```sh
-   cd adapters/house-mcp
-   bun install
-   ```
-
-2. Point your MCP harness at `bun <checkout>/adapters/house-mcp/src/server.ts` with `ATHANOR_CLIENT_ROOM_DIR=<roomDir>`.
-
-The server resolves Host credentials in this order:
-
-1. Environment variables (`ATHANOR_HOST_TOKEN`, `ATHANOR_HOST_HOUSE_ID`, `ATHANOR_HOST_URL`).
-2. `~/.omp/agent/athanor/client.json` (Windows installer projection).
-3. The Linux data root (`host.token` and `config/runtime.json`).
-Do not store the Host token inside harness config files when the local data root provides it.
-One server process serves one room.
-
-### Google Antigravity (`adapters/antigravity`)
-
-Use `wire-room.ts` to configure both House MCP and Antigravity lifecycle hooks for a provisioned room (`adapters/antigravity/src/wire-room.ts`, `adapters/antigravity/README.md`):
+The Host and Pulse read one private file. Create it with a random bearer token:
 
 ```sh
-bun adapters/antigravity/src/wire-room.ts <roomDir> [--repo-root <checkout>]
+install -d -m 0700 ~/.config/athanor
+(umask 077; printf 'ATHANOR_TOKEN=%s\n' "$(openssl rand -hex 32)" > ~/.config/athanor/house.env)
 ```
 
-The command atomically writes `<roomDir>/.agents/mcp_config.json` (server `athanor-house`) and `<roomDir>/.agents/hooks.json` (`SessionStart`, `PreInvocation`, and `Stop` hooks).
-Running it again is idempotent and preserves non-Athanor entries.
+For `vault`, add a line that names your rooms. Without it, the House has one room, `study`:
 
-## Doctor
+```text
+ATHANOR_ROOMS=study,garden
+```
 
-Run native diagnostics on Windows:
+For `postgres`, [prepare the database](#prepare-postgresql) and add these lines instead:
+
+```text
+DATABASE_URL=postgresql://<user>:<password>@127.0.0.1:5432/athanor
+NATS_URL=nats://<user>:<password>@127.0.0.1:4222
+PULSE_ROOMS=study
+```
+
+### Start the services
+
+The archive includes systemd user units for the [Host](installer/systemd/athanor-host.service) and [Pulse](installer/systemd/athanor-pulse.service):
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp athanor-<version>-linux-x86_64/systemd/*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now athanor-host athanor-pulse
+curl -fsS http://127.0.0.1:4174/health
+```
+
+Open Pulse at <http://127.0.0.1:4175>.
+
+To run without systemd, export the variables and run `athanor run host` and `athanor run pulse` in separate terminals.
+
+## Install on Windows
+
+Compare the two digests, then run the setup program:
 
 ```powershell
-& "$env:ProgramFiles\Solarisael\Athanor\bin\athanor.exe" doctor
+Get-Content .\athanor-<version>-windows-x86_64-setup.exe.sha256
+(Get-FileHash .\athanor-<version>-windows-x86_64-setup.exe).Hash.ToLower()
+.\athanor-<version>-windows-x86_64-setup.exe
 ```
 
-`doctor` acquires the manager operation lock and runs nine checks: `current-pointer`, `release-manifest`, `artifact-checksums`, `omp-adapter-pointer`, `omp-adapter-integrity`, `omp-adapter-compatibility`, `omp-adapter-previous-release`, `windows-service`, and `persistent-data` (`crates/athanor-install/src/lib.rs`).
-Because `D` restricts ACLs to `SYSTEM` and `Administrators`, run `doctor` from an elevated terminal on Windows.
-It exits nonzero if any check fails.
+Setup needs no Administrator rights and creates no Windows service.
+It puts the command in `%LOCALAPPDATA%\Programs\Athanor` and the House in `%LOCALAPPDATA%\Athanor`.
 
-## Pulse
+1. Choose Vault or PostgreSQL. For PostgreSQL, [prepare the database](#prepare-postgresql) first.
+2. Open **1 - Athanor Host** in the Start menu. In PostgreSQL mode, it asks for both connection URLs once.
+3. Open **2 - Pulse Server**. Keep both consoles open.
+4. Open **3 - Open Pulse**.
 
-> **Warning:** Pulse writes to the Host. `/live/chat/say` posts operator chat, and `/live/continuity/write` writes operator-authored memories and paper boats (`gui-prototype/live-routes.json`).
+Press Ctrl+C in each console to stop it. **Change service URLs** replaces the saved URLs.
 
-Start the Bun proxy from the repository root:
+The shortcuts create their own bearer token and ignore your `ATHANOR_*` room, address and token variables.
+Their Vault House and Pulse therefore use only the `study` room.
+To choose rooms or connect a harness, start the Host from PowerShell with a token that you keep:
 
 ```powershell
-bun gui-prototype/serve.ts
+$env:ATHANOR_TOKEN = '<at least 32 printable characters, no spaces>'
+$env:ATHANOR_ROOMS = 'study,garden'
+& "$env:LOCALAPPDATA\Programs\Athanor\athanor.exe" run host
 ```
 
-Open `http://127.0.0.1:4175`.
-`PULSE_PORT` changes the bind port.
-`PULSE_ROOM` sets the default room (`kodo`), and the proxy routes requests to any configured room named in the `X-Athanor-Room` header (`gui-prototype/serve.ts`, `gui-desktop/src/proxy.rs`).
-The proxy reads runtime settings on loopback and keeps the bearer token out of the browser.
-Read [Limitations § Network](./docs/LIMITATIONS.md#6-network) before exposing Pulse beyond loopback.
+In PostgreSQL mode, also set `DATABASE_URL` and `NATS_URL`.
+Omit `ATHANOR_ROOMS` to serve every active room.
 
-## Adapter component operations
+## Prepare PostgreSQL
 
-Install a prebuilt OMP adapter component:
+The Host does not create or migrate its tables.
+Use an empty database whose user can create the `pgcrypto`, `pg_trgm` and `ltree` extensions.
 
-```powershell
-& "$env:ProgramFiles\Solarisael\Athanor\bin\athanor.exe" `
-  install-omp-adapter --source <component-root>
+Run this from the unpacked archive or a source checkout. On Windows, use Git Bash or another Bash shell in a checkout of the same version:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f substrate/schema_v1.sql
+for file in crates/*/sql/install.sql; do
+  psql -X -1 -v ON_ERROR_STOP=1 "$DATABASE_URL" -f "$file" || break
+done
 ```
 
-`<component-root>` must contain `component-manifest.json` and every declared artifact.
-To roll back only the adapter pointer:
+Run [`substrate/schema_v1.sql`](substrate/schema_v1.sql) once only. The `install.sql` files can run again.
 
-```powershell
-& "$env:ProgramFiles\Solarisael\Athanor\bin\athanor.exe" `
-  rollback-omp-adapter [--release-id <releaseId>]
+Then register yourself and your first room:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" <<'SQL'
+INSERT INTO operators(operator_key, display_name) VALUES ('alex', 'Alex');
+INSERT INTO spirits(room, spirit_name, operator_key) VALUES ('study', 'Study', 'alex');
+SQL
 ```
 
-The manager refuses an adapter incompatible with the active native manifest and never changes the native release version.
+Room keys use lowercase words joined by hyphens. `house` and `all` are reserved.
 
-## Existing House and external PostgreSQL mode
+Start NATS with JetStream enabled, authentication, and a loopback address.
+The Host creates its own stream.
 
-> **Warning:** In external PostgreSQL mode, the installer writes `databaseHost: "127.0.0.1"` and `databasePort: 5432`. Host startup probes that loopback port (`crates/athanor-install/src/installer.rs`, `service.rs`). A remote server needs a local loopback tunnel or listener on `127.0.0.1:5432`.
+### Import an existing House
 
-> **Warning:** Setting `operator` on a room changes the default scope of future memory writes to `up`. Historical memories without an operator stay shared, and a configured writer cannot supersede a memory owned by another operator key or no key. An empty operator registry does not disable privacy. The room-state display name and Windows `--operator-principal` remain separate values and never supply this operator key.
+`athanor-import` copies a v0.7 database at migration 51, 52 or 53.
+The target must have the tables above and no rows, so skip the registration step.
+The source is opened read-only, and the copy commits completely or not at all.
 
-An existing House can supply its own PostgreSQL 18 server (with `pgvector` and `pg_trgm`) and topology file via `/EXTERNALDATABASEFILE` and `/HOUSECONFIGFILE` (passed as `--external-database-file` and `--house-config-file`).
-`HouseInstallConfig` accepts exactly five fields (`houseId`, `roomsRoot`, `operatorStateRoot`, `defaultRoom`, `rooms`) and refuses unknown fields such as `hostPort`.
-Each `rooms` item contains `room`, `spirit`, and an optional lowercase `operator` key:
+```sh
+export ATHANOR_IMPORT_SOURCE_URL='postgresql://...'
+export ATHANOR_IMPORT_TARGET_URL='postgresql://...'
+./bin/athanor-import --embedding-model '<model that wrote the stored vectors>' > import-receipt.json
+```
+
+Both database users need permission to run `pg_control_system()`.
+Omit `--embedding-model` if you do not know the model. Search then ignores the imported vectors.
+Before you use the target, repeat the command with `--idempotent` to verify the copy.
+
+## Add or retire a room
+
+In Vault mode, change `ATHANOR_ROOMS` and restart the Host.
+
+In PostgreSQL mode, a running Host opens a new room after this transaction:
+
+```sql
+BEGIN;
+INSERT INTO spirits(room, spirit_name, operator_key) VALUES ('garden', 'Garden', 'alex');
+NOTIFY athanor_spirits;
+COMMIT;
+```
+
+To retire a room, call `spirit_step` with `retire` from that room in OMP. Its records remain.
+A retired room has no connection, so reopen it in SQL:
+
+```sql
+BEGIN;
+UPDATE spirits SET status = 'active', retired_at = NULL WHERE room = 'garden';
+NOTIFY athanor_spirits;
+COMMIT;
+```
+
+`ATHANOR_ROOMS` limits a PostgreSQL Host to the rooms you list. Each one must be active at startup.
+Pulse has its own fixed list: set `PULSE_ROOMS` and restart Pulse.
+
+## Connect a harness
+
+Use a source checkout of the same version for the adapters, and install their dependencies with Bun:
+
+```sh
+bun install --frozen-lockfile
+```
+
+> Do not run this inside the installed `releases` folder. An extra file there fails the release check.
+
+Every adapter reads four variables:
+
+| Variable | Value |
+|---|---|
+| `ATHANOR_URL` | `http://127.0.0.1:4174` |
+| `ATHANOR_TOKEN` | The Host's bearer token |
+| `ATHANOR_ROOM` | One room key |
+| `ATHANOR_OPERATOR` | The room's operator key. Vault ignores it, but it must still be a valid key. |
+
+Set them in the environment that starts the harness. Do not give the harness `DATABASE_URL` or `NATS_URL`.
+
+### OMP
+
+```sh
+omp -e /path/to/the-athanor/adapters/omp/index.ts
+```
+
+The repository pins its OMP types at 19.4.11. See [Usage](USAGE.md#start-a-session) for the first session.
+
+`athanor keeper` can restart OMP in place. Run it from your project folder:
+
+```sh
+athanor keeper --room study --host-url http://127.0.0.1:4174 -- \
+  omp -e /path/to/the-athanor/adapters/omp/index.ts \
+      -e /path/to/the-athanor/installer/keeper-session.ts
+```
+
+Use `/athanor-restart` when OMP is idle. The keeper runs the same command again, so add OMP's own resume option if you want the same conversation.
+Each room accepts one keeper.
+
+### MCP
+
+Configure a stdio server with the four variables:
+
+```sh
+bun /path/to/the-athanor/adapters/house-mcp/src/server.ts
+```
+
+### Google Antigravity
+
+Put a marker named `.athanor-room.json` in the folder that Antigravity opens:
 
 ```json
-{
-  "houseId": "example-house",
-  "roomsRoot": "C:/path/to/rooms",
-  "operatorStateRoot": "C:/path/to/house/state",
-  "defaultRoom": "kintsu",
-  "rooms": [
-    { "room": "kintsu", "spirit": "Kintsu", "operator": "sol" },
-    { "room": "kodo", "spirit": "Kodo", "operator": "sol" }
-  ]
-}
+{ "room": "study" }
 ```
 
-Put the database URL in an ACL-restricted temporary file instead of a command-line argument:
+With the four variables set, run:
+
+```sh
+bun /path/to/the-athanor/adapters/antigravity/src/wire-room.ts /path/to/room
+```
+
+This adds the MCP server and three hooks to the folder's `.agents` configuration and keeps other entries.
+It saves the room key but no credentials, so start Antigravity with the same variables.
+
+## Host settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ATHANOR_BIND` | `127.0.0.1:4174` | Host address. It must be loopback. |
+| `PULSE_PORT` | `4175` | Pulse port on `127.0.0.1` |
+| `ATHANOR_EMBED_URL` | None | Ollama embedding endpoint, HTTPS or loopback HTTP |
+| `ATHANOR_EMBED_MODEL` | None | Set together with the URL |
+| `ATHANOR_EMBED_DIMENSIONS` | `2048` | Vector length |
+| `ATHANOR_EMBED_TIMEOUT_SECS` | `10` | 1 to 120 seconds |
+
+Embeddings are optional and need PostgreSQL mode. Without them, Recall searches words.
+If you change the Host address, set `ATHANOR_URL` for Pulse and the adapters.
+
+## Back up
+
+Stop the Host first. There is no `athanor backup` command.
+
+- **PostgreSQL mode:** run `pg_dump --format=custom` and copy the House's `state` folder.
+- **Vault mode:** copy the House's `vault` and `state` folders.
+
+> In PostgreSQL mode, keep `state/house.key` with the database and restore the House to the same absolute path.
+> Room capabilities depend on both. If either changes, the Host refuses to open its rooms.
+
+## Update
+
+`athanor check-update` compares versions and never installs anything.
+GitHub's latest-release address omits prereleases. For one, pass its API address with `--api-url`:
+
+```sh
+athanor check-update --api-url https://api.github.com/repos/solarisael/the-athanor/releases/tags/v<version>
+```
+
+On Linux, verify and unpack the new archive, make a backup, then run:
+
+```sh
+systemctl --user stop athanor-pulse athanor-host
+athanor update --bundle "$PWD/athanor-<version>-linux-x86_64"
+install -m 0700 athanor-<version>-linux-x86_64/bin/athanor ~/.local/bin/athanor
+athanor doctor
+```
+
+In PostgreSQL mode, run the new archive's `install.sql` loop from [Prepare PostgreSQL](#prepare-postgresql) before you restart.
+Then start both services. Update your adapter checkout to the same version.
+
+On Windows, stop both consoles and run the new setup program. It keeps your storage mode.
+
+## Roll back or recover
+
+Stop the Host and Pulse before you change releases.
+
+| Command | Effect |
+|---|---|
+| `athanor status` | Show the active version, storage mode and install phase |
+| `athanor doctor` | Verify release files and test write access |
+| `athanor rollback` | Return to the release before the last update, once |
+| `athanor recover` | Finish recovery after an interrupted update |
+| `athanor uninstall` | Deactivate the release and keep all data |
+
+`doctor` does not test the Host, PostgreSQL or NATS.
+`rollback` changes program files only. Restore your own backup to undo a database change.
+
+## Uninstall
+
+On Windows, uninstall from Settings. The House data stays in `%LOCALAPPDATA%\Athanor`.
+
+On Linux:
+
+```sh
+systemctl --user disable --now athanor-pulse athanor-host
+athanor uninstall
+rm ~/.config/systemd/user/athanor-{host,pulse}.service ~/.local/bin/athanor
+```
+
+The House folder keeps your data and the old releases. Delete it yourself only when you no longer need them.
+
+## Build from source
+
+Linux needs Git and the Rust version in [`rust-toolchain.toml`](rust-toolchain.toml):
+
+```sh
+bash installer/build-linux-release.sh --version <version> --out /path/to/output
+```
+
+Windows needs PowerShell 7, Git, Rust, MSVC and Inno Setup 6.3 or newer. The output folder must be empty:
 
 ```powershell
-$secret = "$env:TEMP\athanor-external-db.txt"
-Set-Content -NoNewline -Encoding utf8 $secret `
-  'postgresql://athanor:<password>@127.0.0.1:5432/athanor'
-icacls $secret /inheritance:r /grant:r "${env:USERNAME}:(R)"
-.\The-Athanor-<version>-windows-x64.exe `
-  /EXTERNALDATABASEFILE="$secret" `
-  /HOUSECONFIGFILE="$env:TEMP\athanor-house.json"
-Remove-Item $secret -Force
+./installer/build-windows-release.ps1 -Version <version> -Out C:\path\to\output
 ```
 
-When `roomsRoot` is not `D/rooms`, each listed room must already have `.omp/runtime/athanor-house-state.json`.
-External mode creates no managed PostgreSQL data directory, takes a backup, and runs migrations.
-To apply a topology file during a local staged deployment, pass `--house-config-file` to `athanor deploy install` (or `-HouseConfigFile` with `-PreparedRelease` to `substrate/deploy-local.ps1`).
+To try a disposable House without installing it:
 
-## Upgrade, rollback, uninstall, and purge
-
-A newer Windows installer upgrades in order (`crates/athanor-install/src/installer.rs`):
-
-1. Verify the new payload and back up PostgreSQL while healthy.
-2. Stop the service, stage the new version, and switch binaries and pointers.
-3. Run migrations, start the service, and wait for readiness.
-If any step fails, the installer restores the previous pointer and database backup.
-
-> **Warning:** `rollback` restores the pre-upgrade database backup and reverts database changes made after the upgrade.
-
-```powershell
-& "$env:ProgramFiles\Solarisael\Athanor\bin\athanor.exe" rollback
+```sh
+bash scripts/sandbox-house.sh --mode vault
 ```
 
-`rollback` takes an undo backup first, restores `previousVersion` and `rollbackBackup`, and reverts to the newer release if the older release fails readiness.
-
-Windows uninstall stops and removes the service, product binaries, loader entry in `config.yml`, and `client.json`, while keeping all files under `D`.
-A reinstall reuses `runtime.json` and `runtime-secrets.json`.
-
-> **Warning:** `purge` permanently deletes both the installed product and all persistent data under `D`.
-
-Export any rooms and backups you need, then run:
-
-```powershell
-& "$env:ProgramFiles\Solarisael\Athanor\bin\athanor.exe" purge --confirm-data-loss
-```
-
-## Legacy pre-install backup
-
-Before first activation on Windows, the installer checks beside `P` for legacy folders named `solarisael-house`, `athanor-omp`, or `athanor-substrate` (`crates/athanor-install/src/layout.rs`, `installer.rs`).
-If found, it copies a bounded backup (excluding caches) to `D/backups/legacy-preinstall` and writes `imported.json`.
-Legacy folders never run as a runtime fallback.
+It prints the address and token, and deletes everything when you stop it.

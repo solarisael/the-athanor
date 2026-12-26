@@ -1,30 +1,25 @@
 # Agent rules for the-athanor
 
-## Version discipline (Sol's standing rule — HARDENED 2026-08-14)
+## Version discipline (Sol's standing rule)
 
-Do NOT change version numbers on every change. Ordinary fixes and features
-accumulate under `CHANGELOG.md` `[Unreleased]` with no version bump.
+**Agents do not change version strings. Ever.** Not in `package.json`, not in `Cargo.toml`, not in build scripts, not in docs.
+Sol bumps versions himself when *he* decides a release happens.
+An agent's job ends at `[Unreleased]` in `CHANGELOG.md`. Ordinary fixes and features accumulate there with no version bump.
 
-A version string changes only when a release payload is actually built AND
-deployed, and then as the smallest possible step: prefer a sub-patch
-(`0.9.6` → `0.9.6.1`) over a patch bump. Never move the minor version toward
-`1.0` without Sol's explicit say-so. Never use `-rc` suffixes for follow-ups —
-`0.9.x-rc1` sorts *before* `0.9.x` in semver and reads as a downgrade. The
-installer treats versions as opaque strings, so four-segment sub-patches are
-safe.
+The policy Sol follows, so that you do not propose something else:
 
-Doc "current source version" claims track the release train, not each hotfix.
+- A version changes only when a release payload is built AND deployed.
+- It moves by the smallest possible step. Prefer a sub-patch (`0.9.6` → `0.9.6.1`) over a patch bump. The installer treats versions as opaque strings, so four segments are safe.
+- The minor version never moves toward `1.0` without Sol's explicit say-so.
+- A follow-up never takes an `-rc` suffix. `0.9.x-rc1` sorts *before* `0.9.x` in semver and reads as a downgrade.
+- "Current source version" claims in docs track the release train, not each hotfix.
 
-**Agents do not change version strings. Ever.** Not in `package.json`, not in
-`Cargo.toml`, not in build scripts, not in docs. Sol bumps versions himself when *he* decides a
-release happens. An agent's job ends at `[Unreleased]`.
-
-## Lesson queries — execute at each stage
+## Lesson queries: execute at each stage
 
 The `lessons/` folder holds one query file for each stage of the work.
-Each line is a complete argument object for `xd://lessons`.
+Each line is a complete argument object for the `lessons` tool.
 
-| File | Read it |
+| File | Run it |
 |---|---|
 | `lessons/start.jsonl` | at the start of each session, before you read code |
 | `lessons/plan.jsonl` | before the first edit or fanout |
@@ -32,47 +27,39 @@ Each line is a complete argument object for `xd://lessons`.
 | `lessons/prove.jsonl` | before you write a test or report work as done |
 | `lessons/ship.jsonl` | before a commit, push, pull request, issue, or deploy |
 
-Submit every line of a file unchanged, once per task.
-Check that every requested ID returns within its stated family.
-Read every returned body before you start that stage.
-Give workers the complete returned bodies of their stages, inline or through a shared packet.
-Do not skip a batch or replace bodies with bare IDs.
-Stop on failure, invalid JSON, a missing or wrong-family ID, or an incomplete body.
-Recover a cut page without changing the query: [Reading and checking shell pages](docs/LESSONS.md#reading-and-checking-shell-pages).
+1. Submit every line of the file unchanged, once per task.
+2. Check each reply against the line that produced it. `more` must be `false`, and the returned IDs must be exactly the requested IDs.
+3. Read every returned body before you start that stage.
+4. Give workers the complete bodies of their stages, inline or through a shared packet. Bare IDs are not enough.
+
+A reply does not name its family. The `family` in the query is the only record of it, so keep each reply with its query and cite a lesson as family plus ID.
+Stop on a failure, invalid JSON, a missing or extra ID, or an incomplete body. Do not shrink the query to make it pass.
+[House Lessons](docs/LESSONS.md) explains how to recover a cut page and holds the full query contract.
 
 PostgreSQL owns the lesson bodies.
-Apply each lesson when its trigger matches the task.
-Retrieval does not activate parked projects or authorize additional work.
-Read `docs/LESSONS.md` for unavailable references and the query contract.
-Read `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, and `docs/EVIDENCE.md` before implementation.
-Use current owning documentation when historical notes disagree.
+Apply each lesson when its trigger matches the task. Retrieval does not activate parked projects or authorize additional work.
+Query the registry for more task-specific lessons when you need them. If a text query misses, filter by `tag` or `stage`.
 
-Query the registry for additional task-specific lessons when needed.
-Use shape and technology filters when a lexical query misses relevant guidance.
-Preserve the lesson family with each ID.
+## Read before implementation
+
+Read `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, and `docs/EVIDENCE.md`.
+When two documents disagree, follow the one that owns the subject, and check it against the code.
 
 ## State machine contracts
 
-`docs/state-machines/` holds one contract file for each state machine.
-A change to a machine's states, transition writers, or rules updates its file in the same commit.
-Read the machine's file before you change its transitions.
+`docs/state-machines/` holds the contracts for the state machines.
+Read a machine's contract before you change its transitions.
+A change to its states, transition writers, or rules updates the contract in the same commit.
 
-## Main surface (standing, 2026-08-28 — project lesson 462)
+## Main surface
 
-The web client at `gui-prototype/` is the House's main operator surface.
-The parked Godot client moved to the private `solarisael/athanor-godot` repository.
-The release does not ship it. Its rules, including typography, live in that repository's `AGENTS.md`.
+Pulse, the web client in `pulse/`, is the House's main operator surface. `crates/pulse-proxy/` serves it.
 
-## Lessons scopes: runtime vs GUI
+## Recording lessons
 
-Two project scopes, deliberately separate:
+A rule that belongs to this repository is a project lesson with `project: "the-athanor"`.
+That covers the runtime, substrate, delivery, Host, installer, adapters, and Pulse.
+The `the-athanor-gui` project belongs to a different repository. Do not apply its lessons here or record new ones into it from here.
 
-- **`the-athanor`** — runtime, substrate, delivery, Host, installer, adapter
-  rules. Version discipline (lesson 358) lives here. The main-surface
-  direction (lesson 462) also lives here.
-- **`the-athanor-gui`** — Godot client taste: theme, typography, layout, screen
-  contracts. These lessons apply only inside the private `solarisael/athanor-godot`
-  repository, and only when Sol reopens the Godot client.
-
-Record new lessons into the matching scope with the `remember` organ
-(`kind: project-lesson`, `project` as above).
+Record a lesson with the `remember` tool: `kind: "lesson"`, `family: "project"`, the `project` above, and a `slug`, `title`, and `body`.
+A rule that would hold in any repository with the same tools is a `coding` lesson instead.

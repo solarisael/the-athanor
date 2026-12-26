@@ -1,324 +1,193 @@
 # House Lessons
 
-Status: current. Verified against the code at commit `cf940f2`.
+A lesson is a reusable rule. A memory records something that happened. PostgreSQL holds the lessons; a Vault House has none.
 
-Lessons preserve reusable guidance in typed stores. They are not a second name for memories.
+## Choose a family
 
-## Repository query files
-
-The `lessons/` folder contains complete arguments for the `lessons` organ, one file for each stage of the work.
-Each line is one query. PostgreSQL owns the returned bodies.
-
-| File | Stage |
-|---|---|
-| [start.jsonl](../lessons/start.jsonl) | At the start of each session. Where the work runs, lessons first, verification posture. |
-| [plan.jsonl](../lessons/plan.jsonl) | Before the first edit or fanout. Existing behavior, architecture, state, decomposition. |
-| [build.jsonl](../lessons/build.jsonl) | Before you write code. Naming, structure, refusal, language and design rules. |
-| [prove.jsonl](../lessons/prove.jsonl) | Before you write a test or report work as done. Evidence, boundaries, live proof. |
-| [ship.jsonl](../lessons/ship.jsonl) | Before a commit, push, pull request, issue, or deploy. Prose, cleanup, branches. |
-
-1. Read `start.jsonl` at the start of each session.
-2. Read each other file when the work reaches its stage.
-3. Submit every line of a file unchanged to `xd://lessons`, once per task.
-4. Check every requested ID within its stated family.
-5. Read every returned body before you start that stage.
-6. Give workers the complete bodies of their stages, inline or through a shared packet.
-7. Stop if any response fails to parse as one successful page, a requested family/ID is missing, or a body cannot be read in full.
-
-Apply each lesson when its trigger matches the task.
-Retrieval does not reopen parked work or expand the assignment.
-Folder-specific instructions, including the Pulse interaction rules, still apply.
-Read the current roadmap, architecture, and evidence before implementation.
-Historical source gates do not override those documents.
-
-Each line uses the same format as Multistock.
-No Markdown extraction, route selection, or argument construction is required.
-The agent executes these queries; the filenames alone do not start a background service.
-When authoring stage files, keep each line's response below 26,000 bytes and remeasure affected lines whenever a lesson body changes.
-This is a packing rule, not a registry limit or proof that a page arrived whole.
-Keep each family-and-ID pair once in a file. One lesson can be in more than one file.
-The stage is in the file name, not in the line, because `stage` is a filter of the `lessons` organ.
-
-The five stage files hold 267 distinct lessons across `lessons/*.jsonl`.
-They leave out 9 lessons that do not apply to this repository:
-
-- Project lessons 70, 130, and 338 and coding lesson 98 describe code or a Windows host that no longer exist.
-- Project lesson 76 records an event, not a rule.
-- Coding lessons 165, 166, 167, and 331 belong to the Godot client in `solarisael/athanor-godot`.
-
-These lessons stay in PostgreSQL.
-
-Coding lessons 161, 162, and 463 were already unavailable.
-The earlier map records approved replacement guidance in 215, 257, and 260.
-The cutover also finds no coding records for 216, 341, or 375.
-Those references concern disposable transition data and the parked Godot client.
-They remain unresolved and do not appear in executable queries.
-If work requires their missing guidance, stop and resolve that prerequisite.
-The [historical map](./history/2026-10-14-lesson-map.md) preserves the previous routes and source gates.
-
-### Reading and checking shell pages
-
-A shell display is a preview, not a JSON document. If only the display cut a line, read the indicated artifact in `:raw:N-M` ranges.
-When there are two notices, the outer display artifact can contain stdout that was **already cut** by the command.
-If the pipe, redirected file, or recovered artifact does not parse as one successful page with the requested family and IDs, stop.
-In OMP eval, fetch the **same** argument: `const {text} = await tool.lessons(JSON.parse(line))`.
-Parse `text` there, check the family and IDs again, and save `text` directly to a `local://` file to read the bodies in raw ranges.
-Do not lower the limit or split the query. If you cannot recover all the bodies, report the file and line; do not start the stage.
-
-To audit the stage files, run this from the repository root **in OMP's Bash tool**, not in a child `/bin/bash` or an eval cell:
-
-```bash
-. scripts/check-lesson-pages.sh > local://lesson-shell.sha256
-```
-
-The check submits each line unchanged, parses the redirected bytes, and refuses a failed page, mismatched family or IDs, an empty body, or a repeated family/ID pair within a file.
-A shortened but nonempty body can pass those checks. Each success records `file:line` and the SHA-256 of the **entire stdout**. To check the body bytes too, compare with the programmatic path from the same root and unchanged registry, in OMP's JS eval:
-
-```js
-await sh("set -o pipefail; . scripts/check-lesson-pages.sh | cmp local://lesson-shell.sha256 -")
-```
-
-Require both commands to succeed. The eval path alone does not test the Bash tool, and the receipts do not replace reading the bodies.
-
-**Upstream ([#81](https://github.com/solarisael/the-athanor/issues/81)):** OMP 19.4.0's [`BashTool.#shellCommands`](https://github.com/can1357/oh-my-pi/blob/b28a3d938dfc2dc51a94c4e068e7f5041f77379a/packages/coding-agent/src/tools/bash.ts#L1175-L1181) omits `programmatic: true` on the inner call. `wrappedExecute` spills and decorates the result, then `renderToolResult` writes the preview to stdout with status 0. Set the flag on the inner call; leave the outer display limit alone.
-**Reproduce:** `git show 9f53390:lessons/plan.jsonl` restores the original queries. On line 1, the pipe and redirect each received 40,787 bytes and `jq` failed on line 319; direct eval returned 75,324 valid JSON bytes. Pass the saved JSONL path to the checker without repacking it.
-
-## First parent edit
-
-A House parent checks the destination of an `edit` or `write`, even when its session starts outside the checkout.
-The first proposal for a project with a `lessons/` directory changes no files.
-The adapter reads the `start`, `plan`, and `build` pages and adds the complete packet to the next model request.
-Retry the proposal after reading the packet.
-If the outgoing request lacks the complete text, the retry cannot change the file.
-Each checkout needs its own delivery. A new conversation or a restart needs a new delivery.
-This check does not monitor shell commands.
-
-## Worker context
-
-Use OMP's native `task` to start a worker. OMP resolves the project from the worker's working directory using the same finder as lesson evaluation. See [Familiar role lessons](#familiar-role-lessons) and [task notebooks](../USAGE.md#work-with-task-notebooks).
-
-## Choose the store
-
-| Kind | Use it for | Required boundary |
+| Family | Use it for | Extra field |
 |---|---|---|
-| `coding-lesson` | Transferable engineering or process rules | Should remain correct in another repository using the same tools |
-| `project-lesson` | Rules, constraints, and decisions owned by one project | Requires a stable project key |
-| `writing-lesson` | Durable prose, register, voice, and taste rules | Describes when the preference should shape writing |
-| `design-lesson` | Reusable design-system taste and rationale | Names the design system whose catalogue entries the rule governs |
-| `audio-lesson` | Reusable speech and audio-pipeline rules | Names the pipeline condition and observable result |
-| `memory` | An event, decision, realization, or thing that happened | Preserves retrieval-bearing context rather than an abstract rule |
+| `coding` | Engineering and process rules that hold in any repository | Optional `tags` |
+| `project` | Rules that are true because of one project | Required `project` |
+| `writing` | Prose, voice and register | None |
+| `design` | Design-system taste and the reasons for it | None |
+| `audio` | Speech and audio pipeline rules | Required `stage` |
 
-Use this test:
+Ask these questions in order:
 
-- "Would this still be correct in another repository using the same tools?" -> coding lesson.
-- "Is this true because of this repository's architecture, client, deployment, naming, or history?" -> project lesson.
-- "Did this happen?" -> memory.
+1. Did this happen once? Save a memory.
+2. Is it true only because of this project? Save a project lesson.
+3. Would it still be right in another repository with the same tools? Save a coding lesson.
 
-## Coding lesson contract
+Design tokens, components and contracts belong in `design_doc_write`. A design lesson explains when and why to apply them.
 
-Write coding lessons through `remember` with `kind: "coding-lesson"`.
+## Write a lesson
+
+Use `remember` with `kind: "lesson"`:
+
+```json
+{
+  "kind": "lesson",
+  "family": "coding",
+  "slug": "verify-extracted-archive",
+  "title": "Verify the extracted archive",
+  "body": "When packaging changes, build the archive, extract it into a clean directory and run the documented command there. Reading the build script does not prove the layout.",
+  "tags": ["release", "archive"]
+}
+```
+
+Put the trigger, the action, the reason and the proof in the body. There are no separate fields for them. A title can have 200 characters and a body 16,384.
+
+- New lessons belong to the current room. `remember` cannot write a lesson to the commons.
+- The slug identifies a lesson within its family and room. Writing the same slug again replaces the title and body and keeps the trigger. A project lesson cannot take a slug that another project uses.
+- To import a skill or guide, split it into single rules, drop outdated ones and search for duplicates first. Keep the source file when its exact wording matters.
+
+## Find lessons
+
+`lessons` searches one family across the current room and the House commons:
+
+```json
+{ "family": "project", "project": "the-athanor", "query": "release archive" }
+```
+
+| Argument | Effect |
+|---|---|
+| `query` | English full-text search over title and body, best match first |
+| `ids` | Exact lessons. A project query can then omit `project` |
+| `project`, `tag`, `stage` | Exact filters |
+| `trigger_only` | Only lessons with an armed trigger |
+| `limit`, `offset` | Page size and position |
+
+`limit` defaults to 12, or to all requested lessons when you pass `ids`. You can set any limit from 1 to 65,535. When `more` is true, raise `offset` by the number of lessons returned.
+
+The reply has this shape. It does not repeat the family you asked for:
+
+```json
+{ "type": "commons", "action": "lessons_query", "lessons": [], "more": false }
+```
+
+Each lesson has its `id`, `scope`, `slug`, `title`, `body` and `tags`, plus `project`, `stage` and `trigger` when set. A missing ID is not an error, so compare the returned IDs with your request.
+
+## Change or delete a lesson
+
+`update_lesson` needs the family, ID and exact current title. The title check stops an edit based on an old copy.
+
+```json
+{
+  "target": { "family": "coding", "id": 123, "expected_title": "Current title" },
+  "patch": { "body": "The corrected rule." }
+}
+```
+
+A patch can change `title`, `body`, `tags` and `trigger`. Omitted fields stay the same. `tags` and `trigger` are replaced whole.
+
+| Lesson | Read | Update | Delete |
+|---|---|---|---|
+| This room's | Yes | Yes | Yes, if it never fired |
+| Commons (`scope: "house"`) | Yes | Yes | No |
+| Another room's | No | No | No |
+
+An edit to a commons lesson affects every room. `delete_lesson` takes `family`, `id` and `expected_title` and cannot be undone. A lesson that has fired keeps its history, so disarm it instead.
+
+## Automatic delivery in OMP
+
+OMP checks new text against armed lessons in the room and the commons. It checks `write`, `edit`, `ast_edit`, `bash` and `eval` calls before they run, and the main agent's final answers after they are written.
+
+- `block` stops the tool call and shows the lesson. In a final answer it can only show a warning.
+- `remind` shows the lesson and lets the call continue.
+
+Arm a lesson with `update_lesson`:
+
+```json
+{
+  "target": { "family": "coding", "id": 123, "expected_title": "Current title" },
+  "patch": {
+    "trigger": {
+      "condition": ["\\bTODO\\b"],
+      "trigger_scope": [{ "named_tool_path": { "tool": "edit", "glob": "**/*.{ts,tsx}" } }],
+      "urgency": "remind",
+      "repeat_cooldown_secs": 3600
+    }
+  }
+}
+```
 
 | Field | Meaning |
 |---|---|
-| `title` | Stable, short lesson name |
-| `body` | The action, boundary, and reason |
-| `shape` | Compact retrieval taxonomy such as `process`, `testing`, `naming`, `tooling`, `security`, or `refusal` |
-| `scope` | `"house"` or the caller's room key; omitted scope defaults to `"house"`. `"shared"` is refused (`crates/hearth/src/remember.rs:326-335`). |
-| `project` | Optional project label or provenance; it does not make a coding lesson project-exclusive |
-| `proofPattern` | Observable evidence that the rule was followed |
-| `triggerContext` | The operation, uncertainty, or decision boundary used to retrieve the lesson |
-| `voice` | Optional originating craft voice; not model selection |
-| `tags` | A few specific technologies, operations, or failure modes |
+| `condition` | Rust regular expressions. Any match fires |
+| `ast_condition` | ast-grep patterns for Rust, TypeScript, TSX, JavaScript or Python |
+| `trigger_scope` | `"text"`, `"tool"`, `{"named_tool": "bash"}` or the path form above. Empty means everywhere |
+| `language_keys` | Limits tool checks to languages such as `rust` or `typescript` |
+| `urgency` | `block` or `remind`. **The default is `block`** |
+| `repeat_cooldown_secs` | Time before a reminder can repeat in a session. Without it, a reminder appears once per session |
 
-Example:
+A cooldown never lets a repeated `block` through. To disarm a lesson, send `"trigger": {}`.
 
-```json
-{
-  "title": "Verify archive layout from the extracted artifact",
-  "body": "A bundle is not verified by inspecting its build script. Build it, extract it into a clean temporary directory, and invoke the documented command from the documented working directory.",
-  "kind": "coding-lesson",
-  "shape": "testing",
-  "scope": "house",
-  "project": "the-athanor",
-  "proofPattern": "The generated archive is extracted; required paths are asserted; the documented verifier exits successfully from the adapter directory.",
-  "triggerContext": "Changing packaging, installers, archive layout, or release instructions.",
-  "tags": ["release", "archive", "installer", "artifact"]
-}
-```
+Project lessons fire only for their own project. OMP takes the project from the file or directory the call names, in this order:
 
-## Project lesson contract
+1. the `ATHANOR_PROJECT` variable;
+2. a slug in a `.athanor-project` file;
+3. the repository name.
 
-A project lesson belongs to one project rather than transferable craft. Write it through `remember` with `kind: "project-lesson"` and a stable `project` key.
-
-Example:
-
-```json
-{
-  "title": "Preserve legacy validation boundaries",
-  "body": "Treat uncertain legacy behavior as a validation question against the existing systems and their data. Do not invent compatibility rules from table names.",
-  "kind": "project-lesson",
-  "project": "example-project",
-  "proofPattern": "The implementation or decision cites observed legacy behavior, data, or an explicit stakeholder answer.",
-  "triggerContext": "Inferring behavior while adapting a legacy flow.",
-  "tags": ["legacy", "validation"]
-}
-```
-
-A coding lesson with `project` set remains a coding lesson. The project label improves provenance and general recall; it does not convert a global craft rule into a project-only constraint.
-
-## Writing, design, and audio lessons
-
-Writing lessons preserve a specific prose decision and its retrieval context. Avoid vague instructions such as "write better." Name the register, sentence behavior, humor mechanism, or prohibited shape.
-
-Design lessons preserve reusable design-system taste: why a token, component, contract, or guideline is shaped the way it is, and when the rule should govern new work. Bind each one to a named design system. The catalogue itself is read through the `design_doc` organ and written through `design_doc_write`; a design lesson refers to those entries rather than replacing them.
-
-Audio lessons preserve reusable pipeline behavior such as model choice, preprocessing, pronunciation, pacing, loudness, or export boundaries. Include the observable audio property that proves the rule.
-
-## Importing skills and workspaces
-
-The Athanor can absorb `SKILL.md` files, agent rules, postmortems, snippets, governance, and framework notes. Import the semantics, not the file count.
-
-For each source rule, determine:
-
-1. when it applies and should be retrieved;
-2. what the agent should do or avoid;
-3. what evidence proves compliance;
-4. whether it is transferable, room-specific, or project-bound;
-5. which original source remains authoritative.
-
-A good import prompt is:
-
-> Read these skill and governance files. Extract only rules that still apply to the current tools and environment. Split compound instructions into independently retrievable lessons, preserve important boundaries, reject obsolete or contradictory advice, and show the proposed lessons, projects, scopes, retrieval contexts, proof patterns, and sources before storing them.
-
-Import in bounded batches. Deduplicate by meaning, preserve source provenance, and test representative retrieval before continuing. A smaller set of atomic lessons retrieves better than copied documents with overlapping language.
-
-Generic workspace import profiles can map:
-
-- governance to project lessons and policies;
-- reusable methods to canonical skills or coding lessons;
-- project-specific conventions to project lessons;
-- living facts to typed source documents and memories;
-- deliverables to authoritative artifacts;
-- local, temporary, or archived material to exclusion rules.
-
-The original source remains available for exact evidence unless the operator performs a verified authority cutover.
-
-## Retrieve and enforce lessons
-
-Use the `lessons` organ when durable guidance matters to the current decision. Apply the smallest useful filter for the task.
-
-### Clean-core checks in OMP
-
-OMP checks the proposed text before an edit, write or shell command. PostgreSQL matches the room and House lessons against the tool, file and project. A matching `block` stops the tool and shows the lesson number, title and text. A `remind` notice does not stop the tool. A session cooldown suppresses repeat notices and ledger rows, not blocks.
-
-The file determines the project, even when OMP starts in another directory. Use a single project slug in `.athanor-project` to override the repository name. `ATHANOR_PROJECT` takes precedence. Start a new session after you change a project marker.
-
-The guard is not an access control. Vault has no lesson ledger. If the Host cannot answer, the tool can still run. The checks use public OMP hooks and do not change OMP's internal rule manager.
-
-### Legacy automatic delivery in OMP
-
-The Host reads the lesson registry for each turn (`crates/host/src/server/context_session/delivery.rs:1-166`).
-Manual queries still find lessons outside the current mode.
-
-Presence receives `"lessons": []` (`crates/host/src/server/context_session/assembly.rs:582`).
-Pinned and contextual lesson directives are no longer injected into Presence.
-Instead, `LessonPlan` emits native OMP TTSR guard `rules` only, built from lessons carrying the `ttsr-approved` tag.
-
-Use one or more exact mode tags to bind a guard to specific Recall modes:
-
-| Tag | Resolved mode |
-|---|---|
-| `recall-mode:work` | Magus |
-| `recall-mode:conversation` | Bard |
-| `recall-mode:mixed` | Paladin |
-| `recall-mode:quiet` | Rogue |
-
-An unknown `recall-mode:` value excludes the lesson and produces a warning.
-
-Mode filtering follows these exact rules (`delivery.rs:107-166`):
-
-- **`Conversation` and `Quiet`**: disarm all engineering-family (`coding`, `project`, `design`) triggers and all untagged (`modes.is_empty()`) triggers. Only non-engineering triggers explicitly tagged for that mode stay armed.
-- **`Mixed`**: keeps engineering-family triggers only on `tool` and `tool:*` scopes and strips `text` scopes so prose conversation is not interrupted. An engineering trigger with no remaining tool scope is dropped.
-- **`Work`**: admits untagged triggers and `recall-mode:work` triggers across all declared scopes.
-
-Workers stop after planning and receive native guards for the resolved mode; their role lessons remain separate.
-When a parent resolves `Auto` mode differently during preparation, `LessonPlan::corrected_rules` updates the active rules for that turn.
-
-### Tool scopes in clean-core
-
-`update_lesson` accepts `text`, `tool`, `{"named_tool":"worker_notebook_append"}` and
-`{"named_tool_path":{"tool":"edit","glob":"**/*.{ts,tsx,wgsl}"}}` in `trigger_scope`.
-A path scope requires both the exact tool name and a matching path. A missing
-path never matches it. Windows separators are normalized to `/` for matching.
-If `language_keys` is set, the file must also match one of those keys.
-A new extension filter does not install an AST grammar.
-
-### Legacy native guards
-
-Trigger fields are reviewed TTSR authoring data. A lesson enters native OMP enforcement only when its tags include `ttsr-approved`.
-
-The Athanor adapter loads approved rules into the active native `TtsrManager`. OMP owns matching, interruption, reminder injection, and retry.
-
-Use OMP `/omfg <complaint>` to author a new guard from an observed offense. Review positive and ordinary negative examples before approval.
+The check is a guide, not access control. If the Host does not answer in five seconds, OMP shows a warning and the call continues. Quiet Recall mode turns off all lesson checks, including blocks. MCP and Antigravity do not run them, so query `lessons` there.
 
 ## Familiar role lessons
 
-OMP passes the subagent definition name to `prepare_context`. Every subagent gets `familiar-role:shared` coding lessons. The names below also select a specialist tag. `scout`, `smol-scout`, `executor`, `smol-executor`, `tester`, `verifier` and `builder` work as role names. Other names, including room clones, select only the shared coding tag. Matching ignores ASCII case and surrounding whitespace.
+An OMP subagent receives lessons instead of the room's memories and past conversation. OMP sends the subagent's name and project to `prepare_context`, which selects:
 
-| Role tag | Familiars |
+- coding lessons tagged `familiar-role:shared`, for every subagent;
+- coding lessons with the tag for its role;
+- project lessons, when OMP finds a project.
+
+| Role tag | Subagent names |
 |---|---|
-| `familiar-role:scout` | `cisma-kitten`, `faro-dragonling`, `caliper-fledgling` |
-| `familiar-role:executor` | `sutura-kitten`, `talha-dragonling`, `kerf-fledgling` |
-| `familiar-role:tester` | `tempera-kitten`, `crisol-dragonling`, `burr-fledgling` |
-| `familiar-role:verifier` | `prumo-kitten`, `fiel-dragonling`, `plumb-fledgling` |
-| `familiar-role:builder` | `forja-kitten`, `lavra-dragonling` |
-| Shared tag only (dynamic) | `<room>-kitten` or `<room>-fledgling` for any valid `RoomKey` |
+| `familiar-role:scout` | `scout`, `smol-scout`, `cisma-kitten`, `faro-dragonling`, `caliper-fledgling` |
+| `familiar-role:executor` | `executor`, `smol-executor`, `sutura-kitten`, `talha-dragonling`, `kerf-fledgling` |
+| `familiar-role:tester` | `tester`, `tempera-kitten`, `crisol-dragonling`, `burr-fledgling` |
+| `familiar-role:verifier` | `verifier`, `prumo-kitten`, `fiel-dragonling`, `plumb-fledgling` |
+| `familiar-role:builder` | `builder`, `forja-kitten`, `lavra-dragonling` |
 
-Put these tags on coding lessons in the room or the commons. When OMP finds a project, its project lessons join the selection. The Host interleaves these groups and includes whole lessons with IDs within the byte budget. It does not add personal memories or archived turns. Quiet mode, Vault, and an empty selection give the worker no context, not a failed wake.
+Any other name gets the shared and project lessons. The Host takes lessons from each group in turn and includes only whole lessons that fit. OMP allows 8,192 bytes, so keep role lessons short. Quiet mode, Vault and an empty selection add nothing, and the subagent still starts.
 
-This table is a routing index only. The lesson bodies stay in PostgreSQL.
+For work that spans several passes, a room and its subagents can share a notebook through `worker_notebook_append` and `worker_notebook_read`. It is optional and needs PostgreSQL.
 
-| Tag | Lesson IDs (2026-10-14) |
+## Repository lesson files
+
+This repository keeps one query file for each stage of work:
+
+| File | Read it |
 |---|---|
-| `familiar-role:shared` | 175, 468, 558, 562 |
-| `familiar-role:scout` | 203, 204, 556 |
-| `familiar-role:executor` | 557 |
-| `familiar-role:tester` | 155, 215, 560, 561 |
-| `familiar-role:verifier` | 561, 563, 564 |
-| `familiar-role:builder` | 215, 559 |
+| [start.jsonl](../lessons/start.jsonl) | At the start of a session |
+| [plan.jsonl](../lessons/plan.jsonl) | Before the first edit or fanout |
+| [build.jsonl](../lessons/build.jsonl) | Before you write code |
+| [prove.jsonl](../lessons/prove.jsonl) | Before you write a test or report work as done |
+| [ship.jsonl](../lessons/ship.jsonl) | Before a commit, push, pull request, issue or deploy |
 
-## Updating lessons
+Each line holds the complete arguments for one `lessons` call, with a `family` and its `ids`.
 
-`update_lesson` revises one coding, project, writing, or design lesson in place. `audio-lesson` is not yet supported by `update_lesson`.
+1. Submit each line unchanged, once per task.
+2. Check that every requested ID came back.
+3. Read every body before you start the stage.
+4. Give workers the full bodies for their stages, not only the IDs.
 
-The request envelope is `{ kind, id, expectedTitle, patch }`. The guard requires:
+Stop if a call fails or an ID is missing. A lesson applies when its trigger matches the task; reading it does not widen the assignment.
 
-- the exact lesson kind and numeric ID;
-- the exact current title in `expectedTitle`;
-- at least one explicit replacement field inside `patch`.
+When you edit a file, list each family and ID pair once. A lesson can appear in more than one file. Split a line if its reply is too large to read whole.
 
-Omitted patch fields remain unchanged. The row ID remains stable. The Host applies changes on the next new turn.
+### Reading and checking shell pages
 
-Coding and project lessons accept `project`. Use `clearProject: true` to write SQL `NULL`. The fields are mutually exclusive.
+OMP can shorten long shell output. If a reply is cut, open the saved output that the notice names. If that copy is not complete JSON either, run the same line through OMP's JavaScript eval, where `line` holds the text of that line:
 
-Update a lesson when its rule keeps the same identity but its wording or typed metadata changes. Cross-store fields are refused.
+```js
+const { text } = await tool.lessons(JSON.parse(line));
+await write("local://lessons.json", text);
+```
 
-## Deleting lessons
+Read the saved file in ranges. Do not lower the limit or drop IDs to make a reply fit.
 
-`delete_lesson` permanently deletes exactly one coding, project, writing, or design lesson. `audio-lesson` is not yet supported by `delete_lesson`. It requires the numeric ID and exact current title.
+To check all the files, run this from the repository root in OMP's Bash tool:
 
-Use deletion for an obsolete rule that should no longer remain recoverable in the active lesson store. For consolidation, update and verify the surviving lesson first, then delete the redundant row.
+```bash
+. scripts/check-lesson-pages.sh
+```
 
-Deletion is not a bulk-cleanup mechanism.
-
-## Verifying an import
-
-After importing lessons:
-
-1. Retrieve several distinctive shapes.
-2. Retrieve project names and exact lesson titles.
-3. Confirm `house` and room scopes.
-4. Confirm project-only constraints did not become global craft.
-5. Inspect proof patterns and trigger contexts.
-6. Confirm copied prose became actionable atomic rules.
-7. Confirm the original source path remains available where exact evidence matters.
+`scripts/check-lesson-pages.sh` fails on an incomplete reply, a missing ID, an empty body or a repeated pair in one file. It prints a SHA-256 digest for each line that passes. It does not replace reading the lessons.

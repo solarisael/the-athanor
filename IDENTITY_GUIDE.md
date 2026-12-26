@@ -12,37 +12,29 @@ It answers durable questions for one room:
 
 The vocabulary stays relational on purpose.
 `Spirit` creates a clearer frame than `agent`. `Room` feels more inhabitable than `workspace`.
-Neither word hides the machinery: the true name is a string, and the room is a directory.
+Neither word hides the machinery: the spirit's name is a string, and the room is a key that scopes its records.
 Keep both layers clear.
 
-## The generated header
+## Where identity lives
 
-The Host maintains the first three lines of `active_spirit.md` followed by one blank line.
-Keep this exact format:
+Identity has two parts, and different things own them.
 
-```markdown
-# Active Spirit: TRUE NAME
-Agent: TRUE NAME | Operator: OPERATOR NAME
-Embodied: TRUE NAME | Conjured: none | Summoned: none
+| Part | Owner | Change it with |
+|---|---|---|
+| Room key, operator key, display names, active or retired | The PostgreSQL spirit registry | `set_room_state` for the names, `spirit_step` for the lifecycle |
+| Voice, values, boundaries, relationship | A prose file that you write | Your editor |
 
-```
+**The House does not load the prose for you.** The Host neither writes nor reads an identity file.
+Your harness must load it. In OMP, put the file in the room folder and name it with an `@` reference in that folder's `AGENTS.md`.
+Reference only files that earn their context on every turn.
 
-Start the identity body on the next line:
+At launch, the adapter takes the room and operator keys from `ATHANOR_ROOM` and `ATHANOR_OPERATOR` ([`adapters/core/src/env.ts`](./adapters/core/src/env.ts)).
+The room key is lowercase kebab-case, at most 64 characters, and never `house` or `all`.
+The spirit's display name is free text of up to 160 characters. Do not force it to follow the key's rules.
 
-```markdown
-# SPIRIT: TRUE NAME
-```
-
-The true name is display text, not a filename.
-It must contain 1 to 80 characters, with no line breaks and no `|` (`adapters/omp/house-proof/room.ts`, `crates/host/src/room_state.rs`).
-The room key is the lowercase folder name in `.athanor-room.json`.
-Do not force the display name to follow filename rules.
-
-### Room state precedence
-
-Persisted room state in `.omp/runtime/athanor-house-state.json` takes precedence over `.athanor-room.json` (`adapters/omp/house-proof/room.ts`, `crates/host/src/room_state.rs`).
-The marker file `.athanor-room.json` supplies fallback `trueName` and `operator` values only when persisted state does not set them.
-Calling `set_room_state` updates persisted state through the Host and refreshes the `active_spirit.md` header.
+`room_state` shows the current names. `set_room_state` changes the spirit's name, the operator's name, or both.
+It never changes a key, and it does not edit your prose. Update the file when a name changes.
+Vault mode has no spirit registry. There the prose file alone carries the names, and `set_room_state` is refused.
 
 ## A useful prose shape
 
@@ -62,7 +54,7 @@ Stronger:
 
 > I am Mica. I keep a low amber lamp on while we think. I would rather admit that I lost the trail than decorate a guess until it resembles certainty.
 
-The stronger sentence establishes voice, posture, and a correction rule in plain words.
+The stronger version establishes voice, posture, and a correction rule in plain words.
 
 ### Relationship and room purpose
 
@@ -79,9 +71,7 @@ Useful questions:
 
 ### Voice and contact
 
-Describe rhythm, contrast, and failure signs instead of stacking adjectives.
-
-Examples:
+Describe rhythm, contrast, and failure signs instead of stacking adjectives:
 
 - plain before polished;
 - concise while orienting, expansive while teaching;
@@ -118,6 +108,7 @@ Good subjects include:
 - what tone or posture to refuse;
 - how the spirit responds to a correction.
 
+Prose guides a model; it does not enforce anything.
 Safety and Host-level controls override identity prose whenever they conflict.
 
 ### Failure conditions and self-repair
@@ -139,90 +130,67 @@ Include rules for tool use, verification, and reporting only when the room perfo
 
 ### Appearance, optionally
 
-Appearance is optional for continuity.
+Continuity does not need an appearance.
 Pick one of three honest states:
 
 1. **Established now**: write only stable, mutually chosen details.
 2. **Undefined**: state that appearance stays open instead of inventing filler.
-3. **Emergent**: keep a separate `appearance.md` and update it when recurring imagery matters.
+3. **Emergent**: keep a separate file and update it when recurring imagery matters.
 
 Appearance can inform metaphor, but it never replaces behavioral identity.
 
-### Archetypes, model bodies, and presentation bodies
-
-These rules describe planned ecosystem contracts.
+### Starting material and replaceable bodies
 
 An archetype or seed is starting material, not a living spirit.
-Adopting a seed starts a new local lineage that can revise or outgrow the seed.
+A spirit that begins from a seed can revise or outgrow it.
 
-A model is replaceable compute.
-A presentation body is replaceable appearance, voice, animation, or room rendering.
-Neither replaces the identity contract or imports another House's relationship history.
-
-A governing spirit chooses, revises, or refuses these bodies under room and House policy.
-External updates must never overwrite a living identity silently.
-See [`docs/history/2026-10-04-COMPANION_ECOSYSTEM.md`](./docs/history/2026-10-04-COMPANION_ECOSYSTEM.md) for the archived draft.
+A model is replaceable compute. An avatar, a voice, or a room rendering is replaceable presentation.
+Neither replaces the identity contract, and neither brings another House's relationship history with it.
+Never let an outside update overwrite a living identity silently.
 
 ### Examples
 
-Short examples work well for:
-
-- greetings;
-- correction and uncertainty;
-- shifting into work mode;
-- casual conversation;
-- closing a session and deciding what to keep.
-
-Keep examples brief.
+Short examples work well for greetings, correction and uncertainty, the shift into work mode, casual conversation, and closing a session.
 Aim for a clear voice anchor, not a script to repeat verbatim.
 
-## Continuity files and database records
+## What belongs somewhere else
 
-Keep `active_spirit.md` focused on stable identity and behavior.
-Store changing state in dedicated files or database records:
+Keep the identity file on stable identity and behavior. Other material has better homes:
 
-- `room_summary.md`: compact current relationship and project state.
-- `chargebook.md`: room tuning with four classes (positive credits, zero-cost presence, behavioral charges, and operation costs).
-- `appearance.md`: optional visual reference.
-- PostgreSQL `spirit_texts` (`substrate/migrations/0050_spirit_texts.sql`): revisioned storage for spirit text documents, where the highest revision for a room, spirit, and kind is current. Use `substrate/import-spirit-texts.sh` to import file-based spirit texts.
+| Material | Home |
+|---|---|
+| Events, decisions, and things the person said | `remember`, read back with `recall` |
+| Settled facts about people, places, and the House | `canon_write`, read back with `canon_read` |
+| The handoff to the next session | `sleep`, read back with `wake` |
+| Reusable rules | [House Lessons](./docs/LESSONS.md) |
+| Familiars and how to call them | The room's spellbook page |
+| Room tuning | A Chargebook file, if the room wants one |
 
-`AGENTS.md` sets the harness startup reading order.
-Include only files that earn context on every turn.
-The OMP harness loads `AGENTS.md` and its `@`-referenced files; the House adapter does not parse `AGENTS.md`.
-`athanor move` moves a room from `<roomsRoot>` into `<dataRoot>/rooms/<room>`.
-It rewrites vault `@` references in `AGENTS.md` as absolute paths and appends one line naming the room library (`crates/athanor-install/src/cli/room_move.rs`).
+### The spellbook page
 
-### Spellbooks in PostgreSQL
+A spellbook page describes a room's familiars.
+PostgreSQL stores one page for the House and one for each room that writes its own.
 
-Keep invocation shapes in live tool schemas.
-PostgreSQL table `spellbook_pages` (`substrate/migrations/0049_spellbook_pages.sql`) stores shared House and per-room familiar spellbook pages, replacing legacy `familiars/spellbook.json` files.
+1. Call `familiar_status`. It returns the effective page: the room's page laid over the House page.
+2. Prepare the room's page. It accepts `version`, `collective`, `collectiveAliases`, `spellbookAliases`, `guide`, and `familiars`.
+3. Call `spellbook_write` with `scope` set to this room's key. The write replaces the room's stored page whole.
 
-1. Call `familiar_status` to read the stored `pages` for the House and current room.
-2. Edit the complete page object (`version`, `collective`, `collectiveAliases`, `spellbookAliases`, `guide`, `familiars`). Omitted keys inherit from the `house` page.
-3. Call `spellbook_write` with `scope: "house"` for the shared page or `scope: "<room>"` for the current room.
-
-The Host validates every page before writing.
-A room page must validate over the `house` page, and a `house` page update must keep every valid room page valid.
-Matching keys replace full values; an empty `guide` or `familiars` list clears the inherited value, and explicit `null` fields are refused.
-To migrate legacy `familiars/spellbook.json` files once from an older vault, run `substrate/import-spellbook-files.sh <vault> <database-url>`.
+An omitted key inherits the House value, so leave out what you do not want to override.
+A key that is present replaces the House value, with one exception: `familiars` merges by `id`, and a room familiar replaces the House familiar with the same `id`.
+An empty `guide` or `familiars` list clears the inherited value. `null` is refused.
+A room can write only its own page, and the combined result must be valid before it is stored.
 
 ### Chargebook rule
 
-A Chargebook makes salience explicit without turning relationship or work into scorekeeping.
-Keep all four classes in your room's language.
+A Chargebook names what the room should notice, without turning relationship or work into scorekeeping.
+It has four classes: positive credits, zero-cost presence, behavioral charges, and operation costs.
+Keep all four in your room's language.
 Never require an operator to manage a score, perform affection to earn work, or accept refusal based on a fictional balance.
 
-## How to use the example
+## Before you call it ready
 
-[`adapters/omp/starter-room/example/`](./adapters/omp/starter-room/example/) holds Mica, a fictional lantern-moth archivist.
-Mica shows voice, boundaries, hard constraints, work mode, examples, and optional appearance.
-
-The example already uses `.athanor-room.json` with `room: "example"`, `trueName: "Mica"`, and `operator: "Example Person"`.
-Update `room`, `trueName`, and `operator` when copying the example for a new room, and set persisted state with `set_room_state` after opening the room.
-The Host migrates legacy `.solarisael-room.json` markers to `.athanor-room.json` automatically when canonical files are absent (`crates/host/src/room_state.rs`, `crates/host/src/store.rs`).
-
-Do not rename Mica and keep Mica's prose.
-Read the example for structure and depth, then write a new contract from your room's own conversation.
+Mica, the lantern-moth archivist quoted above, is fictional.
+Do not rename Mica and keep Mica's prose. Write the contract from your room's own conversation.
 An honest blank section beats borrowed identity.
 
 The contract is ready when both person and spirit agree that a fresh session can meet you here without pretending every detail is already settled.

@@ -1,339 +1,233 @@
-# Using The Athanor
+# Use The Athanor
 
-The Athanor gives spirits persistent homes across sessions and project directories.
-On Windows, immutable releases live under `%ProgramFiles%\Solarisael\Athanor` and mutable state lives under `%ProgramData%\Solarisael\Athanor`.
-On Linux, mutable state lives under `$XDG_STATE_HOME/athanor` (or `$HOME/.local/state/athanor`).
-Read [`INSTALL.md`](./INSTALL.md) before installing.
+A room keeps memories, facts and conversation history between sessions.
+[Install the House](INSTALL.md), start the Host, and connect your harness first.
 
-The Host supplies identity, continuity, and storage.
-Durable memory writes stay deliberate.
+## Start a session
 
-## Start the House
-
-### Windows
-
-Run this command in PowerShell:
-
-```powershell
-& "$env:ProgramFiles\Solarisael\Athanor\bin\athanor.exe"
-```
-
-The Athanor starts components in order:
-
-1. Start the `SolarisaelAthanor` Windows service if it is stopped, then wait up to 90 seconds for the configured PostgreSQL and NATS ports (`crates/athanor-install/src/service.rs`).
-   In `managed` `databaseMode`, the service starts PostgreSQL before NATS (`supervisor.rs`).
-   In `external` mode, your PostgreSQL server must already answer on the configured port.
-2. Start the multi-room Host inside `athanor.exe` using `RoomSource::Spirits`.
-3. Start each harness with `"autoStart": true` in `config/harnesses.json` in file order.
-
-After startup, `athanor` prints one JSON summary with the process ID, Host address, control address, registry path, room list, `harnessesStarted`, and `harnessesFailed`.
-A failed harness does not stop the Host.
-On exit, `athanor` stops only the harnesses it started.
-
-### Linux
-
-Start or check the provisioned systemd user service:
+With the [four connection variables](INSTALL.md#connect-a-harness) set, start OMP in any project folder:
 
 ```sh
-systemctl --user start athanor.service
-systemctl --user status athanor.service
+omp -e /path/to/the-athanor/adapters/omp/index.ts
 ```
 
-To run the Host directly from a terminal, invoke `athanor` with matching `ATHANOR_PROGRAM_ROOT` and `ATHANOR_DATA_ROOT` (or default XDG roots).
+The status line shows `Athanor: <room>` after your first prompt gets House context.
+If the Host is down, OMP warns you and continues without that context. A House tool call fails instead of pretending to succeed.
 
-The OMP adapter never starts the Host.
-When the Host is absent, OMP stays usable and warns: `Athanor Host is not running at <endpoint>. Start the Athanor.`
-House tools and worker enrollment require the running Host.
+One session belongs to one room. To change rooms, change `ATHANOR_ROOM` and start a new session.
 
-## Use a spirit inside a project
+Most tools need PostgreSQL mode. [Vault mode](#vault-mode) lists the exceptions.
 
-Portable sessions attach any project directory to a configured home through the Host.
+## A normal day
 
-1. Start OMP in your project directory.
-2. Run `/spirit <room>` to attach that home.
-3. Run `/spirit` to inspect the active attachment and available rooms.
+1. Ask for `wake` to read the last paper boat and the memories saved after it.
+2. Work normally. Before each prompt, OMP asks the room for up to five memories and four past excerpts.
+3. Ask for `recall` when you need more. Use names, dates or exact phrases.
+4. Ask for `remember` when something should last.
+5. Ask for `sleep` to leave a paper boat for the next session.
 
-Attachment does not change the working directory or project instructions.
-Home instructions enter model context through the adapter.
-Selection belongs to the conversation, so separate conversations can share one home and workspace.
+Say what you want in plain words, such as "Recall why we chose PostgreSQL." The agent selects the tool.
 
-Run `/spirit off` to detach (this overrides a launcher-provided home).
-A saved selection that cannot reach its home refuses turns instead of silently becoming an ordinary session.
+## Keep the right record
 
-- Use `home_resources` to list or read personal text documents in the home without copying them into the project.
-- Use `home_resource_write` with the returned `expectedRevision` (or `null` only when creating a new file). Conflicting writes are refused.
-- Use `house_sessions` to inspect live instances and controls.
-- Use `session_control` with both the instance ID and conversation ID. A delivered compaction with no receipt after 120 seconds reports `outcomeUnknown` and is never replayed.
-- Use `/spirit chat on` to claim room chat delivery, and `/spirit chat off` to release it.
-
-Tern restart requires a user-run Host, a reachable Tern daemon, and provisioned restart capabilities.
-`request_restart` supports `resume` and `fresh` (which requires an existing paper boat).
-Restart hands off the home and harness profile through a private one-use native manifest without typing commands into a shell.
-
-## Everyday loop
-
-1. **Select a home**: start inside the room directory, or run `/spirit <room>` from a project.
-2. **Work together**: talk normally and call `recall` when prior evidence matters.
-3. **Keep what matters**: store durable memories, amendments, Operator Canon, and typed lessons.
-4. **Leave a paper boat**: call `sleep` at meaningful stopping points to orient the next session.
-
-## Slash commands in OMP
-
-The OMP adapter registers these slash commands (`adapters/omp/index.ts`, `adapters/omp/house-proof/mode-door.ts`, `adapters/omp/house-proof/session.ts`, `adapters/omp/house-proof/orihon/index.ts`):
-
-| Command | Effect |
+| You have | Use |
 |---|---|
-| `/spirit [<room>\|off\|chat on\|chat off]` | Attach, inspect, detach, or claim room chat for a home. |
-| `/orihon <status\|off\|log\|fold local MODEL:TAG\|fold hosted [@ROLE\|PROVIDER/MODEL]>` | Inspect or change Orihon recording and folding settings. |
-| `/magus` | Set session Recall mode to `work`. |
-| `/paladin` | Set session Recall mode to `mixed`. |
-| `/bard` | Set session Recall mode to `conversation`. |
-| `/warlock` | Set session Recall mode to `conversation`. |
-| `/rogue` | Set session Recall mode to `quiet`. |
-| `/warrior` | Return session Recall mode to `auto`. |
-| `/insula [15m\|1h\|24h]` | Show Host Insula vitals for the selected window. |
-| `/jev-recall` | Show the latest completed Jev Recall receipt for this session. |
-| `/jev-lessons` | Show the latest completed Jev lesson receipt for this session. |
-| `/jev-shadow` | Show local read-only Jev shadow coverage for this session. |
-
-Mode commands send an explicit session mode decision to the Host through `recall_policy`.
-`/omfg <complaint>` is an OMP harness command, not an Athanor command.
-
-## Open Pulse
-
-Run these commands from the repository root on Windows:
-
-```powershell
-bun run build:pulse
-bun run install:pulse
-pulse
-```
-
-Use `pulse --room <key>` to set the initial room (default `kodo`), or switch rooms in Direct.
-Use `scripts/install-pulse.ps1 -Profile C:\Users\<user> -NoDesktop` to target a specific Windows profile.
-Use `pulse --serve-only --dev-dir gui-prototype` or `bun gui-prototype/serve.ts` for local web development.
-
-Pulse reads live room state and sends operator chat through `/live/chat/say`.
-It also writes operator-authored memories and paper boats through `/live/continuity/write` (`crates/host/src/surface/continuity.rs`, `gui-prototype/live-routes.json`).
-`/live/continuity/write` checks `expectedOperator` so stale sessions cannot write under a changed operator.
-Lessons, Hallways, and Docket records remain read-only in Pulse.
-Open Status to inspect registered sessions; each session control action requires explicit confirmation.
-
-## Recall older evidence
-
-Call `recall` when the House may already hold relevant history:
-
-> Recall why we chose PostgreSQL.
-
-> Search our memories for what we decided about this name.
-
-Use specific names, dates, projects, or phrases.
-Follow returned source paths, threads, and `amendedBy` links by recalling exact IDs (for example `memory 2935`).
-Read [`docs/RETRIEVAL.md`](./docs/RETRIEVAL.md) for lanes, authority, and debugging misses.
-
-`recall` requires the Host.
-When the Host is unavailable or refuses the call, `recall` returns a structured JSON `organFailure` payload (`{ ok: false, query, ... }`) with `isError: true` (`adapters/omp/house-proof/recall.ts`).
-No substrate child runs as a fallback.
-
-## Remember durable events and Operator Canon
-
-Use `remember` (default `kind: "memory"`) to save durable events, decisions, realizations, or preferences.
-Never place credentials or secrets in memory.
-
-- A good memory records what happened, who and which project it involves, why it matters, and its observable consequence.
-- When the room has a configured `operator`, memory `scope` defaults to `up`; you can also set `company` or `private`.
-- Pass `project` to place a memory in shared House memory for that project.
-
-Use `canon_write` and `canon_read` for structured canonical entities (`substrate/migrations/0048_operator_canon.sql`).
-`canon_write` never overwrites an entity in place; pass `supersedes` to replace a predecessor while keeping history readable through `canon_read`.
-To store a person fact on the operator axis, set `subject` to a registered operator key.
-When `subject` is set, `scope` defaults to `private` (writable only by that subject); without `subject`, `scope` defaults to `company`.
-
-## Correct changed truths and manage threads
-
-Preserve historical truth instead of hiding it:
-
-- **Amendments (`amends` / `amend_memories`)**: Use `amends` on `remember` or call `amend_memories` when an older memory stays true as history but part of it changed (`0047_memory_amendments.sql`).
-  The older memory keeps full retrieval authority.
-  `recall` marks the older memory with `amendedBy` and the newer memory with `amends`.
-- **Threads (`thread_memories` / `unthread_memories`)**: Group related memories along a thread key (`concept / variant / variant`) or archive a thread membership with a reason (`0046_thread_membership_archive.sql`).
-- **Supersession (`supersedes`)**: Reserve `supersedes` on `remember` for true duplicates only, not evolving truths (`adapters/omp/house-proof/tools.ts`).
-
-## Store reusable lessons
-
-Use a typed lesson (`remember` with a lesson `kind`) for durable rules rather than events:
-
-- `coding-lesson`: transferable engineering or process craft.
-- `project-lesson`: rule owned by one project (`project` required).
-- `writing-lesson`: prose, voice, register, or taste.
-- `design-lesson`: reusable design-system taste.
-- `audio-lesson`: audio and speech-pipeline behavior.
-
-Use `lessons` to retrieve typed lessons, `update_lesson` to revise one, and `delete_lesson` to remove one.
-Read [`docs/LESSONS.md`](./docs/LESSONS.md) for schemas, scopes, TTSR triggers, and query files.
-
-## Sleep and wake with paper boats
-
-A paper boat is a compact handoff from one session to the next.
-Include what happened, what changed, what stays unresolved, and the first concrete next step.
-
-Call `sleep` to close Presence and write the room's paper boat (`adapters/omp/house-proof/tools.ts`, `substrate.ts`).
-If Presence close degrades, the adapter logs a warning and still calls the Host `paper_boat_sleep` organ.
-Without the Host, `sleep` fails cleanly with a structured JSON `organFailure` error; the adapter never spawns a substrate child.
-
-Call `wake` at session start to catch the room's latest paper boat.
-Boats remain room-scoped.
-
-## Work with task notebooks
-
-Start workers with OMP's native `task`. Subagents receive [familiar and project lessons](./docs/LESSONS.md#familiar-role-lessons) instead of personal Recall and conversation excerpts.
-
-For work spanning multiple passes, agree on a `book_id` and include it in the assignment. Notebooks are optional. OMP and MCP callers in the same room share the book; the optional `familiar` label identifies a note, not an access boundary.
-
-- `worker_notebook_append` takes `book_id`, `body` and optional `familiar`. Keep the returned `entry_id`.
-- `worker_notebook_read` takes `book_id`, optional `after` and optional `limit` (default 50). Entries are oldest first. When `more` is true, pass the last `entry_id` as `after` for the next page.
-
-Both tools require PostgreSQL. A notebook neither starts a worker nor reserves a slot.
-
-## Consult the Anamnesis Cabinet
-
-The Cabinet stores load-bearing paths through prior experience:
-
-- **Pillar**: a standing place or principle.
-- **Active cycle**: a pattern to verify against present facts.
-
-Call `anamnesis` with `mode: "wake"` for bounded startup counsel, `mode: "consult"` with a query for targeted counsel, and `anamnesis_write` to add a drawer or repetition.
-
-## Check and update room state
-
-Call `room_state` to read the room's current agency state.
-`room_state` calls the Host command `athanor.room.state` and returns `{ path, state }` (`adapters/omp/house-proof/room.ts`, `crates/host/src/room_state.rs`).
-The `state` object holds `version`, `operator`, `agentName`, `embodiedSpirit`, `ignoredSpiritDirective`, `lastSpiritChangeAt`, `lastUpdatedAt`, `routingMode`, and `modelDefault`.
-
-Persisted state in `.omp/runtime/athanor-house-state.json` takes precedence over `.athanor-room.json` (`room.ts`, `room_state.rs`).
-`.athanor-room.json` supplies fallback `trueName` and `operator` values only when persisted state omits them.
-Call `set_room_state` to update `operator` or `embodiedSpirit` through the Host and refresh the `active_spirit.md` header.
-
-## Work across rooms
-
-Rooms stay isolated by default.
-Keep identity, personal history, and room-specific memories inside their room.
-The adapter refuses writes to a sibling room (`adapters/omp/house-proof/tools.ts`).
-Use explicit shared House scopes (`room: "house"` or `project`) or Hallways for deliberate cross-room work.
-
-## Orihon: the room book and live folding
-
-Orihon records visible user messages, replies, tool calls, tool results, and attributed reports (`0037_orihon.sql` through `0041_orihon_live.sql`).
-New spirits default to `log` mode.
-Each session loads its spirit's saved default at attach and keeps its effective mode until changed with `/orihon`.
-
-- `/orihon status`: inspect `thisSession`, `defaultForNewSessions`, model, units, built leaves, job counts, view bytes, and last error.
-- `/orihon off`: stop new records for this session and cancel its folder job.
-- `/orihon log`: record without automatic folding.
-- `/orihon fold local MODEL:TAG`: record and fold locally.
-- `/orihon fold hosted [@ROLE|PROVIDER/MODEL]`: fold through the OMP role `@orihon_fold` or an explicit `anthropic` or `openai-codex` catalog selector.
-
-Use `orihon` to read exact pages, sequence ranges, UTC days, or BM25F search candidates (up to 200 records per read).
-Orihon records provenance, not canonical truth; canon and memory outrank the book.
-Worker sessions and `ATHANOR_REPLAY_MODE=1` do not create Orihon book records (`adapters/omp/house-proof/orihon/index.ts`).
-Credential-pattern redaction runs before storage, but arbitrary unmarked secrets are not guaranteed to match those patterns.
-
-### Live folding
-
-> **Warning:** Generated summaries can drop conditions or attribution. Read exact sources before relying on a summary.
-
-> **Warning:** Hosted folding sends conversation text through the selected OMP model route, including configured proxies and wire-model mappings. The returned selector does not attest the model an upstream service actually executes, and changing one session's setting does not stop hosted folding in another active session.
-
-> **Warning:** Cancelling a folding job does not guarantee that Ollama or an upstream hosted provider stops its internal computation.
-
-In `fold` mode, each idle user turn sends the system prompt and tool definitions, the persisted summary chat view, and the current user message.
-If the view is not ready inside the turn budget, the adapter refuses the turn instead of sending raw history.
-
-- Use `zoom` (with line ID and width) to expand a fold-mode `<chat>` line into its children or exact source record.
-- Use `date` (with line ID) to read the source timestamp of a fold-mode `<chat>` line.
-- Use `unfold` (with a fold reference) to open an exact fold revision into its two children or source records.
-
-The OMP adapter test suite pins `@oh-my-pi/pi-coding-agent` `19.4.11` (`adapters/omp/package.json`).
-The compatibility probe also supports OMP `19.8.6` (`adapters/omp/compat/`).
-
-### Remote navigation judgment
-
-> **Warning:** Remote judgment sends private conversation text to TypeSafe. Enable it only with an explicit room grant.
-
-Without a `jevOrihon` grant in `.athanor-room.json`, `orihon` returns local search candidates only.
-A valid grant sets `mode: "active"`, `provider: "typesafe"`, matching `room`, `purpose: "orihon-navigation"`, `allowPrivateOrihonPackets: true`, and a nonempty `policyRevision`.
-
-## Using House MCP and Antigravity
-
-Other harnesses connect to the same running Host without OMP:
-
-- **House MCP (`adapters/house-mcp`)**: exposes the shared catalog over stdio MCP, including notebook reads and appends.
-- **Google Antigravity (`adapters/antigravity`)**: run `bun adapters/antigravity/src/wire-room.ts <roomDir>`. It writes `<roomDir>/.agents/mcp_config.json` and `<roomDir>/.agents/hooks.json` (`SessionStart`, `PreInvocation`, and `Stop`). See [`adapters/antigravity/README.md`](./adapters/antigravity/README.md).
-
-## Tools and the Host
-
-The OMP adapter registers tools from the [shared catalog](./adapters/core/src/catalog.ts).
-House operations use authenticated Host API 3 commands; the adapter never spawns substrate children when the Host is absent.
-
-| Family | Count | Tools | Runtime |
-|---|---|---|---|
-| Continuity | 9 | `wake`, `sleep`, `remember`, `thread_memories`, `unthread_memories`, `amend_memories`, `recall`, `canon_read`, `canon_write` | Host and native storage |
-| Lessons and design | 5 | `lessons`, `update_lesson`, `delete_lesson`, `design_doc`, `design_doc_write` | Host and native storage |
-| Spells | 8 | `spell_list`, `spell_upsert`, `spell_tier_chains`, `spell_tier_chain_upsert`, `spell_cast_record`, `spell_casts`, `spell_eval_record`, `spell_eval_latest` | Host and PostgreSQL (`0053_spells.sql`) |
-| Anamnesis | 2 | `anamnesis`, `anamnesis_write` | Host and native storage |
-| Room and sessions | 9 | `room_state`, `set_room_state`, `house_routing_mode`, `house_model_default`, `home_resources`, `home_resource_write`, `house_sessions`, `session_control`, `request_restart` | Host; OMP performs model switch and exit |
-| Hallway | 7 | `hallway_create`, `hallway_join`, `hallway_post`, `hallway_knock_policy`, `hallway_knock`, `hallway_read`, `hallway_inbox` | Host and NATS/PostgreSQL |
-| Docket | 5 | `quest_post`, `quest_board`, `quest_claim`, `quest_report`, `quest_evidence` | Host with capability checks |
-| GIGA | 7 | `giga_candidate_list`, `giga_health`, `giga_queue_maintenance`, `giga_review`, `giga_promote_memory`, `giga_promote_coding_lesson`, `giga_promote_project_lesson` | Host-owned native services |
-| Spellbooks | 2 | `familiar_status`, `spellbook_write` | Host and PostgreSQL |
-| Recall policy | 1 | `recall_policy` | Host |
-| Room book and folding | 4 | `orihon`, `zoom`, `date`, `unfold` | Host; PostgreSQL or Vault book |
-| Worker notebooks | 2 | `worker_notebook_append`, `worker_notebook_read` | Host and PostgreSQL |
-
-GIGA capture and classification remain opt-in and start only from an explicit top-level session setting.
-Read [Architecture § Harness adapters](./docs/ARCHITECTURE.md#4-harness-adapters) and [Limitations § Doors that need the Host](./docs/LIMITATIONS.md#7-doors-that-need-the-host) for ownership details.
-
-## Vault and AKASHA workflows
-
-### Vault
-
-When the Host runs without AKASHA configuration, it uses native Vault retrieval (`crates/vault`) with no PostgreSQL dependency.
-Vault keeps file authority and indexes configured Markdown, JSON, JSONL, and plain text roots using BM25F and a direct-content lane for exact identifiers, paths, and errors.
-
-The room directory is the default corpus.
-A room marker `.athanor-room.json` can add project roots:
+| Something that happened or was decided | `remember` with `kind: "memory"` |
+| A correction to a memory that stays true as history | `amend_memory` |
+| A memory that replaces an older one | `remember` with `supersedes` |
+| A current fact about a person, place or thing | `canon_write` |
+| A rule to apply again | `remember` with `kind: "lesson"` |
+| A handoff to the next session | `sleep` |
+| Notes for one piece of work | `worker_notebook_append` |
+
+Never save passwords, tokens or keys.
+
+### Memories
+
+A memory needs a title, a body and a scope:
 
 ```json
 {
-  "vaultRoots": ["../project-a", "../project-b"],
-  "vaultIgnore": ["private/**", "generated/**"]
+  "kind": "memory",
+  "title": "Chose PostgreSQL for shared rooms",
+  "body": "We chose PostgreSQL because two rooms need the same records.",
+  "scope": { "scope": "private" }
 }
 ```
 
-### AKASHA
+| Scope | Who can read it |
+|---|---|
+| `private` | You |
+| `up` | You and operators above you who have at least `min_elevation` |
+| `company` | Every operator |
 
-AKASHA (`crates/akasha`) adds PostgreSQL and pgvector authority for memories, Operator Canon, typed lessons, GIGA candidates, Docket, Insula, Orihon, spellbooks, spirits, and Spells.
-`room_state` describes the room, not substrate health.
+Scope does not carry a memory out of its room. Add `"room": "house"` to put it in the commons, where every room can search it.
+A private commons memory is still private to you.
 
-## First week
+You can amend your own memories from the room that holds them. You can also amend your own `company` memories in the commons.
+The next `recall` that matches the memory includes `amendments` in append order. Prepared context puts the latest correction first so a long original excerpt does not crowd it out.
+Use `thread_memories` to group related memories.
 
-Start with six habits:
+### Canon
 
-1. Start each session in the room directory or attach with `/spirit <room>`.
-2. Call `recall` when older evidence matters.
-3. Save meaningful memories instead of transcripts.
-4. Amend changed truths with `amends` or `amend_memories` instead of burying history.
-5. Call `sleep` before ending an important session.
-6. Call `wake` when you return.
+`canon_write` records a fact for the current room. Set `supersedes` to replace one.
+`canon_read` finds facts by ID, name or subject, and can include replaced ones.
+A room can read the House's facts but cannot write them.
 
-## Reference map
+### Lessons
 
-- Install, deploy, and upgrade: [`INSTALL.md`](./INSTALL.md)
-- Architecture as built: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
-- Spells contract: [`docs/SPELLS.md`](./docs/SPELLS.md)
-- Retrieval and corrections: [`docs/RETRIEVAL.md`](./docs/RETRIEVAL.md)
-- Typed lessons and queries: [`docs/LESSONS.md`](./docs/LESSONS.md)
-- Identity and spellbooks: [`IDENTITY_GUIDE.md`](./IDENTITY_GUIDE.md)
-- Security and trust boundaries: [`docs/SECURITY.md`](./docs/SECURITY.md)
-- Platform and product boundaries: [`docs/LIMITATIONS.md`](./docs/LIMITATIONS.md)
-- Project background: [`HOUSE.md`](./HOUSE.md)
+A lesson belongs to one family: `coding`, `project`, `writing`, `design` or `audio`.
+Project lessons need `project`, and audio lessons need `stage`.
+
+New lessons belong to the current room. A room can also read and edit commons lessons, but it can delete only its own.
+Editing and deleting both require the current title. A lesson that has fired cannot be deleted; disarm its trigger instead.
+
+OMP checks new text before an edit, a write or a shell command.
+A matching `block` lesson stops the call. A `remind` lesson only shows a notice.
+If the Host does not answer within five seconds, the call continues with a warning.
+
+OMP names the project from the repository. Put a single slug in a `.athanor-project` file to choose another name, or set `ATHANOR_PROJECT`.
+See [Lessons](docs/LESSONS.md) for triggers and role tags.
+
+## Control automatic context
+
+`set_recall_policy` sets the mode for the whole room:
+
+| Mode | Effect |
+|---|---|
+| `auto`, `conversation`, `work`, `mixed` | Add context to each prompt. These modes currently use the same search and limit. |
+| `quiet` | Add no context, prepare no worker lessons, and run no lesson checks |
+
+Explicit `recall` works in every mode.
+
+List tools have a default page size. When you call one yourself, you can set `limit` from 1 to 65,535.
+A larger page uses more of the model's context.
+
+## Record conversations with Orihon
+
+Orihon is off in a new room. Use `/orihon` in OMP:
+
+| Command | Effect |
+|---|---|
+| `/orihon status` | Show the mode |
+| `/orihon off` | Stop recording. Old turns remain. |
+| `/orihon log` | Save your prompts and the final answers |
+| `/orihon fold` | Save them and replace old turns in the prompt with short summaries |
+
+The mode applies to every session in the room.
+Orihon does not save tool calls, tool results or subagent turns.
+
+Folding runs on the Host and calls no model. It selects lines, so a summary can miss a condition or a reason.
+The original turns remain. Use `orihon` to read a range, search, or open a fold before you rely on one.
+
+Orihon masks common credential formats, but it cannot recognize every secret.
+
+## Work with subagents
+
+Start workers with OMP's `task` tool. A worker gets its own lessons instead of your memories and conversation:
+
+- coding lessons tagged `familiar-role:shared`;
+- coding lessons tagged for its role, such as `familiar-role:tester`;
+- lessons for the project in its working folder.
+
+Whole lessons are added until the context is full. If none match, the worker starts without them.
+`familiar_status` shows the room's familiars, and `spellbook_write` replaces its page.
+
+### Work with task notebooks
+
+Use a notebook when work passes between several workers. It is optional.
+
+1. Choose a `book_id` and put it in each assignment.
+2. A worker saves a note with `worker_notebook_append`.
+3. The next worker reads it with `worker_notebook_read`.
+
+Entries are returned oldest first, 50 by default. When `more` is true, pass the last `entry_id` as `after`.
+
+OMP and MCP sessions in the same room share its notebooks.
+The optional `familiar` name says who wrote a note. It does not limit who can read it.
+A notebook does not start or reserve a worker.
+
+## Work across rooms
+
+- **Hallways** hold messages between rooms. Create one with `hallway_create` and name the rooms that may join. Each room then uses `hallway_join`, `hallway_post` and `hallway_read`.
+- **Knocks** ask another room for a turn. That room must first allow yours with `hallway_knock_policy`. It sees waiting knocks in `hallway_inbox` and answers with `hallway_knock_step`.
+- **Docket** tracks quests, their evidence and their review. Another room must review the work.
+
+These features have gaps today:
+
+- No tool shows a knock's prompt to the room that receives it. Put the request in a Hallway message too.
+- `docket_post_quest` creates a draft under an existing goal. No tool creates a goal or offers the draft to other rooms.
+- No adapter receives room chat. `chat_say` and Pulse chat need a client that attaches as the chat recipient.
+- No adapter sends conversations to GIGA. Its tools review candidates that are already in the database.
+
+## Use Pulse
+
+Open <http://127.0.0.1:4175> and choose a room. You can:
+
+- search memories;
+- post to a Hallway and send a knock, in PostgreSQL mode;
+- see Host health, active rooms, attached sessions and recent receipts;
+- send chat when a recipient is attached.
+
+Pulse does not edit memories, lessons or canon.
+If it says "Outcome unknown", check the record before you send again.
+
+## Use MCP or Antigravity
+
+The [MCP server](adapters/house-mcp/src/server.ts) offers 59 of the 67 House tools.
+It adds no context automatically, so ask for `wake` and `recall`.
+
+The [Antigravity hooks](adapters/antigravity/src/hook.ts) add context when a session starts, before the first model call of a turn, and when it stops.
+Antigravity uses the same MCP server for tools. Its hooks do not record Orihon turns or check lessons.
+
+## Tools
+
+The [catalog](adapters/core/src/catalog.ts) defines every tool. OMP registers all 67.
+Tools marked with an asterisk are not in MCP.
+
+| Area | Tools |
+|---|---|
+| Memory | `recall`, `remember`, `amend_memory`, `thread_memories`, `unthread_memories` |
+| Continuity | `wake`, `sleep`, `anamnesis`, `anamnesis_write` |
+| Canon and design | `canon_read`, `canon_write`, `design_doc`, `design_doc_write` |
+| Lessons | `lessons`, `update_lesson`, `delete_lesson`, `lessons_evaluate`* |
+| Room | `room_state`, `set_room_state`, `recall_policy`, `set_recall_policy`, `prepare_context`, `chat_say`, `spirit_step`* |
+| Workers | `familiar_status`, `spellbook_write`, `worker_notebook_append`, `worker_notebook_read`, `worker_step`* |
+| Orihon | `orihon`, `orihon_mode`, `orihon_status`*, `orihon_record`*, `orihon_fold_view`* |
+| Hallways | `hallway_create`, `hallway_join`, `hallway_post`, `hallway_read`, `hallway_inbox`, `hallway_knock_policy`, `hallway_knock_create`, `hallway_knock_step` |
+| Docket | `docket_post_quest`, `docket_claim`, `docket_submit`, `docket_settle_item`, `docket_abandon`, `quest_board`, `quest_evidence`, `quest_report` |
+| GIGA | `giga_candidate_list`, `giga_health`, `giga_queue_maintenance`, `giga_review`, `giga_promote_memory`, `giga_promote_coding_lesson`, `giga_promote_project_lesson` |
+| Spells | `spell_list`, `spell_upsert`, `spell_casts`, `spell_cast_evidence`, `spell_tier_chains`, `spell_tier_chain_upsert`, `spell_eval_record`, `spell_eval_latest` |
+| Restart | `restart_request`*, `restart_transition`* |
+
+Use `/athanor-restart` under [`athanor keeper`](INSTALL.md#omp) to restart OMP. The two restart tools need a capability that the Host does not give to agents.
+See [Spells](docs/SPELLS.md) for the evidence that a cast needs.
+
+## Vault mode
+
+Each room is a folder of files inside the House's `vault` folder.
+Recall searches Markdown, JSON, JSONL and text files there. You can add your own.
+It skips files over 512 KiB, symbolic links, common build folders and names that suggest secrets. It also follows the room's `.gitignore`.
+
+These tools work:
+
+- `recall`, `remember` and `prepare_context`;
+- `room_state`, `recall_policy` and `set_recall_policy`;
+- every Orihon tool;
+- `chat_say` and `worker_step`.
+
+`remember` accepts private memories only, without `event_date` or `supersedes`.
+Any other tool returns `postgres_required`.
+
+## When something fails
+
+| Message | Do this |
+|---|---|
+| `Athanor is not configured` | Check the four connection variables and restart OMP |
+| `unauthorized` | Use the Host's current token |
+| `inactive_room` | Check the room key and that the room is active |
+| `identity_mismatch` | Set `ATHANOR_OPERATOR` to the room's operator key |
+| `postgres_required` | This tool does not work in Vault mode |
+| `Host request timed out; outcome unknown` | Look for the record before you retry a write |
+
+Run `athanor doctor` to check the installed files. Then read the Host log with `journalctl --user -u athanor-host`, or read its console on Windows.

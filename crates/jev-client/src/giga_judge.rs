@@ -7,13 +7,16 @@ use serde_json::{Map, Value, json};
 
 use crate::JevClient;
 use crate::transport::{
-    MAX_GIGA_PACKET_BYTES, TransportError, clip_chars, parse_choice, parse_score,
+    MAX_GIGA_PACKET_BYTES, TransportError, clip_chars, clip_json, parse_choice, parse_score,
 };
 
 const MAX_BATCH_SOURCES: usize = 8;
+// Eight full sources and excerpts, with the fixed questions, stay below MAX_GIGA_PACKET_BYTES.
 const MAX_SOURCE_CHARS: usize = 600;
+const MAX_SOURCE_BYTES: usize = 2_048;
 const MAX_KNOWN_EXCERPTS: usize = 8;
 const MAX_KNOWN_CHARS: usize = 200;
+const MAX_KNOWN_BYTES: usize = 600;
 const KINDS: &[&str] = &[
     "none",
     "memory",
@@ -23,7 +26,7 @@ const KINDS: &[&str] = &[
     "supersession",
 ];
 
-/// Wraps an optional Jev judge with a local deterministic fallback classifier.
+/// Asks Jev first when it is on. The local classifier answers whenever Jev cannot.
 pub struct GigaJudge<'a, F> {
     jev: Option<&'a JevClient>,
     fallback: &'a F,
@@ -44,10 +47,14 @@ where
         sources: &[Source],
         known_memory: &[NonEmptyText<1024>],
     ) -> Result<Vec<CandidateDraft>, ClassifierFailure> {
-        match self.jev {
-            Some(client) => client.classify_giga(sources, known_memory).await,
-            None => self.fallback.classify(sources, known_memory).await,
+        if let Some(client) = self.jev {
+            match client.classify_giga(sources, known_memory).await {
+                Ok(drafts) => return Ok(drafts),
+                // The event is sound even when the provider is not. Never spend its attempts.
+                Err(error) => eprintln!("Jev unavailable, classifying locally: {error:?}"),
+            }
         }
+        self.fallback.classify(sources, known_memory).await
     }
 }
 
@@ -56,12 +63,10 @@ impl JevClient {
         &self,
         sources: &[Source],
         known: &[NonEmptyText<1024>],
-    ) -> Result<Vec<CandidateDraft>, ClassifierFailure> {
+    ) -> Result<Vec<CandidateDraft>, TransportError> {
         let eligible: Vec<&Source> = sources
             .iter()
-            .filter(|src| {
-                !matches!(src.role, SourceRole::Assistant) && !src.text.trim().is_empty()
-            })
+            .filter(|src| !matches!(src.role, SourceRole::Assistant) && !src.text.trim().is_empty())
             .take(MAX_BATCH_SOURCES)
             .collect();
         if eligible.is_empty() {
@@ -72,21 +77,9 @@ impl JevClient {
         let answers = self
             .transport
             .post_json(body, MAX_GIGA_PACKET_BYTES, self.giga_timeout)
-            .await
-            .map_err(map_failure)?;
+            .await?;
 
-        decode_drafts(&eligible, &answers)
-    }
-}
-
-fn map_failure(error: TransportError) -> ClassifierFailure {
-    match error {
-        TransportError::Timeout => ClassifierFailure::Timeout,
-        TransportError::Network | TransportError::HttpStatus(429 | 500..=599) => {
-            ClassifierFailure::Temporary
-        }
-        TransportError::HttpStatus(_) => ClassifierFailure::Rejected,
-        TransportError::Oversize | TransportError::Malformed => ClassifierFailure::InvalidEvidence,
+        decode_drafts(&eligible, &answers).ok_or(TransportError::Malformed)
     }
 }
 
@@ -122,10 +115,11 @@ fn build_packet(model: &str, sources: &[&Source], known: &[NonEmptyText<1024>]) 
     let mut rows = Vec::with_capacity(sources.len());
 
     for (idx, source) in sources.iter().enumerate() {
-        let token = source.id.as_str();
+        // Row numbers, not turn IDs: IDs can be long, and the provider has no use for them.
+        let token = format!("s{idx}");
         rows.push(json!({
             "id": token,
-            "text": clip_chars(source.text.trim(), MAX_SOURCE_CHARS),
+            "text": clip_json(source.text.trim(), MAX_SOURCE_CHARS, MAX_SOURCE_BYTES),
         }));
         questions.insert(
             format!("kind_{idx}"),
@@ -156,7 +150,7 @@ fn build_packet(model: &str, sources: &[&Source], known: &[NonEmptyText<1024>]) 
     let memory_context: Vec<String> = known
         .iter()
         .take(MAX_KNOWN_EXCERPTS)
-        .map(|item| clip_chars(item.as_str(), MAX_KNOWN_CHARS))
+        .map(|item| clip_json(item.as_str(), MAX_KNOWN_CHARS, MAX_KNOWN_BYTES))
         .collect();
 
     json!({
@@ -171,24 +165,18 @@ fn build_packet(model: &str, sources: &[&Source], known: &[NonEmptyText<1024>]) 
     .to_string()
 }
 
-fn decode_drafts(
-    sources: &[&Source],
-    answers: &Map<String, Value>,
-) -> Result<Vec<CandidateDraft>, ClassifierFailure> {
+fn decode_drafts(sources: &[&Source], answers: &Map<String, Value>) -> Option<Vec<CandidateDraft>> {
     if answers.len() != sources.len() * 3 {
-        return Err(ClassifierFailure::InvalidEvidence);
+        return None;
     }
 
     let mut drafts = Vec::new();
     let mut seen = HashSet::new();
 
     for (idx, source) in sources.iter().enumerate() {
-        let (kind, _confidence) = parse_choice(answers, &format!("kind_{idx}"), KINDS)
-            .ok_or(ClassifierFailure::InvalidEvidence)?;
-        let priority = parse_score(answers, &format!("priority_{idx}"))
-            .ok_or(ClassifierFailure::InvalidEvidence)?;
-        let durability = parse_score(answers, &format!("durability_{idx}"))
-            .ok_or(ClassifierFailure::InvalidEvidence)?;
+        let (kind, _confidence) = parse_choice(answers, &format!("kind_{idx}"), KINDS)?;
+        let priority = parse_score(answers, &format!("priority_{idx}"))?;
+        let durability = parse_score(answers, &format!("durability_{idx}"))?;
 
         if kind == "none" || priority < 0.5 || durability < 0.5 {
             continue;
@@ -196,8 +184,7 @@ fn decode_drafts(
 
         let grounded = format!("[{kind}] {}", clip_chars(source.text.trim(), 2000));
         if seen.insert(grounded.clone()) {
-            let summary =
-                NonEmptyText::parse(grounded).map_err(|_| ClassifierFailure::InvalidEvidence)?;
+            let summary = NonEmptyText::parse(grounded).ok()?;
             drafts.push(CandidateDraft {
                 summary,
                 proof_ids: vec![source.id.clone()],
@@ -205,5 +192,5 @@ fn decode_drafts(
         }
     }
 
-    Ok(drafts)
+    Some(drafts)
 }

@@ -6,10 +6,10 @@ mod candidates;
 pub use archive::past;
 pub use book::vault;
 
-use dispatch_context::{Context, refuse, storage};
+use dispatch_context::{Context, storage};
 use familiar_continuity::Error as FamiliarError;
 use protocol::{
-    Failure, FailureClass,
+    Failure,
     commands::research::{Command, OrihonRead, Reply},
 };
 use worker_store::task_orihon;
@@ -46,8 +46,9 @@ pub async fn execute(
         } => candidates::promote(ctx, *candidate_id, note.as_ref(), target).await,
         Command::OrihonRead(read) => match read_book_id(read) {
             Some(book_id) => {
-                archive::read_archive(&task_orihon::TaskArchive::new(ctx.pool, room, book_id), read)
-                    .await
+                let task = task_orihon::TaskArchive::new(ctx.pool, room, book_id);
+                let snapshot = task.snapshot().await.map_err(storage)?;
+                archive::read_archive(&snapshot, read).await
             }
             None => archive::read_archive(&orihon::PgArchive::new(ctx.pool, room), read).await,
         },
@@ -97,15 +98,7 @@ pub async fn execute(
                 proposal.evidence.as_ref().map(|e| e.as_str()),
             )
             .await
-            .map_err(|err| match err {
-                FamiliarError::ProposalCapReached => refuse(
-                    FailureClass::PreconditionFailed,
-                    "proposal_cap_reached",
-                    "Per-task GIGA proposal limit reached for this book",
-                ),
-                FamiliarError::InactiveSpirit => dispatch_context::inactive_spirit(),
-                other => storage(other),
-            })?;
+            .map_err(FamiliarError::failure)?;
             Ok(Reply::FamiliarPropose {
                 candidate_id,
                 remaining_for_book,

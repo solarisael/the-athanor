@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "kittens_r2_r3/familiar.rs"]
+mod familiar;
+
 async fn install(pool: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
         .execute(pool)
@@ -337,7 +340,7 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
     assert!(wake_before.contains("Always run guardrails.mjs"));
 
     // Cross-room check: beta cannot see alpha's Forja continuity.
-    let R::Library(LibReply::FamiliarContinuityRead { persistent, notes }) = ask(
+    let R::Library(LibReply::FamiliarContinuityRead { persistent, notes, .. }) = ask(
         &beta,
         "beta",
         json!({
@@ -407,7 +410,7 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
         bail!("expected GigaCandidateList");
     };
     assert_eq!(candidates.len(), 3);
-    assert!(candidates[0].summary.contains("[familiar:forja-kitten book:book-42 project:the-athanor]"));
+    assert!(candidates[0].summary.contains("[familiar:forja book:book-42 project:the-athanor]"));
     let lessons_before: i64 = sqlx::query_scalar("SELECT count(*) FROM lessons")
         .fetch_one(&pool)
         .await?;

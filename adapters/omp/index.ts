@@ -6,7 +6,8 @@ import { resolveEnv } from "../core/src/env.ts";
 import { orihonMode } from "../core/src/inputs.ts";
 import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/src/mirrors.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
-import { archiveTurn, chooseMode, foldContext, refreshFold, refreshTaskFold, turnEntry, type Fold } from "./orihon.ts";
+import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry, type Fold } from "./orihon.ts";
+import { TaskBook } from "./task-book.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
 import { ProjectFinder } from "./project.ts";
 import { contextMessage, finalAnswer, promptQuery, redact, showStatus } from "./transcript.ts";
@@ -36,35 +37,40 @@ export default function athanor(pi: ExtensionAPI) {
   }
 
   pi.on("session_start", (_, ctx) => hook("SessionStart", ctx, async () => {
+    session?.task?.close();
     session?.client.close();
     session = undefined;
     session = new Session();
     showStatus(ctx, session.context);
-    await session.request("orihon_status", {});
+    if (ctx.agent.kind === "sub") {
+      session.task = new TaskBook(session, ctx, mark => pi.appendEntry(turnEntry, mark));
+      await session.task.start();
+    } else {
+      await session.request("orihon_status", {});
+    }
   }));
 
-  const taskBookId = process.env.ATHANOR_TASK_BOOK_ID?.trim() || undefined;
+  pi.on("turn_end", (event, ctx) => {
+    if (ctx.agent.kind === "sub") return session?.task?.turn(event);
+  });
 
   pi.on("before_agent_start", (_, ctx) => {
-    if (!session) return;
-    if (ctx.agent.kind === "sub" && !taskBookId) return;
-
+    if (!session || ctx.agent.kind === "sub") return;
     return hook("PreInvocation", ctx, async () => {
       const current = active();
-      current.fold = ctx.agent.kind === "sub" && taskBookId
-        ? await refreshTaskFold(current, ctx, taskBookId, current.fold)
-        : await refreshFold(current, ctx, current.fold);
+      current.fold = await refreshFold(current, ctx, current.fold);
     }, "Orihon");
   });
 
   // OMP calls this for every provider request, even in runs that skip before_agent_start.
   // It never waits for the Host. Without a fold, OMP sends its whole history.
   pi.on("context", ({ messages }, ctx) => {
-    if (!session?.fold) return;
-    if (ctx.agent.kind === "sub" && !taskBookId) return;
-    if (ctx.agent.kind !== "sub" && session.orihon.mode !== "fold") return;
+    if (!session) return;
+    const fold = ctx.agent.kind === "sub" ? session.task?.fold
+      : session.orihon.mode === "fold" ? session.fold : undefined;
+    if (!fold) return;
 
-    return { messages: foldContext(messages, ctx.sessionManager.getBranch(), session.config.room, session.fold) };
+    return { messages: foldContext(messages, ctx.sessionManager.getBranch(), session.config.room, fold) };
   });
 
   pi.on("before_agent_start", (event, ctx) => hook("PreInvocation", ctx, async () => {
@@ -110,13 +116,14 @@ export default function athanor(pi: ExtensionAPI) {
 
   pi.on("agent_end", (event, ctx) => {
     if (event.willContinue) return;
+    if (ctx.agent.kind === "sub") return session?.task?.finish();
 
     // OMP can switch sessions while this run waits in the queue.
     const branch = ctx.sessionManager.getBranch();
 
     return hook("PostTurn", ctx, async () => {
       const current = active();
-      const mark = await archiveTurn(current, ctx, branch, taskBookId);
+      const mark = await archiveTurn(current, ctx, branch);
       pi.appendEntry(turnEntry, {
         context: current.context.state,
         calls: current.calls,
@@ -128,7 +135,7 @@ export default function athanor(pi: ExtensionAPI) {
 
       const prose = finalAnswer(event.messages);
 
-      if (prose && ctx.agent.kind === "main") {
+      if (prose) {
         await current.guard.prose(redact(prose, current.config.token), ctx, current.request.bind(current));
       }
     });
@@ -136,6 +143,7 @@ export default function athanor(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (_, ctx) => {
     // Interrupt a pending request before joining the queue: OMP bounds teardown.
+    session?.task?.close();
     session?.client.close();
 
     return hook("Shutdown", ctx, () => {
@@ -193,6 +201,7 @@ class Session {
   readonly orihon = new OrihonMirror();
   context: PanelState<string> = { state: "Idle" };
   fold?: Fold;
+  task?: TaskBook;
   calls = 0;
 
   readonly #projects = new ProjectFinder();
@@ -207,7 +216,12 @@ class Session {
   }
 
   async request(name: string, raw: unknown): Promise<ServerResponse> {
-    const command = parseTool(name, raw);
+    let command = parseTool(name, raw);
+    if (this.task && command.type === "research" &&
+        (command.action === "orihon_record" || command.action === "orihon_read" || command.action === "orihon_fold_view")) {
+      const book_id = command.action === "orihon_record" ? this.task.id : this.task.readDefault;
+      if (book_id && !command.book_id) command = { ...command, book_id };
+    }
     const reply = await this.client.request(command);
 
     switch (reply.type) {
@@ -223,6 +237,7 @@ class Session {
         break;
       case "research":
         if (reply.action === "orihon_status") this.orihon.observe(reply);
+        if (command.type === "research" && command.action === "orihon_record") this.task?.recorded(command.book_id);
         break;
     }
 

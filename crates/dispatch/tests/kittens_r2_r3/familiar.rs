@@ -1,0 +1,361 @@
+use super::{ask, ask_err, backend, install};
+use anyhow::Result;
+use dispatch::HouseBackend;
+use hearth_ids::RoomKey;
+use protocol::{ClientCommand, FailureClass};
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::sync::Arc;
+use tokio::{sync::Barrier, task::JoinSet};
+
+const KEYS: [&str; 4] = ["cisma", "cisma-kitten", "Cisma", "Census"];
+
+fn familiar() -> Value {
+    json!({"id":"cisma","name":"Cisma","aliases":["census"],"ompAgent":"cisma-kitten",
+        "modelRole":"@cisma","description":"Census.","lane":"smol-scout","persistent":true})
+}
+
+fn chapter(f: Value) -> Value {
+    json!({"version":1,"collective":"kittens","familiars":[f]})
+}
+
+async fn setup(pool: &PgPool) -> Result<HouseBackend> {
+    install(pool).await?;
+    sqlx::query("INSERT INTO spellbook_pages(scope_key,body_json) VALUES ('house',$1)")
+        .bind(chapter(familiar()))
+        .execute(pool)
+        .await?;
+    backend(pool, "alpha", "op_a")
+}
+
+async fn run(h: &HouseBackend, cmd: Value) -> Result<Value> {
+    Ok(serde_json::to_value(ask(h, "alpha", cmd).await?)?)
+}
+
+fn note(key: &str, text: &str) -> Value {
+    json!({"type":"library","action":"familiar_continuity_write","familiar_id":key,"kind":"craft","body":text})
+}
+
+fn read(key: &str) -> Value {
+    json!({"type":"library","action":"familiar_continuity_read","familiar_id":key})
+}
+fn prune(key: &str) -> Value {
+    json!({"type":"library","action":"familiar_continuity_prune","familiar_id":key})
+}
+fn propose(key: &str, book: &str) -> Value {
+    json!({"type":"research","action":"familiar_propose","familiar_id":key,"book_id":book,"summary":"discovery"})
+}
+fn wake(key: &str) -> Value {
+    json!({"type":"prepare_context","query":"map","familiar":key,"max_bytes":8192})
+}
+fn page(doc: Value) -> Value {
+    json!({"type":"library","action":"spellbook_write","scope":"alpha","page":doc})
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_dropped_familiar_keeps_notes_the_room_can_read_and_prune(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    run(&h, note("cisma-kitten", "left behind")).await?;
+    run(&h, page(json!({"familiars":[]}))).await?;
+
+    let kept = run(&h, read("cisma")).await?;
+    assert_eq!(kept["persistent"], false);
+    assert_eq!(kept["notes"][0]["body"], "left behind");
+    assert_eq!(run(&h, prune("cisma")).await?["deleted"], 1);
+    assert_eq!(run(&h, read("cisma")).await?["notes"], json!([]));
+    Ok(())
+}
+#[sqlx::test(migrations = false)]
+async fn room_opt_out_replaces_the_house_entry(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    let mut renamed = familiar();
+    renamed["name"] = json!("Other");
+    renamed["ompAgent"] = json!("other-route");
+    renamed["aliases"] = json!(["other-alias"]);
+    renamed["persistent"] = json!(false);
+    for (doc, enabled) in [
+        (json!({}), true),
+        (json!({"familiars":[]}), false),
+        (chapter(renamed.clone()), false),
+        (chapter(familiar()), true),
+    ] {
+        run(&h, page(doc)).await?;
+        for key in KEYS {
+            let r = run(&h, read(key)).await?;
+            assert_eq!(r["persistent"], enabled, "{key}");
+            if enabled {
+                run(&h, note(key, "awake")).await?;
+                assert!(
+                    run(&h, wake(key)).await?["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("awake")
+                );
+            } else {
+                assert_eq!(
+                    ask_err(&h, "alpha", note(key, "blocked")).await.class(),
+                    FailureClass::Forbidden
+                );
+                assert_eq!(run(&h, wake(key)).await?["text"], "");
+            }
+        }
+    }
+    renamed.as_object_mut().unwrap().remove("persistent");
+    run(&h, page(chapter(renamed))).await?;
+    assert_eq!(run(&h, read("cisma")).await?["persistent"], false);
+    assert!(
+        run(&h, prune("other-alias")).await?["deleted"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    // Stored (rather than request-time) corruption must not resurrect the House opt-in.
+    sqlx::query("UPDATE spellbook_pages SET body_json=$1 WHERE scope_key='alpha'")
+        .bind(json!({"familiars":null}))
+        .execute(&pool)
+        .await?;
+    for command in [
+        read("cisma"),
+        note("cisma", "blocked"),
+        prune("cisma"),
+        propose("cisma", "book"),
+    ] {
+        assert_eq!(
+            ask_err(&h, "alpha", command).await.code(),
+            "room_spellbook_invalid"
+        );
+    }
+    run(&h,json!({"type":"remember_write","kind":"lesson","family":"project","project":"garden","slug":"caretaking","title":"Keep seedlings warm","body":"Water in the morning"})).await?;
+    let mut w = wake("cisma");
+    w["project"] = json!("garden");
+    let rendered = run(&h, w).await?;
+    let text = rendered["text"].as_str().unwrap();
+    assert!(text.contains("Keep seedlings warm"));
+    assert!(!text.contains("Familiar continuity"));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn spellings_share_one_notebook_and_proposal_identity(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    for (i, writer) in KEYS.iter().enumerate() {
+        let body = format!("craft from {writer}");
+        run(&h, note(writer, &body)).await?;
+        for reader in KEYS {
+            let page = run(&h, read(reader)).await?;
+            assert_eq!(page["notes"][0]["body"], body);
+            assert_eq!(page["more"], false);
+            assert!(
+                run(&h, wake(reader)).await?["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&body)
+            );
+        }
+        run(&h, propose(writer, &format!("book-{i}"))).await?;
+        assert_eq!(
+            run(&h, prune(KEYS[(i + 1) % KEYS.len()])).await?["deleted"],
+            1
+        );
+    }
+    let owners: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT familiar_id FROM familiar_proposals")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(owners, ["cisma"]);
+    let unknown = run(&h, propose("unlisted", "elsewhere")).await?;
+    let name: String =
+        sqlx::query_scalar("SELECT familiar_id FROM familiar_proposals WHERE candidate_id=$1")
+            .bind(unknown["candidate_id"].as_i64().unwrap())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(name, "unlisted");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn identity_precedence_and_ties_do_not_depend_on_order(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    let mut first = familiar();
+    first["ompAgent"] = json!("other");
+    first["persistent"] = json!(false);
+    let mut second = familiar();
+    second["id"] = json!("other");
+    second["name"] = json!("Else");
+    second["aliases"] = json!([]);
+    let mut third = second.clone();
+    third["id"] = json!("third");
+    third["name"] = json!("Third");
+    let doc = json!({"version":1,"collective":"kittens","familiars":[first,second,third]});
+    run(&h, page(doc)).await?;
+    assert_eq!(run(&h, read("other")).await?["persistent"], true);
+    assert_eq!(run(&h, read("cisma")).await?["persistent"], false);
+    for cmd in [
+        read("CISMA-KITTEN"),
+        note("cisma-kitten", "ambiguous"),
+        prune("cisma-kitten"),
+        propose("cisma-kitten", "book"),
+    ] {
+        assert_eq!(ask_err(&h, "alpha", cmd).await.code(), "ambiguous_familiar");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn wake_filters_before_limiting_and_skips_oversize_notes(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    run(&h, note("cisma", "global hint")).await?;
+    let mut p = note("cisma", "garden hint");
+    p["project"] = json!("garden");
+    run(&h, p).await?;
+    for i in 0..8 {
+        let mut x = note("cisma", &format!("other {i}"));
+        x["project"] = json!("other");
+        run(&h, x).await?;
+    }
+    run(&h, note("cisma", &"𝄞".repeat(8192))).await?;
+    let w = wake("cisma-kitten");
+    for (project, include) in [(None, false), (Some("garden"), true)] {
+        let mut w = w.clone();
+        if let Some(p) = project {
+            w["project"] = json!(p);
+        }
+        let rendered = run(&h, w).await?;
+        let text = rendered["text"].as_str().unwrap();
+        assert!(text.contains("global hint"));
+        assert_eq!(text.contains("garden hint"), include);
+        assert!(!text.contains("other"));
+        assert!(!text.contains('𝄞'));
+        assert!(text.len() <= 8192);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn byte_bounded_pages_resume_and_null_will_not_prune(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    let body = "𝄞".repeat(8192);
+    let mut expected = Vec::new();
+    for _ in 0..24 {
+        expected.push(run(&h, note("cisma", &body)).await?["id"].as_i64().unwrap());
+    }
+    for (base, key) in [
+        (prune("cisma"), "keep_latest"),
+        (read("cisma"), "limit"),
+        (read("cisma"), "before"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(serde_json::from_value::<ClientCommand>(base.clone())?)?,
+            base
+        );
+        let mut invalid = base;
+        invalid[key] = Value::Null;
+        assert!(serde_json::from_value::<ClientCommand>(invalid).is_err());
+    }
+    let mut request = read("Census");
+    request["limit"] = json!(65535);
+    let mut ids = Vec::new();
+    let mut pages = 0;
+    loop {
+        let r = run(&h, request.clone()).await?;
+        assert!(serde_json::to_vec(&r)?.len() < 1024 * 1024);
+        let notes = r["notes"].as_array().unwrap();
+        assert!(!notes.is_empty());
+        ids.extend(notes.iter().map(|n| n["id"].as_i64().unwrap()));
+        pages += 1;
+        if r["more"] == false {
+            break;
+        }
+        request["before"] = json!(ids.last());
+        assert!(pages <= expected.len());
+    }
+    expected.reverse();
+    assert_eq!(ids, expected);
+    assert!(pages > 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn longest_proposal_preserves_summary_and_decodes_as_giga(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    let key = "猫".repeat(128);
+    let book = "𝄞".repeat(128);
+    let project = "p".repeat(128);
+    let summary = format!("{}END", "𝄞".repeat(1797));
+    let mut p = propose(&key, &book);
+    p["summary"] = json!(summary);
+    p["project"] = json!(project);
+    let mut proofs = Vec::new();
+    for _ in 0..2 {
+        let id = run(&h, p.clone()).await?["candidate_id"].as_i64().unwrap();
+        let (owner,b,pr,payload,draft):(String,String,String,Value,Value)=sqlx::query_as("SELECT f.familiar_id,f.book_id,f.project,e.payload,jsonb_build_object('proof_ids',c.proof_ids,'summary',c.summary) FROM familiar_proposals f JOIN giga_candidates c USING(candidate_id,room) JOIN giga_events e USING(event_id,room) WHERE candidate_id=$1").bind(id).fetch_one(&pool).await?;
+        assert_eq!((&owner, &b, &pr), (&key, &book, &project));
+        let sources: Vec<giga::Source> = serde_json::from_value(payload)?;
+        let draft: giga::CandidateDraft = serde_json::from_value(draft)?;
+        assert!(draft.summary.as_str().ends_with(&summary));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(draft.proof_ids, [sources[0].id.clone()]);
+        let proof = sources[0].id.as_str();
+        assert!(proof.len() <= 256);
+        proofs.push(proof.to_owned());
+    }
+    assert_ne!(proofs[0], proofs[1]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn fifty_competing_aliases_cannot_exceed_one_book_cap(pool: PgPool) -> Result<()> {
+    let _house = setup(&pool).await?;
+    let db = PgPoolOptions::new()
+        .max_connections(8)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET default_transaction_isolation='repeatable read'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let room = RoomKey::parse("alpha")?;
+    let start = Arc::new(Barrier::new(51));
+    let mut workers = JoinSet::new();
+    for i in 0..50 {
+        let pool = db.clone();
+        let room = room.clone();
+        let barrier = Arc::clone(&start);
+        workers.spawn(async move {
+            barrier.wait().await;
+            familiar_continuity::propose_candidate(
+                &pool,
+                &room,
+                KEYS[i % KEYS.len()],
+                "same-book",
+                "Discovery",
+                None,
+                None,
+            )
+            .await
+        });
+    }
+    start.wait().await;
+    let mut remaining = Vec::new();
+    let mut refused = 0;
+    while let Some(done) = workers.join_next().await {
+        match done? {
+            Ok((_, n)) => remaining.push(n),
+            Err(familiar_continuity::Error::ProposalCapReached) => refused += 1,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    remaining.sort();
+    assert_eq!(remaining, [0, 1, 2]);
+    assert_eq!(refused, 47);
+    let owners: Vec<String> = sqlx::query_scalar("SELECT familiar_id FROM familiar_proposals")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(owners, ["cisma", "cisma", "cisma"]);
+    db.close().await;
+    Ok(())
+}

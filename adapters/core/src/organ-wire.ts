@@ -166,7 +166,7 @@ function library<Tag extends z.ZodRawShape>(tag: Tag) {
       }),
     }),
     z.strictObject({
-      ...tag, type, action: z.literal("familiar_continuity_read"), persistent: z.boolean(),
+      ...tag, type, action: z.literal("familiar_continuity_read"), persistent: z.boolean(), more: z.boolean(),
       notes: z.strictObject({
         id: positiveId, kind: z.enum(["craft", "anamnesis"]), body: z.string(),
         project: slug.optional(), created_at: timestamp,

@@ -398,9 +398,13 @@ describe.if(mode === "postgres")("a Postgres House", () => {
             familiar_id: "gull", kind: "craft", body: "Always verify door boundaries.",
         });
         expect(written.id).toBeGreaterThan(0);
-        const read = await ask(study, "familiar_continuity_read", { familiar_id: "gull" });
-        expect(read.persistent).toBe(true);
-        expect(read.notes.some(n => n.body === "Always verify door boundaries.")).toBe(true);
+        const next = await ask(study, "familiar_continuity_write", {
+            familiar_id: "Gull", kind: "craft", body: "Second check.",
+        });
+        const read = await ask(study, "familiar_continuity_read", { familiar_id: "gull", limit: 1 });
+        expect(read).toMatchObject({ persistent: true, more: true, notes: [{ id: next.id }] });
+        const older = await ask(study, "familiar_continuity_read", { familiar_id: "gull", before: next.id });
+        expect(older).toMatchObject({ more: false, notes: [{ id: written.id, body: "Always verify door boundaries." }] });
         const pruned = await ask(study, "familiar_continuity_prune", { familiar_id: "gull", keep_latest: 0 });
         expect(pruned.deleted).toBeGreaterThanOrEqual(1);
 

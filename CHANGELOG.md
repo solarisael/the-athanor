@@ -20,6 +20,20 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Added
+- Optional TypeSafe/Jev judge (`#169`), off by default and PostgreSQL only. `ATHANOR_JEV_ENABLED` takes `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`. It picks the mode for `auto` turns, orders Recall and judges GIGA evidence. All of its work in one turn shares one deadline (1.5 s by default).
+- Task archives for long OMP subagent runs (`#166`). After 20 tool turns a subagent folds its older turns into its own book, and can search or reopen them. Shorter runs make no archive calls.
+- Persistent familiar notes and `familiar_propose` (`#167`). Every spelling of a familiar in the spellbook reaches the same notes, and a room's page can turn them off.
+
+### Changed
+- A Jev failure never costs a GIGA event an attempt: the local classifier answers instead. `quiet` rooms send nothing to Jev.
+- Jev cannot remove a Recall result that the prompt names, and an answer with nothing useful keeps the original results.
+- GIGA accepts captured text and memories that contain control characters, such as pasted terminal colours. They used to dead-letter the event.
+- A Vault House refuses every command with a task `book_id`.
+
+### Fixed
+- `athanor-import` recognises the new task archive and familiar tables. `verify_import.sh` now says why it failed.
+
 ## [0.8.0-rc.3] — 2026-12-26
 
 ### Added

@@ -1,7 +1,13 @@
 //! Operator settings for the optional TypeSafe/Jev judge provider.
 #![forbid(unsafe_code)]
 
-use std::{ffi::OsString, num::NonZeroU64, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    ffi::{OsStr, OsString},
+    num::NonZeroU64,
+    str::FromStr,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use hearth_ids::NonEmptyText;
@@ -12,12 +18,19 @@ const MAX_TURN_TIMEOUT_MS: u64 = 5_000;
 const MAX_GIGA_TIMEOUT_MS: u64 = 30_000;
 const MAX_KEY_BYTES: usize = 4_096;
 
-// Values stay raw so Vault and disabled runs ignore malformed optional flags.
+// Values stay raw so that Vault can ignore even malformed ones.
 #[derive(clap::Args)]
 pub struct JevArgs {
     /// Explicit opt-in to enable TypeSafe/Jev judgment seams.
-    #[arg(long, env = "ATHANOR_JEV_ENABLED", default_value_t = false)]
-    jev_enabled: bool,
+    /// Takes 1/0, true/false, yes/no or on/off. Empty means off.
+    #[arg(
+        long,
+        env = "ATHANOR_JEV_ENABLED",
+        num_args = 0..=1,
+        default_value = "false",
+        default_missing_value = "true"
+    )]
+    jev_enabled: OsString,
     /// TypeSafe bearer credential (required only when ATHANOR_JEV_ENABLED=1).
     #[arg(long, env = "TYPESAFE_API_KEY", hide_env_values = true)]
     jev_api_key: Option<OsString>,
@@ -38,7 +51,7 @@ pub struct JevArgs {
 impl JevArgs {
     /// Returns `None` when disabled. Never echoes credentials on refusal.
     pub fn client(self) -> Result<Option<Arc<JevClient>>> {
-        if !self.jev_enabled {
+        if !enabled(&self.jev_enabled)? {
             return Ok(None);
         }
 
@@ -71,6 +84,16 @@ impl JevArgs {
         .map_err(|_| anyhow!("unable to initialize Jev HTTP transport"))?;
 
         Ok(Some(Arc::new(client)))
+    }
+}
+
+fn enabled(raw: &OsStr) -> Result<bool> {
+    let text = raw.to_str().map(|text| text.trim().to_ascii_lowercase());
+
+    match text.as_deref() {
+        Some("1" | "true" | "yes" | "on") => Ok(true),
+        Some("" | "0" | "false" | "no" | "off") => Ok(false),
+        _ => bail!("ATHANOR_JEV_ENABLED must be 1 or 0"),
     }
 }
 

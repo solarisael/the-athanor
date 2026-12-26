@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { resolve } from "node:path";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
@@ -38,7 +38,7 @@ function newSession() {
 }
 
 /** One OMP process over `session`, with the real extension, runner and Host. */
-async function open(session: SessionManager, url: string) {
+async function open(session: SessionManager, url: string, child?: string) {
   const cwd = process.cwd();
   const { extensions, runtime, errors } = await loadExtensions([entry], cwd);
   expect(errors).toEqual([]);
@@ -46,7 +46,8 @@ async function open(session: SessionManager, url: string) {
   const auth = await AuthStorage.create(":memory:");
   const models = new ModelRegistry(auth, undefined, { ignoreLocalModelConfig: true, cacheDbPath: ":memory:" });
   runtime.appendEntry = session.appendCustomEntry.bind(session);
-  const runner = new ExtensionRunner(extensions, runtime, cwd, session, models);
+  const agent = child ? { kind: "sub", name: "scout", id: child, depth: 1, parentId: "Main" } as const : undefined;
+  const runner = new ExtensionRunner(extensions, runtime, cwd, session, models, undefined, undefined, undefined, undefined, agent);
   const notices: string[] = [];
   const ui = Object.assign(Object.create(runner.getUIContext()), {
     notify: (message: string) => { notices.push(message); },
@@ -76,14 +77,16 @@ async function open(session: SessionManager, url: string) {
   const history = () => session.buildSessionContext().messages;
 
   function assistant(content: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"]) {
-    session.appendMessage({
+    const message: AssistantMessage = {
       role: "assistant", content, stopReason, timestamp: ++clock,
       api: "anthropic-messages", provider: "anthropic", model: "lighthouse",
       usage: {
         input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
-    });
+    };
+    session.appendMessage(message);
+    return message;
   }
 
   return {
@@ -114,6 +117,23 @@ async function open(session: SessionManager, url: string) {
 
         session.appendCustomMessageEntry(message.customType, message.content, message.display, message.details, "user", ++clock);
       }
+    },
+    async assignment(text: string) {
+      await runner.emitBeforeAgentStart(text, undefined, []);
+      session.appendMessage({ role: "user", attribution: "agent", content: text, timestamp: ++clock });
+    },
+    async step(turnIndex: number, text: string) {
+      const calls = [crypto.randomUUID(), crypto.randomUUID()].map(id => ({
+        type: "toolCall" as const, id, name: "read", arguments: { path: `chart-${turnIndex}` },
+      }));
+      const message = assistant([{ type: "text", text: `Inspecting ${turnIndex}.` }, ...calls], "toolUse");
+      const timestamp = ++clock;
+      const toolResults = calls.map(({ id }, i): Extract<Message, { role: "toolResult" }> => ({
+        role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text: `${text} ${i}` }],
+        isError: false, timestamp,
+      }));
+      for (const result of toolResults) session.appendMessage(result);
+      await runner.emit({ type: "turn_end", turnIndex, message, toolResults });
     },
     /** A tool call with narration, and its result. */
     work(output: string) {
@@ -166,6 +186,196 @@ function opening([first]: Message[]): string | undefined {
 
   return first.content.map(block => block.type === "text" ? block.text : "").join("");
 }
+
+async function child(name: string, book?: string, session = newSession(), url = ATHANOR_URL!) {
+  const saved = process.env.ATHANOR_TASK_BOOK_ID;
+  if (book) process.env.ATHANOR_TASK_BOOK_ID = book;
+  else delete process.env.ATHANOR_TASK_BOOK_ID;
+  try {
+    return await open(session, url, name);
+  } finally {
+    if (saved === undefined) delete process.env.ATHANOR_TASK_BOOK_ID;
+    else process.env.ATHANOR_TASK_BOOK_ID = saved;
+  }
+}
+
+function checkPairs(sent: Message[]) {
+  const calls = sent.flatMap(message => message.role === "assistant"
+    ? message.content.flatMap(block => block.type === "toolCall" ? [block.id] : [])
+    : []);
+  const results = sent.flatMap(message => message.role === "toolResult" ? [message.toolCallId] : []);
+  expect(results).toEqual(calls);
+  return calls.length;
+}
+
+test.if(SANDBOX_MODE === "postgres")("task capture sleeps until turn 20, then folds complete batches during a run", async () => {
+  const spy = spyOn(WebSocket.prototype, "send");
+  const session = newSession();
+  const book_id = `task-${session.getSessionId()}`;
+  const a = await child("Starboard", undefined, session);
+  const b = await child("Port");
+  try {
+    await a.assignment("Find the outer buoy.");
+    await b.assignment("Find the inner buoy.");
+    for (let i = 0; i < 19; i++) await a.step(i, `depth ${i === 3 ? "xylophone42f9b1" : i}`);
+    expect(await a.sent()).toEqual(a.history());
+    await b.endRun();
+    const commands = spy.mock.calls.flatMap(([data]) => typeof data === "string" ? [JSON.parse(data).command] : []);
+    expect(commands.some(cmd => cmd.type === "prepare_context")).toBe(true);
+    expect(commands.filter(cmd => cmd.type === "research")).toHaveLength(0);
+    const parent = await archiveEnd(a);
+    await a.step(19, "shoal");
+    const first = await a.sent();
+    expect(opening(first)).toContain(`book_id "${book_id}"`);
+    expect(typed(first)).toEqual(["Find the outer buoy."]);
+    expect(checkPairs(first)).toBe(24);
+    for (let i = 20; i < 40; i++) {
+      await a.step(i, `starboard ${i}`);
+      if (i === 22) expect(opening(await a.sent())).toBe(opening(first));
+    }
+    const sent = await a.sent();
+    expect(typed(sent)).toEqual(["Find the outer buoy."]);
+    expect(checkPairs(sent)).toBe(16);
+    expect(opening(sent)).not.toBe(opening(first));
+    expect((await a.use("orihon", { mode: "search", book_id, query: "xylophone42f9b1" })).entries[0].seq).toBe(3);
+    const original = await a.use("orihon", { mode: "unfold", book_id, level: 0, first: 3 });
+    expect(original.entries[0].text).toContain("xylophone42f9b1");
+    expect(original.entries[0].text).toContain("chart-3");
+    expect((await a.use("orihon", { mode: "range", book_id, start: 0, limit: 1 })).entries[0].text).toContain("Find the outer buoy.");
+    expect(await b.sent()).toEqual(b.history());
+    for (let i = 0; i < 20; i++) await b.step(i, `port ${i}`);
+    expect(opening(await b.sent())).not.toContain(book_id);
+    expect(opening(await b.sent())).not.toContain("outer buoy");
+    await a.endRun();
+    await b.endRun();
+    await withOmp(newSession(), async main => {
+      expect(await archiveEnd(main)).toBe(parent);
+    });
+    expect(await archiveEnd(a)).toBe(40);
+    expect((await a.use("orihon", { mode: "range", book_id, start: 0, limit: 1 })).end).toBe(40);
+  } finally {
+    spy.mockRestore();
+    await a.close();
+    await b.close();
+  }
+}, 30_000);
+
+test("a child's unqualified tools keep room reads until capture, but never write the parent", async () => {
+  await withOmp(newSession(), async main => {
+    await main.command("fold");
+    const first = await archiveEnd(main);
+    await main.use("orihon_record", { text: "Room navigation chart." });
+    const sub = await child("Navigator");
+    try {
+      expect(await archiveEnd(sub)).toBe(first + 1);
+      expect((await sub.use("orihon_fold_view", foldWindow)).end).toBe(first + 1);
+      if (SANDBOX_MODE === "vault") {
+        await expect(sub.use("orihon_record", { text: "Navigator notes." })).rejects.toThrow("postgres_required");
+        expect(await archiveEnd(sub)).toBe(first + 1);
+      } else {
+        const book_id = `handoff-${crypto.randomUUID()}`;
+        await sub.use("orihon_record", { text: "Explicit handoff.", book_id });
+        expect(await archiveEnd(sub)).toBe(first + 1);
+        await sub.use("orihon_record", { text: "Navigator notes." });
+        const own = await sub.use("orihon", { mode: "range", start: 0 });
+        expect(own.entries).toEqual([{ kind: "unit", seq: 0, text: "Navigator notes." }]);
+        expect((await sub.use("orihon_fold_view", foldWindow)).tail).toEqual(own.entries);
+        expect((await sub.use("orihon", { mode: "range", start: 0, book_id })).entries[0].text).toBe("Explicit handoff.");
+        const resumed = await child("Successor", book_id);
+        try {
+          expect((await resumed.use("orihon_fold_view", foldWindow)).tail[0].text).toBe("Explicit handoff.");
+          expect(opening(await resumed.sent())).toContain("Explicit handoff.");
+        } finally {
+          await resumed.close();
+        }
+      }
+      expect(await archiveEnd(main)).toBe(first + 1);
+    } finally {
+      await sub.close();
+    }
+  });
+});
+
+test.if(SANDBOX_MODE === "postgres")("a book resumed by name keeps even a short run for its successor", async () => {
+  const book_id = `relay-${crypto.randomUUID()}`;
+  const first = await child("First", book_id);
+  try {
+    await first.assignment("Chart the reef.");
+    for (let i = 0; i < 3; i++) await first.step(i, `reef ${i}`);
+    expect(await first.sent()).toEqual(first.history());
+    await first.endRun();
+  } finally {
+    await first.close();
+  }
+
+  const second = await child("Second", book_id);
+  try {
+    const seen = opening(await second.sent());
+    expect(seen).toContain("Chart the reef.");
+    expect(seen).toContain("reef 2");
+    await second.assignment("Finish the chart.");
+    await second.step(0, "lagoon");
+    await second.endRun();
+    expect((await second.use("orihon", { mode: "range", book_id, start: 0 })).end).toBe(4);
+  } finally {
+    await second.close();
+  }
+});
+
+test.if(SANDBOX_MODE === "postgres")("one child claims a resume ID and an outage cannot move turns to another book", async () => {
+  const book_id = `resume-${crypto.randomUUID()}`;
+  const session = newSession();
+  const offline = await child("Pilot", book_id, session, unreachable);
+  try {
+    await offline.assignment("Check the old channel.");
+    for (let i = 0; i < 20; i++) await offline.step(i, `missed ${i}`);
+    expect(await offline.sent()).toEqual(offline.history());
+    expect(session.getEntries().at(-1)).toMatchObject({
+      type: "custom", customType: "athanor.turn", data: { bookId: book_id, pendingFrom: expect.any(String) },
+    });
+  } finally {
+    await offline.close();
+  }
+  const otherId = `different-${crypto.randomUUID()}`;
+  const other = await child("Different", otherId, session);
+  try {
+    expect((await other.use("orihon", { mode: "range", book_id: otherId, start: 0 })).end).toBe(0);
+    expect(await other.sent()).toEqual(other.history());
+  } finally {
+    await other.close();
+  }
+
+  const same = newSession();
+  const lost = await child("Signal", book_id, same, unreachable);
+  try {
+    await lost.assignment("Signal the lighthouse.");
+    for (let i = 0; i < 20; i++) await lost.step(i, `lighthouse ${i}`);
+  } finally {
+    await lost.close();
+  }
+  const owner = await child("Signal", book_id, same);
+  const sibling = await child("Buoy", book_id);
+  try {
+    const page = await owner.use("orihon", { mode: "range", book_id, start: 0 });
+    expect(page.end).toBe(20);
+    for (const { seq, text } of page.entries) expect(text).toContain(`lighthouse ${seq} 0`);
+    expect(opening(await owner.sent())).toContain(book_id);
+    await sibling.assignment("Independent job.");
+    for (let i = 0; i < 20; i++) await sibling.step(i, `independent ${i}`);
+    expect(opening(await sibling.sent())).not.toContain(book_id);
+    expect(opening(await sibling.sent())).not.toContain("lighthouse");
+    expect((await owner.use("orihon", { mode: "range", book_id, start: 0 })).end).toBe(20);
+  } finally {
+    await owner.close();
+    await sibling.close();
+  }
+  const successor = await child("Relief", book_id);
+  try {
+    expect(opening(await successor.sent())).toContain("lighthouse");
+  } finally {
+    await successor.close();
+  }
+}, 30_000);
 
 test("offline backlogs keep the newest exchanges inside the wire budget including separators", () => {
   const backlog = [...Array<string>(40_000).fill("older message"), "recent", "newest"];

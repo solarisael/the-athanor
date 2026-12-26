@@ -11,12 +11,20 @@ Implemented in source. This is not a release or deployment receipt.
 | #165 · Familiar context | `prepare_context` accepts `familiar` and `project`. Workers get whole lessons, with optional room notebooks for explicit handoffs. |
 | #168 · Documentation | [Technical aliases](VOCABULARY.md), current [runtime contracts](ARCHITECTURE.md) and [verification commands](EVIDENCE.md). |
 
-## Wave 2 — planned, not shipped
+## Wave 2
+
+Implemented in source. This is not a release or deployment receipt.
+
+| Change | Current contract |
+|---|---|
+| #166 · Task archives | An OMP subagent folds its own long run after 20 tool turns, in a book separate from the room archive. PostgreSQL only. Expired books need a manual sweep. |
+| #167 · Familiar continuity | A familiar with `persistent: true` keeps notes in its room and can propose up to three GIGA candidates per book. Nothing is promoted without a review. |
+| #169 · Jev judge | Optional and off by default. Jev picks the `auto` mode, orders Recall and judges GIGA evidence, with local rules as the fallback. |
+
+Planned, not shipped:
 
 | Issue | Proposed work | Boundary today |
 |---|---|---|
 | #161 | Pulse v2: Atlas & Loom | The loopback console is live. The old public Pages pipeline is retired. |
-| #166 | Kitten Rung 2: task-bounded ephemeral Orihon | Room capture does not archive subagent conversations. A notebook is not a transcript. |
-| #167 | Kitten Rung 3: persistent familiar continuity and kitten-to-GIGA promotion | No independent familiar continuity or automatic promotion from worker activity. |
 
 See [limitations](LIMITATIONS.md) for boundaries that do not imply a delivery commitment.

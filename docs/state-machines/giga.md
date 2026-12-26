@@ -56,7 +56,8 @@ Hearth owns the queue, review and worker machines in `crates/hearth/src/machines
 
 - Only a `running` worker can claim. It handles one event at a time.
 - `crates/house-runtime/src/background/mod.rs` runs one worker for each active PostgreSQL room. It uses `enable`, `begin_close` and `closed` only.
-- Classification is local text selection with a five-second deadline (`crates/house-runtime/src/background/extraction.rs`). No conversation text leaves the House.
+- By default, classification is local text selection with a five-second deadline (`crates/house-runtime/src/background/extraction.rs`), and no conversation text leaves the House.
+- With the optional Jev judge on, a room outside `quiet` mode asks Jev first (`crates/jev-client`). Any Jev failure falls back to local selection in the same attempt, so an outage never uses up attempts. The deadline grows by the Jev GIGA timeout.
 - A stopped worker leaves its lease to expire. A later claim recovers the event.
 
 ## Reach

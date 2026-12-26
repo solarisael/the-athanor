@@ -10,6 +10,7 @@ anyhow = "1"
 async-nats = { version = "=0.50.0", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 chrono = { workspace = true, features = ["clock"] }
 dispatch = { path = "../dispatch" }
+dispatch-library = { path = "../dispatch-library" }
 giga = { path = "../giga" }
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }

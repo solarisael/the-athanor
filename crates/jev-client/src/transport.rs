@@ -29,7 +29,9 @@ pub(crate) struct HttpTransport {
 
 impl HttpTransport {
     pub(crate) fn new(endpoint: Url, api_key: String) -> Result<Self, TransportError> {
+        // A loopback endpoint may be plain HTTP, and a proxy would then read the key.
         let client = Client::builder()
+            .no_proxy()
             .redirect(Policy::none())
             .build()
             .map_err(|_| TransportError::Network)?;
@@ -49,6 +51,9 @@ impl HttpTransport {
     ) -> Result<Map<String, Value>, TransportError> {
         if body.len() > max_packet_bytes {
             return Err(TransportError::Oversize);
+        }
+        if deadline.is_zero() {
+            return Err(TransportError::Timeout);
         }
 
         let request = self
@@ -179,6 +184,25 @@ pub(crate) fn parse_noul(answers: &Map<String, Value>, id: &str) -> Option<f64> 
     unit_f64(answer.get("noul"))
 }
 
+/// Control characters go: storage refuses them, and JSON spends six bytes on each.
 pub(crate) fn clip_chars(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
+    printable(text).take(max_chars).collect()
+}
+
+/// Also bounds the bytes that the text takes inside a JSON string.
+pub(crate) fn clip_json(text: &str, max_chars: usize, max_bytes: usize) -> String {
+    printable(text)
+        .take(max_chars)
+        .scan(0, |bytes, c| {
+            *bytes += match c {
+                '"' | '\\' | '\n' | '\r' | '\t' => 2,
+                _ => c.len_utf8(),
+            };
+            (*bytes <= max_bytes).then_some(c)
+        })
+        .collect()
+}
+
+fn printable(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter(|c| giga::is_printable(*c))
 }

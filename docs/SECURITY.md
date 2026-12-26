@@ -106,11 +106,12 @@ Start harnesses without `DATABASE_URL` and `NATS_URL`; they do not need them.
 |---|---|---|
 | Model provider | The prompt, including House context | Use a local model or `quiet` mode |
 | Embeddings | Each new memory's body, explicit searches, and the prompt text used for automatic Recall | Off until you set an endpoint. It must use HTTPS or loopback. |
+| Jev judge | The prompt text and matching Recall excerpts and lesson titles; for GIGA, captured user turns and excerpts of up to eight recent memories, private ones included | Off until you set `ATHANOR_JEV_ENABLED=1` and a key. It must use HTTPS or loopback. A `quiet` room sends nothing. |
 | `athanor check-update` | A request to GitHub, without the House token | Runs only when you call it |
 | Remote PostgreSQL or NATS | Records, or signed paper-boat pointers | Use local services |
 
 `quiet` mode stops automatic context. It does not hide the results of tools that the agent calls.
-Orihon folding and GIGA extraction run locally and call no model.
+Orihon folding runs locally and calls no model. GIGA extraction does too, unless you turn on the Jev judge.
 
 ## Redaction has limits
 

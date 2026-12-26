@@ -9,12 +9,12 @@ use akasha::{
     canon::{self, Entity, Lookup},
     designs,
 };
-use dispatch_context::{Context, refuse, storage};
+use dispatch_context::{Context, storage};
 use familiar_continuity::Error as FamiliarError;
 use hearth::{StateAtom, machines::authority::RecordAuthority};
 use hearth_ids::Rfc3339Timestamp;
 use protocol::{
-    Failure, FailureClass,
+    Failure,
     commands::library::{
         CanonEntity, CanonRead, CanonSelector, Command, DesignDoc, DesignDocCount, DesignDocRead,
         DesignDocWrite, Reply,
@@ -46,23 +46,25 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
         Command::RoomStateSet(request) => room::set(ctx, request).await,
         Command::RecallPolicyRead {} => room::recall_policy(ctx).await,
         Command::RecallPolicySet { mode } => room::set_recall_policy(ctx, *mode).await,
-        Command::FamiliarContinuityRead { familiar_id, limit } => {
-            let persistent = familiar_continuity::is_persistent(
+        Command::FamiliarContinuityRead {
+            familiar_id,
+            before,
+            limit,
+        } => {
+            let page = familiar_continuity::read_notes(
                 ctx.pool,
                 &ctx.actor.room,
                 familiar_id.as_str(),
-            )
-            .await
-            .map_err(storage)?;
-            let notes = familiar_continuity::read_notes(
-                ctx.pool,
-                &ctx.actor.room,
-                familiar_id.as_str(),
+                *before,
                 limit.map_or(20, |n| n.get()),
             )
             .await
-            .map_err(storage)?;
-            Ok(Reply::FamiliarContinuityRead { persistent, notes })
+            .map_err(FamiliarError::failure)?;
+            Ok(Reply::FamiliarContinuityRead {
+                persistent: page.persistent,
+                notes: page.notes,
+                more: page.more,
+            })
         }
         Command::FamiliarContinuityWrite {
             familiar_id,
@@ -79,14 +81,7 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
                 project.as_ref(),
             )
             .await
-            .map_err(|err| match err {
-                FamiliarError::NotPersistent => refuse(
-                    FailureClass::Forbidden,
-                    "familiar_not_persistent",
-                    "Familiar is not opted into persistent continuity in this room's spellbook",
-                ),
-                other => storage(other),
-            })?;
+            .map_err(FamiliarError::failure)?;
             Ok(Reply::FamiliarContinuityWrite { id })
         }
         Command::FamiliarContinuityPrune {
@@ -100,7 +95,7 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> F<Reply> {
                 keep_latest.unwrap_or(0),
             )
             .await
-            .map_err(storage)?;
+            .map_err(FamiliarError::failure)?;
             Ok(Reply::FamiliarContinuityPrune { deleted })
         }
     }

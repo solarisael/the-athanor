@@ -11,7 +11,7 @@ use giga::{RoomWorker, RunOutcome, Store};
 use hearth::machines::{Transition, giga::GigaWorkerEvent};
 use hearth_ids::{RoomKey, Slug};
 use insula::Insula;
-use jev_client::{GigaJudge, JevClient};
+use jev_client::JevClient;
 use origami::cranes::Broker;
 use sqlx::PgPool;
 use tokio::{
@@ -20,7 +20,7 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use extraction::Local;
+use extraction::{Judge, Local};
 
 const IO_LIMIT: Duration = Duration::from_secs(5);
 
@@ -181,7 +181,11 @@ impl Background {
             pool: &self.pool,
             operator: identity.operator.as_ref(),
         };
-        let classifier = GigaJudge::new(self.jev_client.as_deref(), &local);
+        let classifier = Judge {
+            jev: self.jev_client.as_deref(),
+            room: &identity.room,
+            local: &local,
+        };
         let mut ticks = interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.worker_edge(&mut worker, GigaWorkerEvent::Enable).await;

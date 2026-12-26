@@ -147,6 +147,27 @@ OMP and MCP sessions in the same room share its notebooks.
 The optional `familiar` name says who wrote a note. It does not limit who can read it.
 A notebook does not start or reserve a worker.
 
+### Long subagent runs
+
+In OMP with a PostgreSQL House, each subagent gets its own task archive. You do not need to set it up.
+Nothing is sent until the subagent reaches 20 tool turns. Then older tool turns are folded in its context, and the full text stays readable with `orihon` and the `book_id` shown there. The assignment itself is never folded.
+
+To continue an earlier book, start OMP with `ATHANOR_TASK_BOOK_ID` set to its ID. Only one running subagent can hold that book. It is recorded even when the run is short.
+
+A book expires 14 days after its last write unless `orihon_record` sets `retain`. Expired books stay until you run `task_orihon_sweep`.
+Task archives never enter the room's own archive. A Vault House refuses them.
+
+### Let a familiar keep notes
+
+A familiar with `persistent: true` in the spellbook keeps its own craft notes in this room. It is off by default.
+The room's page wins over the House page, so a room can turn it off.
+
+- `familiar_continuity_write` adds a note. The familiar receives its latest notes when it wakes.
+- `familiar_continuity_read` returns notes newest first. When `more` is true, pass the last note's `id` as `before`.
+- `familiar_continuity_prune` keeps the latest `keep_latest` notes, or none if you omit it.
+
+The spellbook id, agent name, display name and aliases all reach the same notes.
+
 ## Work across rooms
 
 - **Hallways** hold messages between rooms. Create one with `hallway_create` and name the rooms that may join. Each room then uses `hallway_join`, `hallway_post` and `hallway_read`.
@@ -182,7 +203,7 @@ Antigravity uses the same MCP server for tools. Its hooks do not record Orihon t
 
 ## Tools
 
-The [catalog](adapters/core/src/catalog.ts) defines every tool. OMP registers all 67.
+The [catalog](adapters/core/src/catalog.ts) defines every tool. OMP registers all 72.
 Tools marked with an asterisk are not in MCP.
 
 | Area | Tools |
@@ -192,11 +213,11 @@ Tools marked with an asterisk are not in MCP.
 | Canon and design | `canon_read`, `canon_write`, `design_doc`, `design_doc_write` |
 | Lessons | `lessons`, `update_lesson`, `delete_lesson`, `lessons_evaluate`* |
 | Room | `room_state`, `set_room_state`, `recall_policy`, `set_recall_policy`, `prepare_context`, `chat_say`, `spirit_step`* |
-| Workers | `familiar_status`, `spellbook_write`, `worker_notebook_append`, `worker_notebook_read`, `worker_step`* |
-| Orihon | `orihon`, `orihon_mode`, `orihon_status`*, `orihon_record`*, `orihon_fold_view`* |
+| Workers | `familiar_status`, `spellbook_write`, `worker_notebook_append`, `worker_notebook_read`, `familiar_continuity_read`, `familiar_continuity_write`, `familiar_continuity_prune`, `worker_step`* |
+| Orihon | `orihon`, `orihon_mode`, `task_orihon_sweep`, `orihon_status`*, `orihon_record`*, `orihon_fold_view`* |
 | Hallways | `hallway_create`, `hallway_join`, `hallway_post`, `hallway_read`, `hallway_inbox`, `hallway_knock_policy`, `hallway_knock_create`, `hallway_knock_step` |
 | Docket | `docket_post_quest`, `docket_claim`, `docket_submit`, `docket_settle_item`, `docket_abandon`, `quest_board`, `quest_evidence`, `quest_report` |
-| GIGA | `giga_candidate_list`, `giga_health`, `giga_queue_maintenance`, `giga_review`, `giga_promote_memory`, `giga_promote_coding_lesson`, `giga_promote_project_lesson` |
+| GIGA | `familiar_propose`, `giga_candidate_list`, `giga_health`, `giga_queue_maintenance`, `giga_review`, `giga_promote_memory`, `giga_promote_coding_lesson`, `giga_promote_project_lesson` |
 | Spells | `spell_list`, `spell_upsert`, `spell_casts`, `spell_cast_evidence`, `spell_tier_chains`, `spell_tier_chain_upsert`, `spell_eval_record`, `spell_eval_latest` |
 | Restart | `restart_request`*, `restart_transition`* |
 

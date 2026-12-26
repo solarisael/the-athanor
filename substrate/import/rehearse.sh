@@ -2,6 +2,8 @@
 # Internal pre-boot phase. The owning sandbox has installed v1 and every organ.
 set -euo pipefail
 export LC_ALL=C PGOPTIONS='-c client_min_messages=warning'
+set -E
+trap 'echo "import rehearsal failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 work=${SANDBOX_DIR:?}
 [[ $SANDBOX_PG_URL =~ ^postgresql://postgres@localhost:55432/postgres\?host=(/tmp/athanor-socket\.[A-Za-z0-9]{8})$ ]]
 [[ -S ${BASH_REMATCH[1]}/.s.PGSQL.55432 && $HOME == "$work/home" ]]
@@ -43,7 +45,12 @@ refuse() {
         echo 'unexpected importer acceptance' >&2
         exit 1
     fi
-    grep -Fq "$expected" "$work/refusal"
+    if ! grep -Fq "$expected" "$work/refusal"; then
+        echo "importer refused for another reason; expected: $expected" >&2
+        # The refusal can hold a credential, so check it before showing it.
+        grep -Eq 'postgres(ql)?://|import-secret' "$work/refusal" || cat "$work/refusal" >&2
+        exit 1
+    fi
     if grep -Eq 'postgres(ql)?://|import-secret' "$work/refusal"; then
         echo 'credential in importer refusal' >&2
         exit 1

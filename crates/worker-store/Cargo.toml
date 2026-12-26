@@ -13,4 +13,8 @@ orihon-fold = { path = "../orihon-fold" }
 protocol = { path = "../protocol" }
 sqlx.workspace = true
 thiserror = "2"
+tokio.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }

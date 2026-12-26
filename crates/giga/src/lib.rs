@@ -12,6 +12,12 @@ pub use queue::{
 pub use review::{Candidate, CandidateDraft, MemoryWriter, Promotion, PromotionReceipt, Review};
 pub use worker::{Classifier, ClassifierFailure, RecallReader, RoomWorker, RunOutcome};
 
+/// `NonEmptyText` refuses every other control character. Captured text can hold them,
+/// for example from pasted terminal output.
+pub fn is_printable(c: char) -> bool {
+    !c.is_control() || matches!(c, '\n' | '\r' | '\t')
+}
+
 #[derive(Debug)]
 pub enum Error {
     InactiveSpirit,

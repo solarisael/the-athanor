@@ -827,7 +827,10 @@ dependencies = [
  "presence",
  "protocol",
  "recording",
+ "serde_json",
  "sqlx",
+ "tempfile",
+ "tokio",
  "worker-store",
 ]
 
@@ -1286,6 +1289,7 @@ dependencies = [
  "async-nats",
  "chrono",
  "dispatch",
+ "dispatch-library",
  "docket",
  "futures-util",
  "giga",
@@ -4132,6 +4136,7 @@ dependencies = [
  "protocol",
  "sqlx",
  "thiserror",
+ "tokio",
  "uuid",
 ]
 

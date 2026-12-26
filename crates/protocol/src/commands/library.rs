@@ -29,7 +29,18 @@ pub enum Command {
     },
     FamiliarContinuityRead {
         familiar_id: NonEmptyText<128>,
-        #[serde(default)]
+        /// Exclusive cursor: the last note id on the previous page.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        before: Option<PositiveId>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         limit: Option<NonZeroU16>,
     },
     FamiliarContinuityWrite {
@@ -41,7 +52,11 @@ pub enum Command {
     },
     FamiliarContinuityPrune {
         familiar_id: NonEmptyText<128>,
-        #[serde(default)]
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         keep_latest: Option<u16>,
     },
 }
@@ -117,6 +132,7 @@ pub enum Reply {
     FamiliarContinuityRead {
         persistent: bool,
         notes: Vec<FamiliarNote>,
+        more: bool,
     },
     FamiliarContinuityWrite {
         id: PositiveId,

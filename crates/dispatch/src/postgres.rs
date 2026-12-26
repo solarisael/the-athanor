@@ -208,14 +208,14 @@ impl PgHouse {
         let actor = self.actor()?;
         let profile = dispatch_library::recall_profile(&self.pool, &actor).await?;
         let query = &request.query;
-        let jev = self.jev_client.as_deref();
+        let jev = self.jev_client.as_deref().map(JevClient::turn);
         dispatch_library::prepare::context(
             &actor.room,
             request,
             profile,
             jev,
             |name| dispatch_library::prepare::lessons(&self.pool, &actor, name, request),
-            |bound, mode| async move {
+            |bound, mode, jev| async move {
                 let vector = QueryVector::optional(self.embed_client.as_deref(), query).await;
                 let hits = self
                     .recall_prepared(

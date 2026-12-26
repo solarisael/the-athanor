@@ -20,6 +20,8 @@ const OWNERS: &[(&str, &str)] = &[
     ("docket_items", "item_id"),
     ("docket_progress", "progress_id"),
     ("docket_quests", "quest_id"),
+    ("familiar_notes", "id"),
+    ("familiar_proposals", "proposal_id"),
     ("giga_candidates", "candidate_id"),
     ("giga_events", "event_id"),
     ("giga_reviews", "review_id"),

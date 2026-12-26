@@ -55,24 +55,30 @@ CREATE OR REPLACE FUNCTION worker_orihon_source(
     hi BIGINT
 ) RETURNS TEXT LANGUAGE plpgsql STABLE AS $$
 DECLARE
+    width BIGINT;
     mid BIGINT;
-    left_hash TEXT;
-    right_hash TEXT;
 BEGIN
+    IF lvl NOT BETWEEN 0 AND 62 THEN
+        RAISE EXCEPTION 'invalid task Orihon depth';
+    END IF;
+    width := 1::bigint << lvl;
+    IF lo < 0 OR lo % width <> 0 OR hi - lo <> width - 1 THEN
+        RAISE EXCEPTION 'invalid task Orihon span';
+    END IF;
     IF lvl = 0 THEN
         RETURN (
             SELECT sha256 FROM worker_orihon_units
             WHERE room = r AND book_id = b AND unit_seq = lo
+              AND sha256 = encode(sha256(convert_to(body, 'UTF8')), 'hex')
         );
     END IF;
-    mid := lo + ((hi - lo) / 2);
-    SELECT sha256 INTO left_hash FROM worker_orihon_nodes
-        WHERE room = r AND book_id = b AND level = lvl - 1 AND start_seq = lo AND end_seq = mid;
-    SELECT sha256 INTO right_hash FROM worker_orihon_nodes
-        WHERE room = r AND book_id = b AND level = lvl - 1 AND start_seq = mid + 1 AND end_seq = hi;
-    IF left_hash IS NULL OR right_hash IS NULL THEN
-        RETURN NULL;
-    END IF;
-    RETURN encode(sha256(convert_to(left_hash || ':' || right_hash, 'UTF8')), 'hex');
+    mid := lo + width / 2;
+    RETURN (
+        SELECT encode(sha256(convert_to(l.sha256 || ':' || h.sha256, 'UTF8')), 'hex')
+        FROM worker_orihon_nodes l JOIN worker_orihon_nodes h USING (room, book_id, level)
+        WHERE l.room = r AND l.book_id = b AND l.level = lvl - 1
+          AND l.start_seq = lo AND l.end_seq = mid - 1
+          AND h.start_seq = mid AND h.end_seq = hi
+    );
 END;
 $$;

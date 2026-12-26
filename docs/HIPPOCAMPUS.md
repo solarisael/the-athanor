@@ -34,6 +34,8 @@ The extractor in `crates/house-runtime/src/background/extraction.rs` runs inside
 
 This is a simple text rule. It does not judge importance, detect paraphrases or choose between a memory and a lesson. The reviewer does that.
 
+With the optional [Jev judge](../INSTALL.md#host-settings) on, a room outside `quiet` mode sends its captured user turns and up to eight memory excerpts to Jev first. If Jev fails for any reason, the text rule above decides instead.
+
 A temporary failure or a timeout returns the event to the queue. The fifth failed attempt moves it to `dead_letter`. Invalid evidence goes there at once. A worker failure does not block conversation, Recall or memory writes.
 
 ## Review candidates
@@ -110,7 +112,7 @@ A purge never removes waiting or leased events, or events with candidates. It de
 - Move states only through `crates/hearth/src/machines/giga.rs`. The database refuses other moves.
 - Keep the audit append-only.
 
-Candidates proposed by familiars are planned in [#167](https://github.com/solarisael/the-athanor/issues/167) and are not built. See the [roadmap](./ROADMAP.md) for other planned work.
+A familiar can also propose a candidate with `familiar_propose`, at most three for each task book. It enters the same review queue, tagged with the familiar, book and project. See the [roadmap](./ROADMAP.md) for planned work.
 
 ## Related guides
 

@@ -43,8 +43,9 @@ pub const TARGET: &str = "
     active_boat_paths akasha_commons_rooms akasha_embeddings akasha_memory_search
     anamnesis anamnesis_reps boat_inbox crane_dead_letters
     crane_outbox design_documents docket_attempts docket_capabilities docket_events docket_goals
-    docket_items docket_progress docket_quests docket_verdicts giga_candidates giga_event_attempts
-    giga_events giga_promotion_targets giga_reviews giga_turn_identities hallway_channels
+    docket_items docket_progress docket_quests docket_verdicts familiar_notes familiar_proposals
+    giga_candidates giga_event_attempts giga_events giga_promotion_targets giga_reviews
+    giga_turn_identities hallway_channels
     hallway_invitations hallway_knock_admission hallway_knocks hallway_members hallway_messages
     hallway_read_positions insula_observations insula_transition_houses insula_transitions
     insula_transitions_daily lesson_embeddings lesson_trigger_events lessons memories memory_amendments
@@ -52,7 +53,8 @@ pub const TARGET: &str = "
     memory_threads named_entities operators orihon_nodes orihon_units paper_boats
     restart_capabilities restart_intent_events restart_intents room_settings spell_casts
     spell_eval_runs spell_tier_chains spellbook_pages spells spirit_texts spirits units
-    worker_instances worker_notebooks worker_swarms";
+    worker_instances worker_notebooks worker_orihon_books worker_orihon_nodes worker_orihon_units
+    worker_swarms";
 
 pub const SNAPSHOT: &str = "import_source import_archive";
 

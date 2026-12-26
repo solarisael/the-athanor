@@ -102,7 +102,8 @@ impl Entry {
         self.text
     }
 
-    fn verified(key: Key, text: String, source: Option<String>, digest: String) -> Result<Self> {
+    /// Verify a stored entry against its immediate source and persisted digest.
+    pub fn verified(key: Key, text: String, source: Option<String>, digest: String) -> Result<Self> {
         // Rebuild using the same size, redaction and provenance checks as a write.
         let entry = Self::prepare(key, &text, source)?;
 

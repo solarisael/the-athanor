@@ -15,10 +15,19 @@ const EMBED_VARS: [&str; 4] = [
     "ATHANOR_EMBED_TIMEOUT_SECS",
 ];
 
+const JEV_VARS: [&str; 6] = [
+    "ATHANOR_JEV_ENABLED",
+    "TYPESAFE_API_KEY",
+    "ATHANOR_JEV_URL",
+    "ATHANOR_JEV_MODEL",
+    "ATHANOR_JEV_TURN_TIMEOUT_MS",
+    "ATHANOR_JEV_GIGA_TIMEOUT_MS",
+];
+
 fn host(dir: &Path, mode: &str) -> Command {
     let mut host = Command::new(env!("CARGO_BIN_EXE_athanor-host"));
 
-    for name in EMBED_VARS {
+    for name in EMBED_VARS.iter().chain(&JEV_VARS) {
         host.env_remove(name);
     }
     host.env("ATHANOR_MODE", mode)
@@ -35,18 +44,19 @@ fn host(dir: &Path, mode: &str) -> Command {
 }
 
 #[test]
-fn vault_ignores_malformed_embedding_settings() -> Result<()> {
+fn vault_ignores_malformed_provider_settings() -> Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::create_dir_all(dir.path().join("vault/study"))?;
     let mut host = host(dir.path(), "vault");
 
-    for name in EMBED_VARS {
+    for name in EMBED_VARS.iter().chain(&JEV_VARS) {
         host.env(name, "not valid");
     }
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         host.env(EMBED_VARS[2], std::ffi::OsStr::from_bytes(b"\xff"));
+        host.env(JEV_VARS[0], std::ffi::OsStr::from_bytes(b"\xff"));
     }
     let mut child = host.stdout(Stdio::piped()).spawn()?;
     let mut line = String::new();
@@ -56,6 +66,37 @@ fn vault_ignores_malformed_embedding_settings() -> Result<()> {
     read?;
 
     assert!(line.starts_with("ATHANOR_LISTEN=127.0.0.1:"), "{line:?}");
+    Ok(())
+}
+
+#[test]
+fn postgres_reads_the_jev_switch_from_the_environment() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let failure = |switch: &str, key: Option<&str>| -> Result<String> {
+        let mut host = host(dir.path(), "postgres");
+        host.env(JEV_VARS[0], switch);
+        if let Some(key) = key {
+            host.env(JEV_VARS[1], key);
+        }
+        let output = host.output()?;
+        assert!(!output.status.success());
+        Ok(String::from_utf8(output.stderr)?)
+    };
+
+    for on in ["1", "true", "TRUE", "yes", "Yes", "on"] {
+        let error = failure(on, None)?;
+        assert!(error.contains("requires TYPESAFE_API_KEY"), "{on}: {error}");
+        // A complete setting passes configuration and stops at the unusable database URL.
+        let error = failure(on, Some("sk-secret"))?;
+        assert!(error.contains("House initialization failed"), "{on}: {error}");
+    }
+    for off in ["0", "false", "no", "off", "", " "] {
+        let error = failure(off, None)?;
+        assert!(error.contains("House initialization failed"), "{off}: {error}");
+    }
+    let error = failure("maybe", Some("sk-secret"))?;
+    assert!(error.contains("ATHANOR_JEV_ENABLED must be 1 or 0"), "{error}");
+    assert!(!error.contains("sk-secret"), "{error}");
     Ok(())
 }
 

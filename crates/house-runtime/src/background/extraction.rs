@@ -1,11 +1,55 @@
-//! Local review proposals only. No conversation evidence leaves the House.
+//! Local review proposals. Conversation evidence leaves the House only through an enabled
+//! Jev judge, and never from a Quiet room.
+use akasha::Actor;
+use dispatch_library::recall_mode;
 use giga::{CandidateDraft, Classifier, ClassifierFailure, RecallReader, Source, SourceRole};
 use hearth_ids::{NonEmptyText, OperatorKey, RoomKey};
+use jev_client::{GigaJudge, JevClient};
+use protocol::commands::library::RecallMode;
 use sqlx::PgPool;
+
+pub(super) struct Judge<'a> {
+    pub jev: Option<&'a JevClient>,
+    pub room: &'a RoomKey,
+    pub local: &'a Local<'a>,
+}
+
+impl Judge<'_> {
+    /// A room whose policy cannot be read counts as Quiet.
+    async fn quiet(&self) -> bool {
+        let Some(operator) = self.local.operator.cloned() else {
+            return true;
+        };
+        let room = self.room.clone();
+        let mode = recall_mode(self.local.pool, &Actor { room, operator }).await;
+
+        matches!(mode, Ok(RecallMode::Quiet) | Err(_))
+    }
+}
+
+impl Classifier for Judge<'_> {
+    async fn classify(
+        &self,
+        sources: &[Source],
+        known: &[NonEmptyText<1024>],
+    ) -> Result<Vec<CandidateDraft>, ClassifierFailure> {
+        let jev = match self.jev {
+            Some(client) if !self.quiet().await => Some(client),
+            _ => None,
+        };
+        GigaJudge::new(jev, self.local)
+            .classify(sources, known)
+            .await
+    }
+}
 
 pub(super) struct Local<'a> {
     pub pool: &'a PgPool,
     pub operator: Option<&'a OperatorKey>,
+}
+
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| giga::is_printable(*c)).collect()
 }
 
 impl RecallReader for Local<'_> {
@@ -23,10 +67,11 @@ impl RecallReader for Local<'_> {
         .await
         .map_err(|_| ClassifierFailure::Temporary)?;
 
-        rows.into_iter()
-            .map(NonEmptyText::parse)
-            .collect::<Result<_, _>>()
-            .map_err(|_| ClassifierFailure::InvalidEvidence)
+        // Context only: a memory that cannot be shown must not fail the event.
+        Ok(rows
+            .iter()
+            .filter_map(|body| NonEmptyText::parse(printable(body)).ok())
+            .collect())
     }
 }
 
@@ -48,7 +93,8 @@ impl Classifier for Local<'_> {
 
             // Preserve a whole declarative line and its exact source pointer,
             // never convert a question, acknowledgement or duplicate into a fact.
-            let line = source.text.lines().map(str::trim).find(|line| {
+            let text = printable(&source.text);
+            let line = text.lines().map(str::trim).find(|line| {
                 line.split_whitespace().nth(2).is_some()
                     && !line.ends_with(['?', '？'])
                     && line.chars().count() <= 2048
@@ -56,10 +102,9 @@ impl Classifier for Local<'_> {
             });
 
             if let Some(line) = line
-                && seen.insert(line)
+                && let Ok(summary) = NonEmptyText::parse(line)
+                && seen.insert(summary.clone())
             {
-                let summary =
-                    NonEmptyText::parse(line).map_err(|_| ClassifierFailure::InvalidEvidence)?;
                 drafts.push(CandidateDraft {
                     summary,
                     proof_ids: vec![source.id.clone()],

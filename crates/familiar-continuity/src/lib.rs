@@ -3,11 +3,15 @@
 //! and all upward promotion flows exclusively through the parent room's GIGA review queue.
 #![forbid(unsafe_code)]
 
-use akasha::documents;
+pub mod spellbook;
+
 use hearth::{StateAtom, machines::spirits::SpiritLifecycle};
-use hearth_ids::{CommonsOrRoomKey, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug};
-use protocol::commands::library::{FamiliarNote, FamiliarNoteKind, SpellbookPage};
-use serde_json::{Value, json};
+use hearth_ids::{PositiveId, Rfc3339Timestamp, RoomKey, Slug};
+use protocol::{
+    Failure, FailureClass,
+    commands::library::{FamiliarNote, FamiliarNoteKind},
+};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -37,8 +41,28 @@ pub enum Error {
     NotPersistent,
     #[error("per-task GIGA proposal cap reached for this book")]
     ProposalCapReached,
+    #[error("the stored spellbook page is not valid")]
+    InvalidPage(&'static str),
+    #[error("the familiar name matches more than one spellbook entry")]
+    Ambiguous,
+    #[error("familiar spellbook storage error")]
+    PageStorage(#[from] akasha::Error),
     #[error("familiar continuity storage error")]
     Storage(#[from] sqlx::Error),
+}
+
+impl Error {
+    pub fn failure(self) -> Failure {
+        let (class, code) = match self {
+            Self::InactiveSpirit => (FailureClass::Forbidden, "active_spirit_required"),
+            Self::NotPersistent => (FailureClass::Forbidden, "familiar_not_persistent"),
+            Self::ProposalCapReached => (FailureClass::PreconditionFailed, "proposal_cap_reached"),
+            Self::InvalidPage(code) => (FailureClass::PreconditionFailed, code),
+            Self::Ambiguous => (FailureClass::Conflict, "ambiguous_familiar"),
+            Self::Storage(_) | Self::PageStorage(_) => (FailureClass::Internal, "storage_failed"),
+        };
+        Failure::new(class, code, "dispatch", self.to_string())
+    }
 }
 
 pub async fn install(pool: &PgPool) -> sqlx::Result<()> {
@@ -46,36 +70,6 @@ pub async fn install(pool: &PgPool) -> sqlx::Result<()> {
         .execute(pool)
         .await?;
     Ok(())
-}
-
-/// Check whether `familiar_id` is declared with `persistent: true` in the room's effective spellbook.
-pub async fn is_persistent(pool: &PgPool, room: &RoomKey, familiar_id: &str) -> Result<bool, Error> {
-    let room_page = load_page(pool, &CommonsOrRoomKey::Room(room.clone())).await?;
-    let house_page = load_page(pool, &CommonsOrRoomKey::Commons).await?;
-    let needle = familiar_id.to_ascii_lowercase();
-
-    for page in [room_page, house_page] {
-        if let Some(found) = page.familiars.iter().flatten().find(|f| {
-            f.id.as_str().eq_ignore_ascii_case(&needle)
-                || f.omp_agent
-                    .as_ref()
-                    .is_some_and(|a| a.as_str().eq_ignore_ascii_case(&needle))
-                || f.name.as_str().eq_ignore_ascii_case(&needle)
-        }) {
-            return Ok(found.persistent);
-        }
-    }
-    Ok(false)
-}
-
-async fn load_page(pool: &PgPool, scope: &CommonsOrRoomKey) -> Result<SpellbookPage, Error> {
-    let stored = documents::spellbook::<Value>(pool, scope)
-        .await
-        .map_err(|_| Error::InactiveSpirit)?;
-    let Some(value) = stored else {
-        return Ok(SpellbookPage::default());
-    };
-    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 pub async fn write_note(
@@ -86,9 +80,10 @@ pub async fn write_note(
     body: &str,
     project: Option<&Slug>,
 ) -> Result<PositiveId, Error> {
-    if !is_persistent(pool, room, familiar_id).await? {
-        return Err(Error::NotPersistent);
-    }
+    let familiar = spellbook::resolve(pool, room, familiar_id)
+        .await?
+        .filter(|f| f.persistent)
+        .ok_or(Error::NotPersistent)?;
 
     let mut tx = pool.begin().await?;
     require_active(&mut tx, room).await?;
@@ -97,7 +92,7 @@ pub async fn write_note(
          VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(room.as_str())
-    .bind(familiar_id)
+    .bind(familiar.id.as_str())
     .bind(kind_as_str(kind))
     .bind(body)
     .bind(project.map(Slug::as_str))
@@ -108,20 +103,47 @@ pub async fn write_note(
     PositiveId::parse(id).map_err(|e| Error::Storage(sqlx::Error::Decode(e.into())))
 }
 
+pub struct NotePage {
+    pub persistent: bool,
+    pub notes: Vec<FamiliarNote>,
+    pub more: bool,
+}
+
 pub async fn read_notes(
     pool: &PgPool,
     room: &RoomKey,
     familiar_id: &str,
+    before: Option<PositiveId>,
     limit: u16,
-) -> Result<Vec<FamiliarNote>, Error> {
-    let rows = sqlx::query(
-        "SELECT id, kind, body, project, created_at FROM familiar_notes
-         WHERE room=$1 AND familiar_id=$2 ORDER BY id DESC LIMIT $3",
+) -> Result<NotePage, Error> {
+    // Notes outlive their spellbook entry. The room can still read and prune them by id.
+    let familiar = spellbook::resolve(pool, room, familiar_id).await?;
+    let persistent = familiar.as_ref().is_some_and(|f| f.persistent);
+    let familiar_id = familiar.as_ref().map_or(familiar_id, |f| f.id.as_str());
+    // Bound database work as well as the wire page. The fixed allowance covers
+    // field names, id, kind, timestamp and punctuation; the body is JSON-escaped.
+    let limit = i64::from(limit.min(128));
+    let mut more = false;
+    let notes = sqlx::query(
+        "WITH page AS (
+             SELECT id, kind, body, project, created_at FROM familiar_notes
+             WHERE room=$1 AND familiar_id=$2 AND ($3::bigint IS NULL OR id < $3)
+             ORDER BY id DESC LIMIT $4
+         ), sized AS (
+             SELECT *, sum(octet_length(to_json(body)::text) + coalesce(octet_length(project),0) + 192)
+                          OVER newest AS bytes, lead(id) OVER newest IS NOT NULL AS more
+             FROM page WINDOW newest AS (ORDER BY id DESC)
+         )
+         SELECT id, kind, body, project, created_at, more FROM sized
+         WHERE bytes <= 262144 ORDER BY id DESC LIMIT $5",
     )
     .bind(room.as_str())
     .bind(familiar_id)
-    .bind(i64::from(limit))
+    .bind(before.map(PositiveId::get))
+    .bind(limit + 1)
+    .bind(limit)
     .try_map(|row: PgRow| {
+        more = row.try_get("more")?;
         let raw_id: i64 = row.try_get("id")?;
         let raw_kind: String = row.try_get("kind")?;
         let raw_project: Option<String> = row.try_get("project")?;
@@ -140,7 +162,11 @@ pub async fn read_notes(
     })
     .fetch_all(pool)
     .await?;
-    Ok(rows)
+    Ok(NotePage {
+        persistent,
+        notes,
+        more,
+    })
 }
 
 pub async fn prune_notes(
@@ -149,6 +175,8 @@ pub async fn prune_notes(
     familiar_id: &str,
     keep_latest: u16,
 ) -> Result<u64, Error> {
+    let familiar = spellbook::resolve(pool, room, familiar_id).await?;
+    let familiar_id = familiar.as_ref().map_or(familiar_id, |f| f.id.as_str());
     let mut tx = pool.begin().await?;
     require_active(&mut tx, room).await?;
     let res = sqlx::query(
@@ -180,7 +208,13 @@ pub async fn propose_candidate(
     project: Option<&Slug>,
     evidence: Option<&str>,
 ) -> Result<(PositiveId, u8), Error> {
+    let familiar = spellbook::resolve(pool, room, familiar_id).await?;
+    let familiar_id = familiar.as_ref().map_or(familiar_id, |f| f.id.as_str());
     let mut tx = pool.begin().await?;
+    // The count must see earlier lock holders' commits even on a REPEATABLE READ database.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
     require_active(&mut tx, room).await?;
 
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('familiar-proposal:' || $1 || ':' || $2, 0))")
@@ -189,13 +223,12 @@ pub async fn propose_candidate(
         .execute(&mut *tx)
         .await?;
 
-    let existing: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM familiar_proposals WHERE room=$1 AND book_id=$2",
-    )
-    .bind(room.as_str())
-    .bind(book_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let existing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM familiar_proposals WHERE room=$1 AND book_id=$2")
+            .bind(room.as_str())
+            .bind(book_id)
+            .fetch_one(&mut *tx)
+            .await?;
 
     if usize::try_from(existing).unwrap_or(usize::MAX) >= MAX_PROPOSALS_PER_BOOK {
         return Err(Error::ProposalCapReached);
@@ -204,10 +237,10 @@ pub async fn propose_candidate(
     let evidence_text = evidence.unwrap_or(summary);
     let sha = format!("{:x}", Sha256::digest(evidence_text.as_bytes()));
     let nonce = Uuid::new_v4();
-    let proof_id = format!("familiar:{familiar_id}/book:{book_id}/{nonce}");
+    let proof_id = format!("familiar:{nonce}");
     let payload = json!([{
         "id": proof_id,
-        "role": "user",
+        "role": "assistant",
         "sha256": sha,
         "text": evidence_text,
     }]);
@@ -241,13 +274,14 @@ pub async fn propose_candidate(
     .execute(&mut *tx)
     .await?;
 
-    let tag = match project {
-        Some(p) => format!("[familiar:{familiar_id} book:{book_id} project:{}] ", p.as_str()),
-        None => format!("[familiar:{familiar_id} book:{book_id}] "),
-    };
-    let full_summary = format!("{tag}{summary}");
-    let clipped: String = full_summary.chars().take(2048).collect();
-    let proof_ids = vec![proof_id];
+    let project_tag =
+        project.map_or_else(String::new, |p| format!(" project:{}", label(p.as_str())));
+    let full_summary = format!(
+        "[familiar:{} book:{}{project_tag}] {summary}",
+        label(familiar_id),
+        label(book_id),
+    );
+    let proof_ids = [proof_id];
 
     let candidate_id: i64 = sqlx::query_scalar(
         "INSERT INTO giga_candidates(room, event_id, summary, proof_ids, review_state)
@@ -256,7 +290,7 @@ pub async fn propose_candidate(
     )
     .bind(room.as_str())
     .bind(event_id)
-    .bind(&clipped)
+    .bind(&full_summary)
     .bind(&proof_ids)
     .fetch_one(&mut *tx)
     .await?;
@@ -280,6 +314,20 @@ pub async fn propose_candidate(
     Ok((id, remaining))
 }
 
+// Three labels of at most 72 scalars leave the full 1,800-scalar summary inside 2,048.
+// Delimiters in free-form names must not be confused with tag syntax.
+fn label(value: &str) -> String {
+    value
+        .chars()
+        .take(72)
+        .map(|c| match c {
+            '[' | ']' | ':' => '_',
+            c if c.is_whitespace() => '_',
+            c => c,
+        })
+        .collect()
+}
+
 /// Render bounded persistent craft/anamnesis notes for a waking opted-in familiar.
 pub async fn render_wake_notes(
     pool: &PgPool,
@@ -288,29 +336,39 @@ pub async fn render_wake_notes(
     project: Option<&Slug>,
     budget: usize,
 ) -> String {
-    let Ok(true) = is_persistent(pool, room, familiar_id).await else {
+    let Ok(Some(familiar)) = spellbook::resolve(pool, room, familiar_id).await else {
         return String::new();
     };
-    let Ok(notes) = read_notes(pool, room, familiar_id, 8).await else {
+    if !familiar.persistent {
+        return String::new();
+    }
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT kind, body FROM familiar_notes WHERE room=$1 AND familiar_id=$2
+           AND (project IS NULL OR project=$3) AND octet_length(body) <= $4
+         ORDER BY id DESC LIMIT 8",
+    )
+    .bind(room.as_str())
+    .bind(familiar.id.as_str())
+    .bind(project.map(Slug::as_str))
+    .bind(i64::try_from(budget).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await;
+    let Ok(rows) = rows else {
         return String::new();
     };
+    let header = format!("\n\n## Familiar continuity ({familiar_id})\n");
     let mut out = String::new();
-    for note in notes {
-        if let (Some(want), Some(have)) = (project, note.project.as_ref())
-            && want != have
-        {
-            continue;
+    for (kind, body) in rows {
+        let prefix = if out.is_empty() { header.as_str() } else { "" };
+        let body = body.trim();
+        if out.len() + prefix.len() + kind.len() + body.len() + 6 <= budget {
+            out.push_str(prefix);
+            out.push_str("- [");
+            out.push_str(&kind);
+            out.push_str("] ");
+            out.push_str(body);
+            out.push('\n');
         }
-        let header = if out.is_empty() {
-            format!("\n\n## Familiar continuity ({familiar_id})\n")
-        } else {
-            String::new()
-        };
-        let line = format!("{header}- [{}] {}\n", kind_as_str(note.kind), note.body.trim());
-        if out.len().saturating_add(line.len()) > budget {
-            break;
-        }
-        out.push_str(&line);
     }
     out
 }
@@ -326,9 +384,4 @@ async fn require_active(
         .await?
         .ok_or(Error::InactiveSpirit)?;
     Ok(())
-}
-
-/// Normalize a familiar identifier cleanly without losing callers' canonical key.
-pub fn normalize_id(raw: &NonEmptyText<128>) -> &str {
-    raw.as_str()
 }

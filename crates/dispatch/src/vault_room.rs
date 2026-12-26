@@ -52,7 +52,7 @@ impl VaultHouse {
             profile,
             None,
             |_| async { Ok(String::new()) },
-            |bound, _| async move {
+            |bound, _, _| async move {
                 let hits = self
                     .recall(&RecallQuery {
                         include_neighbors: false,

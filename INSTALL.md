@@ -264,8 +264,15 @@ It saves the room key but no credentials, so start Antigravity with the same var
 | `ATHANOR_EMBED_MODEL` | None | Set together with the URL |
 | `ATHANOR_EMBED_DIMENSIONS` | `2048` | Vector length |
 | `ATHANOR_EMBED_TIMEOUT_SECS` | `10` | 1 to 120 seconds |
+| `ATHANOR_JEV_ENABLED` | Off | `1` turns on the Jev judge. Takes `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off` |
+| `TYPESAFE_API_KEY` | None | Required when Jev is on |
+| `ATHANOR_JEV_URL` | TypeSafe's endpoint | HTTPS or loopback HTTP. Proxy variables are ignored |
+| `ATHANOR_JEV_MODEL` | `jev-latest` | Model name |
+| `ATHANOR_JEV_TURN_TIMEOUT_MS` | `1500` | 100 to 5,000. The most that Jev can add to one turn |
+| `ATHANOR_JEV_GIGA_TIMEOUT_MS` | `12000` | 500 to 30,000, for each GIGA event |
 
 Embeddings are optional and need PostgreSQL mode. Without them, Recall searches words.
+Jev is optional and needs PostgreSQL mode. It picks the Recall mode for `auto` turns, orders Recall results and judges GIGA evidence. When it fails, the House uses its local rules. [What leaves the computer](docs/SECURITY.md#what-leaves-the-computer) lists what Jev receives.
 If you change the Host address, set `ATHANOR_URL` for Pulse and the adapters.
 
 ## Back up

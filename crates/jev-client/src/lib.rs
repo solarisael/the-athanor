@@ -12,7 +12,7 @@ use url::Url;
 
 pub use giga_judge::GigaJudge;
 pub use transport::TransportError;
-pub use turn::{apply_mode, refine_cards, refine_hits};
+pub use turn::{TurnJudge, apply_mode, refine_cards, refine_hits};
 
 pub const DEFAULT_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 pub const DEFAULT_MODEL: &str = "jev-latest";
@@ -50,10 +50,9 @@ impl JevClient {
     }
 }
 
-/// RoomWorker outer deadline: leaves headroom for RecallReader + Jev when enabled.
+/// The local reader and fallback classifier keep their whole `default` after Jev times out.
 pub fn worker_deadline(jev: Option<&JevClient>, default: Duration) -> Duration {
     jev.map_or(default, |client| {
-        client.giga_timeout().saturating_add(Duration::from_secs(2))
+        client.giga_timeout().saturating_add(default)
     })
 }
-

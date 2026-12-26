@@ -16,11 +16,26 @@ pub async fn vault(
     room: &RoomKey,
     command: &Command,
 ) -> Result<Reply, Failure> {
-    if let Command::OrihonRead(read) = command {
-        return read_archive(archive, read).await;
+    match command {
+        Command::OrihonRead(read) if crate::read_book_id(read).is_none() => {
+            read_archive(archive, read).await
+        }
+        Command::OrihonStatus {}
+        | Command::OrihonRecord { book_id: None, .. }
+        | Command::OrihonFoldView { book_id: None, .. } => {
+            let guard = modes.lock().await.map_err(storage)?;
+            execute(archive, room, guard.mode(), command).await
+        }
+        _ => Err(postgres_required()),
     }
-    let guard = modes.lock().await.map_err(storage)?;
-    execute(archive, room, guard.mode(), command).await
+}
+
+fn postgres_required() -> Failure {
+    refuse(
+        FailureClass::Configuration,
+        "postgres_required",
+        "This command requires a Postgres House",
+    )
 }
 
 pub(super) async fn execute(
@@ -107,11 +122,7 @@ pub(super) async fn execute(
                 transitions: u32::try_from(view.transitions.len()).map_err(storage)?,
             })
         }
-        _ => Err(refuse(
-            FailureClass::Configuration,
-            "postgres_required",
-            "This command requires a Postgres House",
-        )),
+        _ => Err(postgres_required()),
     }
 }
 

@@ -1,6 +1,6 @@
 //! End-to-end PostgreSQL proof for TypeSafe/Jev seams:
 //! 1) `prepare_context` mode judgment + recall rerank + timeout fallback
-//! 2) `giga::RoomWorker` + `GigaJudge` grounded candidates + dead-letter on invalid output
+//! 2) `giga::RoomWorker` + `GigaJudge` grounded candidates + local fallback on provider failure
 use std::{
     net::SocketAddr,
     num::NonZeroU16,
@@ -29,6 +29,7 @@ enum ModeFault {
     Healthy,
     Slow,
     Malformed,
+    Unauthorized,
 }
 
 struct MockJev {
@@ -97,11 +98,16 @@ async fn handle(mut stream: TcpStream, fault: Arc<Mutex<ModeFault>>) -> Result<(
             "{}".to_owned()
         }
         ModeFault::Malformed => json!({ "model": "jev-latest", "answers": { "bad": 1 } }).to_string(),
+        ModeFault::Unauthorized => String::new(),
         ModeFault::Healthy => respond(&parsed),
     };
 
+    let status = match mode {
+        ModeFault::Unauthorized => "401 Unauthorized",
+        _ => "200 OK",
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         reply.len(),
         reply
     );
@@ -194,14 +200,17 @@ impl RecallReader for EmptyRecall {
     }
 }
 
-struct NeverCalled;
-impl Classifier for NeverCalled {
+struct Fallback;
+impl Classifier for Fallback {
     async fn classify(
         &self,
-        _sources: &[Source],
+        sources: &[Source],
         _known: &[NonEmptyText<1024>],
     ) -> std::result::Result<Vec<giga::CandidateDraft>, ClassifierFailure> {
-        panic!("fallback must not run when Jev is enabled");
+        Ok(vec![giga::CandidateDraft {
+            summary: NonEmptyText::parse("classified locally").unwrap(),
+            proof_ids: vec![sources[0].id.clone()],
+        }])
     }
 }
 
@@ -263,11 +272,23 @@ async fn jev_prepare_context_reranks_and_falls_back_on_timeout(pool: PgPool) -> 
     assert!(fallback.contains("Turn (Conversation):"), "expected deterministic Auto fallback, got:\n{fallback}");
     assert!(fallback.contains("Lighthouse Signal"));
     assert!(fallback.contains("Lighthouse Noise"));
+
+    // 3. Jev scores "Noise" at 0.15, but a query that names it still gets it.
+    mock.set(ModeFault::Healthy);
+    let R::ContextPrepared { text: named } = ask(
+        &house,
+        json!({ "type": "prepare_context", "query": "what was lighthouse noise about", "max_bytes": 2048 }),
+    )
+    .await?
+    else {
+        bail!("prepare_context failed");
+    };
+    assert!(named.contains("Lighthouse Noise"), "{named}");
     Ok(())
 }
 
 #[sqlx::test(migrations = false)]
-async fn jev_giga_worker_grounds_candidates_and_dead_letters_invalid_output(pool: PgPool) -> Result<()> {
+async fn jev_giga_worker_grounds_candidates_and_never_loses_an_event_to_the_provider(pool: PgPool) -> Result<()> {
     install(&pool).await?;
     let mock = MockJev::start().await?;
     let client = mock.client(500, 1500)?;
@@ -294,7 +315,7 @@ async fn jev_giga_worker_grounds_candidates_and_dead_letters_invalid_output(pool
 
     let mut worker = RoomWorker::new(room.clone(), Duration::from_secs(5));
     worker.transition(GigaWorkerEvent::Enable)?;
-    let judge = GigaJudge::new(Some(client.as_ref()), &NeverCalled);
+    let judge = GigaJudge::new(Some(client.as_ref()), &Fallback);
     let outcome = worker.run_once(&store, &EmptyRecall, &judge).await?;
     assert!(matches!(
         outcome,
@@ -308,34 +329,33 @@ async fn jev_giga_worker_grounds_candidates_and_dead_letters_invalid_output(pool
     assert_eq!(candidates.len(), 1);
     assert!(candidates[0].summary.starts_with("[coding_lesson] "));
 
-    // 2. Malformed provider response -> InvalidEvidence -> DeadLetter.
-    mock.set(ModeFault::Malformed);
-    let bad_text = "Malformed response test.";
-    let src_bad = Source {
-        id: NonEmptyText::parse("turn-2")?,
-        role: SourceRole::User,
-        sha256: Sha256Hex::parse(format!("{:x}", Sha256::digest(bad_text.as_bytes())))?,
-        text: bad_text.to_owned(),
-    };
-    store
-        .capture(
-            &room,
-            &Capture {
-                session: NonEmptyText::parse("sess-1")?,
-                key: NonEmptyText::parse("ev-2")?,
-                sources: vec![src_bad],
-            },
-        )
-        .await?;
+    // 2. Each provider failure settles the event locally on its first attempt.
+    let faults = [ModeFault::Malformed, ModeFault::Unauthorized, ModeFault::Slow];
+    let impatient = mock.client(100, 100)?;
+    let judge = GigaJudge::new(Some(impatient.as_ref()), &Fallback);
 
-    let outcome_bad = worker.run_once(&store, &EmptyRecall, &judge).await?;
-    assert!(matches!(
-        outcome_bad,
-        RunOutcome::Settled {
-            state: GigaQueueState::DeadLetter,
-            failure: Some(ClassifierFailure::InvalidEvidence),
-            ..
-        }
-    ));
+    for (index, fault) in faults.into_iter().enumerate() {
+        mock.set(fault);
+        let text = format!("Provider failure {index}.");
+        let source = Source {
+            id: NonEmptyText::parse(format!("failure-{index}"))?,
+            role: SourceRole::User,
+            sha256: Sha256Hex::parse(format!("{:x}", Sha256::digest(text.as_bytes())))?,
+            text,
+        };
+        let capture = Capture {
+            session: NonEmptyText::parse("sess-1")?,
+            key: NonEmptyText::parse(format!("failure-{index}"))?,
+            sources: vec![source],
+        };
+        let event = store.capture(&room, &capture).await?;
+        let outcome = worker.run_once(&store, &EmptyRecall, &judge).await?;
+        assert!(matches!(outcome, RunOutcome::Settled { failure: None, .. }), "{outcome:?}");
+        let status = store.event_status(&room, event).await?;
+        assert_eq!((status.state, status.attempts), (GigaQueueState::Done, 1));
+    }
+    let candidates = store.candidates(giga::Scope::Room(&room), None, None, NonZeroU16::new(10).unwrap()).await?;
+    let local = candidates.iter().filter(|row| row.summary == "classified locally");
+    assert_eq!(local.count(), 3);
     Ok(())
 }

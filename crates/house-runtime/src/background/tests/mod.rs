@@ -1,9 +1,10 @@
+use super::extraction::{Judge, Local};
 use crate::{Config, House, Mode, RoomSource};
 use akasha::{Actor, EmbedClient, spirits};
 use anyhow::{Context, Result, anyhow, bail};
 use async_nats::jetstream;
 use futures_util::TryStreamExt;
-use giga::{Capture, Source, SourceRole, Store};
+use giga::{Capture, Classifier, RecallReader, Source, SourceRole, Store};
 use hearth::machines::{giga::GigaQueueState, spirits::SpiritEvent};
 use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Sha256Hex, UuidLower};
 use protocol::{
@@ -12,7 +13,14 @@ use protocol::{
 };
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgListener};
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tokio::time::timeout;
 
 const LIMIT: Duration = Duration::from_secs(8);
@@ -58,6 +66,78 @@ async fn fixture(pool: &PgPool) -> Result<Actor> {
         .execute(pool)
         .await?;
     Ok(actor)
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_a_room_outside_quiet_sends_evidence_and_pasted_controls_stay_reviewable(
+    pool: PgPool,
+) -> Result<()> {
+    let actor = fixture(&pool).await?;
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let jev = jev_client::JevClient::new(
+        format!("http://{}/v1", provider.local_addr()?).parse()?,
+        "sk-test".into(),
+        NonEmptyText::parse("jev-latest")?,
+        LIMIT,
+        LIMIT,
+    )
+    .map_err(|error| anyhow!("{error:?}"))?;
+    // Dropping each connection is a provider failure, so the local answer stands.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        while provider.accept().await.is_ok() {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let local = Local {
+        pool: &pool,
+        operator: Some(&actor.operator),
+    };
+    let judge = Judge {
+        jev: Some(&jev),
+        room: &actor.room,
+        local: &local,
+    };
+    let pasted = "\u{1b}[31mNever deploy on Friday.\u{1b}[0m";
+    let sources = [source("paste", SourceRole::User, pasted)?];
+
+    // A stored control character in a known memory must not fail the event either.
+    sqlx::query("INSERT INTO memories(room,title,body) VALUES ($1,'Log',E'a \\x1b[1mb')")
+        .bind(actor.room.as_str())
+        .execute(&pool)
+        .await?;
+    let known = local
+        .known_memory(&actor.room, 1)
+        .await
+        .map_err(|error| anyhow!("{error:?}"))?;
+    assert_eq!(known.len(), 2);
+
+    for (policy, sends) in [
+        (Some(r#"{"mode":"quiet"}"#), false),
+        (Some(r#"{"mode":"unreadable"}"#), false),
+        (Some(r#"{"mode":"work"}"#), true),
+        (None, true),
+    ] {
+        sqlx::raw_sql("DELETE FROM room_settings")
+            .execute(&pool)
+            .await?;
+        if let Some(policy) = policy {
+            sqlx::query("INSERT INTO room_settings(room,key,value_json) VALUES ($1,'recall-mode',$2::jsonb)")
+                .bind(actor.room.as_str())
+                .bind(policy)
+                .execute(&pool)
+                .await?;
+        }
+        let before = calls.load(Ordering::SeqCst);
+        let drafts = judge
+            .classify(&sources, &known)
+            .await
+            .map_err(|error| anyhow!("{error:?}"))?;
+        assert_eq!(drafts[0].summary.as_str(), "[31mNever deploy on Friday.[0m");
+        assert_eq!(calls.load(Ordering::SeqCst) > before, sends, "{policy:?}");
+    }
+    Ok(())
 }
 
 #[sqlx::test(migrations = false)]

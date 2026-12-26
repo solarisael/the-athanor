@@ -19,3 +19,8 @@ presence = { path = "../presence" }
 recording = { path = "../recording" }
 protocol = { path = "../protocol" }
 sqlx.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+tokio.workspace = true

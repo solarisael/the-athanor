@@ -124,9 +124,9 @@ export const organTools = [
         { type: "library", action: "worker_notebook_read" }, z.strictObject({
             book_id: text(128), after: positiveId.optional(), limit: nonzeroU16.default(50),
         })),
-    tool("familiar_continuity_read", "Read a named familiar's persistent craft and Anamnesis notes in this room.", shared,
+    tool("familiar_continuity_read", "Read this familiar's notes newest first. When more is true, pass the last note id as before.", shared,
         { type: "library", action: "familiar_continuity_read" }, z.strictObject({
-            familiar_id: text(128), limit: nonzeroU16.optional(),
+            familiar_id: text(128), before: positiveId.optional(), limit: nonzeroU16.optional(),
         })),
     tool("familiar_continuity_write", "Append a persistent craft or Anamnesis note for an opted-in named familiar.", shared,
         { type: "library", action: "familiar_continuity_write" }, z.strictObject({

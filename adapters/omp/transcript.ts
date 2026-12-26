@@ -153,7 +153,7 @@ function entryKey(entry: SessionEntry) {
     : messageKey({ role: "custom", timestamp: Date.parse(entry.timestamp) });
 }
 
-function spoken(content: string | readonly { type: string; text?: string }[]): string {
+export function spoken(content: string | readonly { type: string; text?: string }[]): string {
   if (typeof content === "string") return content.trim();
 
   const parts: string[] = [];

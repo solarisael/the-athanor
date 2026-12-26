@@ -3,12 +3,15 @@ use std::collections::{HashMap, HashSet};
 
 use akasha::documents;
 use dispatch_context::{Context, refuse};
+use familiar_continuity::{
+    Error,
+    spellbook::{effective, over, stored_page},
+};
 use hearth_ids::{CommonsOrRoomKey, NonEmptyText};
 use protocol::{
     Failure, FailureClass,
     commands::library::{Familiar, Reply, SpellbookPage},
 };
-use serde_json::Value;
 
 use crate::F;
 
@@ -26,7 +29,9 @@ pub(crate) async fn write(
         ));
     }
 
-    let house = stored_page(ctx, &CommonsOrRoomKey::Commons).await?;
+    let house = stored_page(ctx.pool, &CommonsOrRoomKey::Commons)
+        .await
+        .map_err(Error::failure)?;
     let mut errors = repeated_ids(page);
     let effective = over(page.clone(), house);
     errors.extend(problems(&effective));
@@ -51,63 +56,11 @@ pub(crate) async fn write(
 }
 
 pub(crate) async fn status(ctx: &Context<'_>) -> F<Reply> {
-    let scope = CommonsOrRoomKey::Room(ctx.actor.room.clone());
-    let room = stored_page(ctx, &scope).await?;
-    let house = stored_page(ctx, &CommonsOrRoomKey::Commons).await?;
     Ok(Reply::FamiliarStatus {
-        effective: over(room, house),
+        effective: effective(ctx.pool, &ctx.actor.room)
+            .await
+            .map_err(Error::failure)?,
     })
-}
-
-async fn stored_page(ctx: &Context<'_>, scope: &CommonsOrRoomKey) -> F<SpellbookPage> {
-    let stored = documents::spellbook::<Value>(ctx.pool, scope)
-        .await
-        .map_err(dispatch_context::akasha)?;
-
-    let Some(stored) = stored else {
-        return Ok(SpellbookPage::default());
-    };
-    serde_json::from_value(stored).map_err(|_| {
-        let code = match scope {
-            CommonsOrRoomKey::Commons => "house_spellbook_invalid",
-            CommonsOrRoomKey::Room(_) => "room_spellbook_invalid",
-        };
-        refuse(
-            FailureClass::PreconditionFailed,
-            code,
-            "The stored spellbook page is not valid",
-        )
-    })
-}
-
-fn over(room: SpellbookPage, house: SpellbookPage) -> SpellbookPage {
-    SpellbookPage {
-        version: room.version.or(house.version),
-        collective: room.collective.or(house.collective),
-        collective_aliases: room.collective_aliases.or(house.collective_aliases),
-        spellbook_aliases: room.spellbook_aliases.or(house.spellbook_aliases),
-        guide: room.guide.or(house.guide),
-        familiars: familiars(room.familiars, house.familiars),
-    }
-}
-
-/// A room familiar replaces the House familiar with its id. An explicit empty list
-/// clears the chapter.
-fn familiars(room: Option<Vec<Familiar>>, house: Option<Vec<Familiar>>) -> Option<Vec<Familiar>> {
-    match (room, house) {
-        (Some(room), Some(house)) if !room.is_empty() => Some(overlay(house, room)),
-        (room, house) => room.or(house),
-    }
-}
-
-fn overlay(mut house: Vec<Familiar>, room: Vec<Familiar>) -> Vec<Familiar> {
-    for familiar in room {
-        match house.iter_mut().find(|known| known.id == familiar.id) {
-            Some(known) => *known = familiar,
-            None => house.push(familiar),
-        }
-    }
-    house
 }
 
 fn repeated_ids(page: &SpellbookPage) -> Vec<String> {

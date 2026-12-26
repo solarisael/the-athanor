@@ -31,7 +31,7 @@ pub(super) async fn execute(
 ) -> Result<Reply, Failure> {
     match command {
         Command::OrihonStatus {} => Ok(Reply::OrihonStatus { mode }),
-        Command::OrihonRecord { text } => {
+        Command::OrihonRecord { text, .. } => {
             let receipt = record_unit(archive, mode, text.as_str(), &ExtractiveCondenser)
                 .await
                 .map_err(|error| match error.downcast_ref::<Refusal>() {
@@ -56,6 +56,7 @@ pub(super) async fn execute(
             budget_bytes,
             target_bytes,
             tail_units,
+            ..
         } => {
             if target_bytes > budget_bytes {
                 return Err(refuse(
@@ -112,4 +113,85 @@ pub(super) async fn execute(
             "This command requires a Postgres House",
         )),
     }
+}
+
+pub(super) async fn record_task(
+    pool: &sqlx::PgPool,
+    room: &RoomKey,
+    book_id: &str,
+    text: &str,
+    retain: Option<bool>,
+) -> Result<Reply, Failure> {
+    let receipt = worker_store::task_orihon::record(
+        pool,
+        room,
+        book_id,
+        text,
+        worker_store::task_orihon::DEFAULT_FOLD_THRESHOLD,
+        retain,
+    )
+    .await
+    .map_err(|_| {
+        refuse(
+            FailureClass::OutcomeUnknown,
+            "task_orihon_record_failed",
+            "Check the task archive before retrying this turn",
+        )
+    })?;
+    Ok(Reply::OrihonRecord {
+        seq: receipt.seq,
+        digest: Sha256Hex::parse(receipt.digest).map_err(storage)?,
+        folded_nodes: receipt.folded_nodes,
+    })
+}
+
+pub(super) async fn fold_task(
+    pool: &sqlx::PgPool,
+    room: &RoomKey,
+    book_id: &str,
+    budget_bytes: std::num::NonZeroU32,
+    target_bytes: std::num::NonZeroU32,
+    tail_units: std::num::NonZeroU16,
+) -> Result<Reply, Failure> {
+    if target_bytes > budget_bytes {
+        return Err(refuse(
+            FailureClass::InvalidInput,
+            "invalid_fold_budget",
+            "Fold target exceeds budget",
+        ));
+    }
+    let view = worker_store::task_orihon::view(
+        pool,
+        room,
+        book_id,
+        budget_bytes.get() as usize,
+        target_bytes.get() as usize,
+        usize::from(tail_units.get()),
+    )
+    .await
+    .map_err(|error| match error.downcast_ref::<Refusal>() {
+        Some(Refusal::TailTooLarge) => refuse(
+            FailureClass::PreconditionFailed,
+            "orihon_tail_too_large",
+            "Request fewer tail units",
+        ),
+        _ => storage(error),
+    })?;
+    Ok(Reply::OrihonFoldView {
+        view_mode: view.view_mode,
+        end: view.end,
+        cut: view.cut,
+        prefix: view.prefix,
+        tail: view.tail.into_iter().map(wire).collect(),
+        folded_spans: view
+            .folded_spans
+            .into_iter()
+            .map(|span| OrihonSpan {
+                level: span.level(),
+                first: span.first(),
+                last: span.last(),
+            })
+            .collect(),
+        transitions: u32::try_from(view.transitions.len()).map_err(storage)?,
+    })
 }

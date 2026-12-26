@@ -12,7 +12,9 @@ hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 lessons = { path = "../lessons" }
 orihon = { path = "../orihon" }
+familiar-continuity = { path = "../familiar-continuity" }
 orihon-fold = { path = "../orihon-fold" }
+worker-store = { path = "../worker-store" }
 presence = { path = "../presence" }
 recording = { path = "../recording" }
 protocol = { path = "../protocol" }

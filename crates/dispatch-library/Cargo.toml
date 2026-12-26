@@ -16,4 +16,5 @@ protocol = { path = "../protocol" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+familiar-continuity = { path = "../familiar-continuity" }
 worker-store = { path = "../worker-store" }

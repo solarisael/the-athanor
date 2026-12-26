@@ -30,6 +30,9 @@ export const organCommands = {
         type: "library", action: "worker_notebook_append", book_id: "Harbour notes", familiar: "gull", body: "The tide is turning.",
     },
     worker_notebook_read: { type: "library", action: "worker_notebook_read", book_id: "Harbour notes", after: 1, limit: 150 },
+    familiar_continuity_read: { type: "library", action: "familiar_continuity_read", familiar_id: "gull", limit: 10 },
+    familiar_continuity_write: { type: "library", action: "familiar_continuity_write", familiar_id: "gull", kind: "craft", body: "Keep the hull dry." },
+    familiar_continuity_prune: { type: "library", action: "familiar_continuity_prune", familiar_id: "gull", keep_latest: 1 },
     room_state: { type: "library", action: "room_state_read" },
     set_room_state: { type: "library", action: "room_state_set", embodied_spirit: "Wick" },
     recall_policy: { type: "library", action: "recall_policy_read" },
@@ -75,6 +78,8 @@ export const organCommands = {
     orihon_status: { type: "research", action: "orihon_status" },
     orihon_record: { type: "research", action: "orihon_record", text: "User: Is the lamp lit?\nAssistant: It is." },
     orihon_fold_view: { type: "research", action: "orihon_fold_view", budget_bytes: 4_096, target_bytes: 2_048, tail_units: 1 },
+    task_orihon_sweep: { type: "research", action: "task_orihon_sweep" },
+    familiar_propose: { type: "research", action: "familiar_propose", familiar_id: "gull", book_id: "Harbour notes", summary: "Verify tides before cast." },
 
     quest_board: { type: "quests", action: "quest_board", states: [], limit: 5 },
     quest_evidence: { type: "quests", action: "quest_evidence", quest_id: 1, after_item: 2 },

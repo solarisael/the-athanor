@@ -27,7 +27,7 @@ pub async fn read_archive(archive: &impl Archive, read: &OrihonRead) -> Result<R
     let end = archive.next_seq().await.map_err(storage)?;
 
     let (entries, next) = match *read {
-        OrihonRead::Search { ref query, limit } => {
+        OrihonRead::Search { ref query, limit, .. } => {
             let count = limit.map_or(10, |n| usize::from(n.get()));
             let hits = orihon_fold::search_through(archive, query.as_str(), count, end)
                 .await
@@ -41,15 +41,15 @@ pub async fn read_archive(archive: &impl Archive, read: &OrihonRead) -> Result<R
                 .collect();
             (entries, None)
         }
-        OrihonRead::Range { start, limit } => {
+        OrihonRead::Range { start, limit, .. } => {
             let count = limit.map_or(DEFAULT_ENTRIES, |n| usize::from(n.get()));
             page(archive, start, end, count, false).await?
         }
-        OrihonRead::View { start, end: cut } => {
+        OrihonRead::View { start, end: cut, .. } => {
             let stop = cut.map_or(end, |cut| cut.min(end));
             page(archive, start, stop, DEFAULT_ENTRIES, true).await?
         }
-        OrihonRead::Unfold { level, first } => (unfold(archive, level, first).await?, None),
+        OrihonRead::Unfold { level, first, .. } => (unfold(archive, level, first).await?, None),
     };
 
     Ok(Reply::OrihonRead { entries, end, next })

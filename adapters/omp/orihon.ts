@@ -10,6 +10,8 @@ import { exchange, fit, messageKey, printable, redact, type Message } from "./tr
 /** Saved in OMP's session at the end of each run. It never reaches the model. */
 export const turnEntry = "athanor.turn";
 export const foldWindow = { budget_bytes: 16_384, target_bytes: 8_192, tail_units: 8 };
+/** Short kittens stay append-only below this turn threshold to protect prompt caching. */
+export const taskFoldThreshold = 20;
 
 const maxUnitLength = 65_536;
 const maxTailLength = 16_384;
@@ -45,11 +47,13 @@ export async function chooseMode(house: House, choice: string) {
 
 /** Archives the finished run. A turn that never reached the Host stays pending, and the next run archives both. */
 export async function archiveTurn(
-  house: House, ctx: ExtensionContext, branch: readonly SessionEntry[],
+  house: House, ctx: ExtensionContext, branch: readonly SessionEntry[], taskBookId?: string,
 ): Promise<TurnMark> {
   const { config: { room, token }, orihon: { mode } } = house;
+  const subBook = ctx.agent.kind === "sub" ? taskBookId : undefined;
 
-  if (mode === "off" || ctx.agent.kind === "sub") return { room };
+  if (ctx.agent.kind === "sub" && !subBook) return { room };
+  if (!subBook && mode === "off") return { room };
 
   const entries = unsettled(house, branch);
   const turn = exchange(entries);
@@ -59,14 +63,17 @@ export async function archiveTurn(
   // Keep an entry ID, not a wall clock: this exchange can span OMP processes.
   const pendingFrom = entries[0].id;
 
-  if (!mode) return { room, pendingFrom };
+  if (!subBook && !mode) return { room, pendingFrom };
 
   const said = turn.said.map(text => redact(text, token));
   const fitted = fit(said, maxUnitLength, "\n\n");
   const shortened = fitted.length !== said.length || fitted.some((text, index) => text !== said[index]);
 
   try {
-    const reply = await house.request("orihon_record", { text: printable(fitted.join("\n\n")) });
+    const payload = subBook
+      ? { text: printable(fitted.join("\n\n")), book_id: subBook }
+      : { text: printable(fitted.join("\n\n")) };
+    const reply = await house.request("orihon_record", payload);
 
     if (reply.type !== "research" || reply.action !== "orihon_record") throw new Error("Unexpected Orihon response");
     if (shortened) ctx.ui.notify("Athanor: this turn was too long, so Orihon keeps a shortened copy", "warning");
@@ -201,4 +208,22 @@ function markOf(entry: SessionEntry, room: string): TurnMark | undefined {
   const mark = turnMark.safeParse(entry.data).data;
 
   return mark?.room === room ? mark : undefined;
+}
+
+/**
+ * Threshold/epoch fold refresh for long-running subagent task books (`#166`).
+ * Stays dormant (undefined -> 0 prefix rewrites) until `end >= threshold` turns exist.
+ */
+export async function refreshTaskFold(
+  house: House, ctx: ExtensionContext, bookId: string, held?: Fold, threshold = taskFoldThreshold,
+): Promise<Fold | undefined> {
+  const view = await house.request("orihon_fold_view", { ...foldWindow, book_id: bookId });
+
+  if (view.type !== "research" || view.action !== "orihon_fold_view") throw new Error("Unexpected task fold response");
+  if (view.end < threshold || view.cut === 0) return undefined;
+
+  const reset = ctx.sessionManager.getBranch().findLast(({ type }) => type === "compaction" || type === "reset_boundary");
+  const epoch = `task:${bookId}:${ctx.sessionManager.getSessionId()}:${reset?.id}`;
+
+  return held?.epoch === epoch && held.view.cut === view.cut ? held : { epoch, view };
 }

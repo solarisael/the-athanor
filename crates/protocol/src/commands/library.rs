@@ -27,6 +27,23 @@ pub enum Command {
     RecallPolicySet {
         mode: RecallMode,
     },
+    FamiliarContinuityRead {
+        familiar_id: NonEmptyText<128>,
+        #[serde(default)]
+        limit: Option<NonZeroU16>,
+    },
+    FamiliarContinuityWrite {
+        familiar_id: NonEmptyText<128>,
+        kind: FamiliarNoteKind,
+        body: NonEmptyText<8_192>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<Slug>,
+    },
+    FamiliarContinuityPrune {
+        familiar_id: NonEmptyText<128>,
+        #[serde(default)]
+        keep_latest: Option<u16>,
+    },
 }
 
 impl Command {
@@ -37,7 +54,10 @@ impl Command {
             | Self::FamiliarStatus {}
             | Self::WorkerNotebookRead(_)
             | Self::RoomStateRead {}
-            | Self::RecallPolicyRead {} => None,
+            | Self::RecallPolicyRead {}
+            | Self::FamiliarContinuityRead { .. }
+            | Self::FamiliarContinuityWrite { .. }
+            | Self::FamiliarContinuityPrune { .. } => None,
             Self::DesignDocWrite(_) => Some("design_doc_write"),
             Self::SpellbookWrite { .. } => Some("spellbook_write"),
             Self::WorkerNotebookAppend(_) => Some("worker_notebook_append"),
@@ -93,6 +113,16 @@ pub enum Reply {
     },
     RecallPolicySet {
         policy: RecallPolicy,
+    },
+    FamiliarContinuityRead {
+        persistent: bool,
+        notes: Vec<FamiliarNote>,
+    },
+    FamiliarContinuityWrite {
+        id: PositiveId,
+    },
+    FamiliarContinuityPrune {
+        deleted: u64,
     },
 }
 
@@ -285,6 +315,28 @@ pub struct Familiar {
     pub temperament: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persistent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_book: Option<NonEmptyText<128>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FamiliarNoteKind {
+    Craft,
+    Anamnesis,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamiliarNote {
+    pub id: PositiveId,
+    pub kind: FamiliarNoteKind,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Slug>,
+    pub created_at: Rfc3339Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

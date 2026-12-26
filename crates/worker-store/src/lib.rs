@@ -1,5 +1,6 @@
 //! Worker lifetimes and notebooks. The caller supplies the authenticated room.
 pub mod notebooks;
+pub mod task_orihon;
 use hearth::{
     StateAtom, Transition,
     machines::spirits::SpiritLifecycle,

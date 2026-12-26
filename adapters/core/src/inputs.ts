@@ -246,6 +246,8 @@ export const spellbookPage = z.strictObject({
         description: text(8_192),
         temperament: z.string().optional(),
         appearance: z.string().optional(),
+    persistent: z.boolean().optional(),
+    pinnedBook: text(128).optional(),
     }).array().optional(),
 });
 

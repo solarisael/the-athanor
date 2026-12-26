@@ -165,6 +165,15 @@ function library<Tag extends z.ZodRawShape>(tag: Tag) {
         requested_mode: z.enum(["auto", "conversation", "work", "mixed", "quiet"]), max_candidates: count.max(0xffff),
       }),
     }),
+    z.strictObject({
+      ...tag, type, action: z.literal("familiar_continuity_read"), persistent: z.boolean(),
+      notes: z.strictObject({
+        id: positiveId, kind: z.enum(["craft", "anamnesis"]), body: z.string(),
+        project: slug.optional(), created_at: timestamp,
+      }).array(),
+    }),
+    z.strictObject({ ...tag, type, action: z.literal("familiar_continuity_write"), id: positiveId }),
+    z.strictObject({ ...tag, type, action: z.literal("familiar_continuity_prune"), deleted: count }),
   ]);
 }
 
@@ -227,6 +236,11 @@ function research<Tag extends z.ZodRawShape>(tag: Tag) {
       ...tag, type, action: z.literal("orihon_fold_view"), view_mode: z.enum(["growing", "compacting"]),
       end: count, cut: count, prefix: z.string(), tail: orihonEntry.array(),
       folded_spans: z.strictObject(orihonSpan).array(), transitions: z.uint32(),
+    }),
+    z.strictObject({ ...tag, type, action: z.literal("task_orihon_sweep"), swept: count }),
+    z.strictObject({
+      ...tag, type, action: z.literal("familiar_propose"),
+      candidate_id: positiveId, remaining_for_book: count.max(255),
     }),
   ]);
 }

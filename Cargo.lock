@@ -693,6 +693,7 @@ dependencies = [
  "dispatch-quests",
  "dispatch-research",
  "docket",
+ "familiar-continuity",
  "giga",
  "hearth",
  "hearth-ids",
@@ -773,6 +774,7 @@ version = "0.1.0"
 dependencies = [
  "akasha",
  "dispatch-context",
+ "familiar-continuity",
  "hearth",
  "hearth-ids",
  "jev-client",
@@ -815,6 +817,7 @@ version = "0.1.0"
 dependencies = [
  "akasha",
  "dispatch-context",
+ "familiar-continuity",
  "giga",
  "hearth",
  "hearth-ids",
@@ -825,6 +828,7 @@ dependencies = [
  "protocol",
  "recording",
  "sqlx",
+ "worker-store",
 ]
 
 [[package]]
@@ -922,6 +926,21 @@ checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "parking",
  "pin-project-lite",
+]
+
+[[package]]
+name = "familiar-continuity"
+version = "0.1.0"
+dependencies = [
+ "akasha",
+ "hearth",
+ "hearth-ids",
+ "protocol",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -4105,8 +4124,11 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "worker-store"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "hearth",
  "hearth-ids",
+ "orihon",
+ "orihon-fold",
  "protocol",
  "sqlx",
  "thiserror",

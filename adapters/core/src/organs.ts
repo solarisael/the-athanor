@@ -49,12 +49,13 @@ const orihonRead = z.strictObject({
     first: nonnegative.optional(),
     end: nonnegative.nullish(),
     query: text(512).optional(),
+    book_id: text(128).optional(),
 }).refine(value => {
     switch (value.mode) {
-        case "range": return value.start !== undefined && onlyFields(value, ["mode", "start", "limit"]);
-        case "unfold": return value.level !== undefined && value.first !== undefined && onlyFields(value, ["mode", "level", "first"]);
-        case "view": return onlyFields(value, ["mode", "start", "end"]);
-        case "search": return value.query !== undefined && onlyFields(value, ["mode", "query", "limit"]);
+        case "range": return value.start !== undefined && onlyFields(value, ["mode", "start", "limit", "book_id"]);
+        case "unfold": return value.level !== undefined && value.first !== undefined && onlyFields(value, ["mode", "level", "first", "book_id"]);
+        case "view": return onlyFields(value, ["mode", "start", "end", "book_id"]);
+        case "search": return value.query !== undefined && onlyFields(value, ["mode", "query", "limit", "book_id"]);
     }
 }, "range needs start and accepts limit. unfold needs level and first. view accepts start and end. search needs query and accepts limit.");
 
@@ -122,6 +123,18 @@ export const organTools = [
     tool("worker_notebook_read", "Read this room's notebook in entry order. Pass the last entry_id as after to continue. Limit defaults to 50.", shared,
         { type: "library", action: "worker_notebook_read" }, z.strictObject({
             book_id: text(128), after: positiveId.optional(), limit: nonzeroU16.default(50),
+        })),
+    tool("familiar_continuity_read", "Read a named familiar's persistent craft and Anamnesis notes in this room.", shared,
+        { type: "library", action: "familiar_continuity_read" }, z.strictObject({
+            familiar_id: text(128), limit: nonzeroU16.optional(),
+        })),
+    tool("familiar_continuity_write", "Append a persistent craft or Anamnesis note for an opted-in named familiar.", shared,
+        { type: "library", action: "familiar_continuity_write" }, z.strictObject({
+            familiar_id: text(128), kind: z.enum(["craft", "anamnesis"]), body: text(8_192), project: slug.optional(),
+        })),
+    tool("familiar_continuity_prune", "Prune or reset a named familiar's persistent notes in this room (keep_latest defaults to 0).", shared,
+        { type: "library", action: "familiar_continuity_prune" }, z.strictObject({
+            familiar_id: text(128), keep_latest: z.int().min(0).max(0xffff).optional(),
         })),
     tool("room_state", "Read this room's operator, embodied spirit and lifecycle.", shared,
         { type: "library", action: "room_state_read" }, z.strictObject({})),
@@ -210,12 +223,21 @@ export const organTools = [
         { type: "research", action: "orihon_read" }, orihonRead),
     tool("orihon_status", "Read this room's Orihon capture mode.", ompOnly,
         { type: "research", action: "orihon_status" }, z.strictObject({})),
-    tool("orihon_record", "Archive one finished turn. Refused while Orihon is off.", ompOnly,
-        { type: "research", action: "orihon_record" }, z.strictObject({ text: text(65_536) })),
+    tool("orihon_record", "Archive one finished turn (or task-book turn when book_id is set).", ompOnly,
+        { type: "research", action: "orihon_record" }, z.strictObject({
+            text: text(65_536), book_id: text(128).optional(), retain: z.boolean().optional(),
+        })),
     tool("orihon_fold_view", "Read the folded conversation prefix and the original recent turns. Needs Orihon in fold mode.", ompOnly,
         { type: "research", action: "orihon_fold_view" }, z.strictObject({
-            budget_bytes: z.uint32().positive(), target_bytes: z.uint32().positive(), tail_units: nonzeroU16,
+            budget_bytes: z.uint32().positive(), target_bytes: z.uint32().positive(), tail_units: nonzeroU16, book_id: text(128).optional(),
         }).refine(({ budget_bytes, target_bytes }) => target_bytes <= budget_bytes, "target_bytes cannot exceed budget_bytes")),
+    tool("task_orihon_sweep", "Sweep expired, non-retained task Orihon books in this room.", shared,
+        { type: "research", action: "task_orihon_sweep" }, z.strictObject({})),
+    tool("familiar_propose", "Submit a bounded, provenance-tagged GIGA candidate from a familiar task book (max 3 per book).", shared,
+        { type: "research", action: "familiar_propose" }, z.strictObject({
+            familiar_id: text(128), book_id: text(128), summary: text(1_800),
+            project: slug.optional(), evidence: text(4_096).optional(),
+        })),
 
     tool("quest_board", "List quests by ID. Omitted states show offered and claimed quests, and an empty list shows every state.", shared,
         { type: "quests", action: "quest_board" }, z.strictObject({

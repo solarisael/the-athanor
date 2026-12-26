@@ -6,7 +6,7 @@ import { resolveEnv } from "../core/src/env.ts";
 import { orihonMode } from "../core/src/inputs.ts";
 import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/src/mirrors.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
-import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry, type Fold } from "./orihon.ts";
+import { archiveTurn, chooseMode, foldContext, refreshFold, refreshTaskFold, turnEntry, type Fold } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
 import { ProjectFinder } from "./project.ts";
 import { contextMessage, finalAnswer, promptQuery, redact, showStatus } from "./transcript.ts";
@@ -43,19 +43,26 @@ export default function athanor(pi: ExtensionAPI) {
     await session.request("orihon_status", {});
   }));
 
+  const taskBookId = process.env.ATHANOR_TASK_BOOK_ID?.trim() || undefined;
+
   pi.on("before_agent_start", (_, ctx) => {
-    if (!session || ctx.agent.kind === "sub") return;
+    if (!session) return;
+    if (ctx.agent.kind === "sub" && !taskBookId) return;
 
     return hook("PreInvocation", ctx, async () => {
       const current = active();
-      current.fold = await refreshFold(current, ctx, current.fold);
+      current.fold = ctx.agent.kind === "sub" && taskBookId
+        ? await refreshTaskFold(current, ctx, taskBookId, current.fold)
+        : await refreshFold(current, ctx, current.fold);
     }, "Orihon");
   });
 
   // OMP calls this for every provider request, even in runs that skip before_agent_start.
   // It never waits for the Host. Without a fold, OMP sends its whole history.
   pi.on("context", ({ messages }, ctx) => {
-    if (ctx.agent.kind === "sub" || session?.orihon.mode !== "fold" || !session.fold) return;
+    if (!session?.fold) return;
+    if (ctx.agent.kind === "sub" && !taskBookId) return;
+    if (ctx.agent.kind !== "sub" && session.orihon.mode !== "fold") return;
 
     return { messages: foldContext(messages, ctx.sessionManager.getBranch(), session.config.room, session.fold) };
   });
@@ -109,7 +116,7 @@ export default function athanor(pi: ExtensionAPI) {
 
     return hook("PostTurn", ctx, async () => {
       const current = active();
-      const mark = await archiveTurn(current, ctx, branch);
+      const mark = await archiveTurn(current, ctx, branch, taskBookId);
       pi.appendEntry(turnEntry, {
         context: current.context.state,
         calls: current.calls,

@@ -42,6 +42,7 @@ vault = { path = "../vault" }
 worker-store = { path = "../worker-store" }
 
 [dev-dependencies]
+familiar-continuity = { path = "../familiar-continuity" }
 anyhow = "1"
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["migrate"] }

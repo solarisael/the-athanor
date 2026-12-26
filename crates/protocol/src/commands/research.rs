@@ -35,12 +35,32 @@ pub enum Command {
     OrihonStatus {},
     OrihonRecord {
         text: NonEmptyText<65_536>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retain: Option<bool>,
     },
     OrihonFoldView {
         budget_bytes: NonZeroU32,
         target_bytes: NonZeroU32,
         tail_units: NonZeroU16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
     },
+    TaskOrihonSweep {},
+    FamiliarPropose(FamiliarProposal),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamiliarProposal {
+    pub familiar_id: NonEmptyText<128>,
+    pub book_id: NonEmptyText<128>,
+    pub summary: NonEmptyText<1_800>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Slug>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<NonEmptyText<4_096>>,
 }
 
 /// Only finished events without candidates are eligible for purging.
@@ -80,21 +100,32 @@ pub enum OrihonRead {
         query: NonEmptyText<512>,
         #[serde(default)]
         limit: Option<NonZeroU16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
     },
     /// Original units from `start`, in sequence order.
     Range {
         start: u64,
         #[serde(default)]
         limit: Option<NonZeroU16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
     },
     /// Open one fold into its two children, or a leaf into its original unit.
-    Unfold { level: u8, first: u64 },
+    Unfold {
+        level: u8,
+        first: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
+    },
     /// The largest available folds covering `start..end`, with originals where no fold exists.
     View {
         #[serde(default)]
         start: u64,
         #[serde(default)]
         end: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
     },
 }
 
@@ -141,6 +172,13 @@ pub enum Reply {
         end: u64,
         /// Resume from this sequence when the page stopped early.
         next: Option<u64>,
+    },
+    TaskOrihonSweep {
+        swept: u64,
+    },
+    FamiliarPropose {
+        candidate_id: PositiveId,
+        remaining_for_book: u8,
     },
 }
 

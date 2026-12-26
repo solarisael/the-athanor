@@ -1,0 +1,16 @@
+[package]
+name = "familiar-continuity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+akasha = { path = "../akasha" }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+protocol = { path = "../protocol" }
+serde_json.workspace = true
+sha2 = "0.10"
+sqlx.workspace = true
+thiserror = "2"
+uuid = { workspace = true, features = ["v4"] }

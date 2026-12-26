@@ -385,6 +385,35 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect((await ask(study, "spell_eval_latest")).eval).toEqual(recorded.eval);
     });
 
+    test("task Orihon sweep, persistent familiar continuity, and bounded familiar proposals answer in-room only", async () => {
+        await ask(study, "spellbook_write", {
+            scope: "study",
+            page: {
+                version: 1,
+                collective: "Lamplighters",
+                familiars: [{ id: "gull", name: "Gull", lane: "smol-scout", description: "Survey.", persistent: true }],
+            },
+        });
+        const written = await ask(study, "familiar_continuity_write", {
+            familiar_id: "gull", kind: "craft", body: "Always verify door boundaries.",
+        });
+        expect(written.id).toBeGreaterThan(0);
+        const read = await ask(study, "familiar_continuity_read", { familiar_id: "gull" });
+        expect(read.persistent).toBe(true);
+        expect(read.notes.some(n => n.body === "Always verify door boundaries.")).toBe(true);
+        const pruned = await ask(study, "familiar_continuity_prune", { familiar_id: "gull", keep_latest: 0 });
+        expect(pruned.deleted).toBeGreaterThanOrEqual(1);
+
+        const proposed = await ask(study, "familiar_propose", {
+            familiar_id: "gull", book_id: "door-task-1", summary: "Keep task books isolated from room Orihon.",
+        });
+        expect(proposed.candidate_id).toBeGreaterThan(0);
+        expect(proposed.remaining_for_book).toBe(2);
+
+        const swept = await ask(study, "task_orihon_sweep", {});
+        expect(swept.swept).toBeGreaterThanOrEqual(0);
+    });
+
     test("every organ tool answered, and none answers a different operator", async () => {
         expect([...called].sort()).toEqual([...names].sort());
 

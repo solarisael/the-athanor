@@ -145,8 +145,17 @@ pub async fn lessons(
     .await
     .map_err(sql)?;
     tx.commit().await.map_err(sql)?;
-    Ok(
-        PresenceFrame::room(&actor.room)
-            .render_lessons(&rows, usize::from(request.max_bytes.get())),
+    let max = usize::from(request.max_bytes.get());
+    let mut rendered = PresenceFrame::room(&actor.room).render_lessons(&rows, max);
+    let remaining = max.saturating_sub(rendered.len());
+    let notes = familiar_continuity::render_wake_notes(
+        pool,
+        &actor.room,
+        name,
+        request.project.as_ref(),
+        remaining,
     )
+    .await;
+    rendered.push_str(&notes);
+    Ok(rendered)
 }

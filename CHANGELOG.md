@@ -20,6 +20,23 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.2] — 2026-12-26
+
+### Added
+- Familiar-aware `prepare_context`: OMP subagents receive `familiar-role:shared`, specialist role lessons, and project lessons instead of personal room Recall (`#165`).
+- Lean optional `worker_notebook` (`worker_notebook_append` / `worker_notebook_read`) with per-book advisory locking, caller-chosen limits, and strict room isolation (`#165`).
+- Athanor ↔ Plain Technical Term alias glossary in `docs/VOCABULARY.md` and full clean-core documentation refresh (`#168`).
+
+### Changed
+- Guarded `update_lesson` edits and disarms now work on `scope = 'house'` commons lessons (while keeping deletion room-only), and `amend_memory` now accepts same-operator amendments on `house-commons` (`scope = 'company'`) memories (`#162`).
+- Restored caller-chosen `NonZeroU16` manual read limits across `lessons` (including all requested exact IDs when `limit` is omitted), manual `recall`, `design_doc`, `hallway_read`, `quest_board`, `quest_evidence`, `giga_candidate_list`, `giga_queue_maintenance`, `orihon`, and `spell_casts`, preserving finite defaults and automatic context/archive byte budgets (`#164`, `#6073`).
+- Preserved `familiar-role:*` lesson tags on import with one-time recovery on upgrade (`crates/lessons/sql/install.sql`).
+
+### Fixed
+- Restored `memory_amendments` readback through `RecallHit`, `Presence` (prioritizing latest corrections before clipping), and `Pulse`.
+- Retired orphaned legacy Pages scripts/workflow, migrated all 44 `lessons/*.jsonl` queries from `type` to `family`, and aligned `spells/locust-swarm/spell.json` with clean-core.
+- Gated Windows-only clippy lints in `portable` and `interactive-process` so CI passes 5/5 on Linux and Windows.
+
 ## [0.8.0-rc.1] — 2026-12-26
 
 ### Added

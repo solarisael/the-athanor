@@ -474,6 +474,23 @@ mod platform {
         Ok(Some(block))
     }
 
+    fn nul_terminated(value: &OsStr, field: &str) -> io::Result<Vec<u16>> {
+        let mut units = wide(value, field)?;
+        units.push(0);
+        Ok(units)
+    }
+
+    fn wide(value: &OsStr, field: &str) -> io::Result<Vec<u16>> {
+        let units: Vec<u16> = value.encode_wide().collect();
+        if units.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{field} contains a NUL code unit"),
+            ));
+        }
+        Ok(units)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -514,23 +531,6 @@ mod platform {
 
             Ok(())
         }
-    }
-
-    fn nul_terminated(value: &OsStr, field: &str) -> io::Result<Vec<u16>> {
-        let mut units = wide(value, field)?;
-        units.push(0);
-        Ok(units)
-    }
-
-    fn wide(value: &OsStr, field: &str) -> io::Result<Vec<u16>> {
-        let units: Vec<u16> = value.encode_wide().collect();
-        if units.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{field} contains a NUL code unit"),
-            ));
-        }
-        Ok(units)
     }
 }
 

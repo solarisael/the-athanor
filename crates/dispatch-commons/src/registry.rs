@@ -1,4 +1,4 @@
-//! Rooms read commons lessons but change only their own.
+//! Rooms may edit commons lessons but delete only their own.
 
 use crate::F;
 use dispatch_context::{Context, refuse, sql, storage};
@@ -65,7 +65,7 @@ fn no_match() -> Failure {
     refuse(
         FailureClass::NotFound,
         "lesson_absent",
-        "This room owns no lesson with that id, family and title. Commons lessons are read-only here",
+        "No matching lesson for that id, family and title. Only room-owned lessons can be deleted",
     )
 }
 

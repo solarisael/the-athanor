@@ -6,7 +6,7 @@ use akasha::{
 use hearth::machines::spirits::SpiritEvent;
 use hearth_ids::*;
 use protocol::commands::{
-    memory::{RecallQuery, RememberWrite},
+    memory::{AmendMemory, RecallQuery, RememberWrite},
     runtime::SpiritStep,
 };
 use sqlx::PgPool;
@@ -145,6 +145,65 @@ async fn active_rooms_share_the_commons_and_nothing_else(pool: PgPool) -> Result
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn amendments_require_an_active_room_and_matching_commons_author(
+    pool: PgPool,
+) -> Result<(), Error> {
+    let (north, south) = setup(&pool).await?;
+    import_legacy(&pool).await?;
+    sqlx::query("INSERT INTO spirits(room,spirit_name,operator_key) VALUES ('east','East','ann')")
+        .execute(&pool)
+        .await?;
+    let east = actor("east", "ann");
+    let company = VisibilityScope::Company {};
+    let shared = write(&pool, &north, &note("shared", Some("house"), company)).await?;
+    let change = |id| AmendMemory {
+        target_id: PositiveId::parse(id).unwrap(),
+        changed: NonEmptyText::parse("corrected").unwrap(),
+    };
+    let amendment = remember::amend(&pool, &east, &change(shared)).await?;
+    let imported = sqlx::query_scalar("SELECT id FROM memories WHERE title='imported'")
+        .fetch_one(&pool)
+        .await?;
+    let private = VisibilityScope::Private {};
+    let up = VisibilityScope::Up {
+        min_elevation: Elevation::parse(4).unwrap(),
+    };
+    for (room, scope) in [
+        (None, private),
+        (None, up),
+        (None, company),
+        (Some("house"), private),
+        (Some("house"), up),
+    ] {
+        let id = write(&pool, &north, &note("restricted", room, scope)).await?;
+        assert!(matches!(
+            remember::amend(&pool, &east, &change(id)).await,
+            Err(Error::Sql(sqlx::Error::RowNotFound))
+        ));
+    }
+    sqlx::query("UPDATE spirits SET status='retired',retired_at=now() WHERE room='north'")
+        .execute(&pool)
+        .await?;
+    for (caller, id) in [(&south, shared), (&north, shared), (&east, imported)] {
+        assert!(matches!(
+            remember::amend(&pool, caller, &change(id)).await,
+            Err(Error::Sql(sqlx::Error::RowNotFound))
+        ));
+    }
+    write(&pool, &east, &replacing(shared, Some("house"))).await?;
+    assert!(matches!(
+        remember::amend(&pool, &east, &change(shared)).await,
+        Err(Error::Sql(sqlx::Error::RowNotFound))
+    ));
+    let rows: Vec<(i64, i64, String)> =
+        sqlx::query_as("SELECT id,memory_id,changed FROM memory_amendments")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(rows, [(amendment, shared, "corrected".into())]);
     Ok(())
 }
 

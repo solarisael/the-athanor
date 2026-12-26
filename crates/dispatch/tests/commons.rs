@@ -143,7 +143,7 @@ async fn hallway_access_needs_an_invitation_and_reading_clears_it(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
-async fn rooms_read_commons_lessons_but_change_only_their_own(pool: PgPool) -> Result<()> {
+async fn rooms_edit_commons_lessons_but_delete_only_their_own(pool: PgPool) -> Result<()> {
     setup(&pool).await?;
     let north = open(&pool, "north", "reader")?;
     let south = open(&pool, "south", "rival")?;
@@ -182,7 +182,7 @@ async fn rooms_read_commons_lessons_but_change_only_their_own(pool: PgPool) -> R
     let delete = |id: i64, title: &str| json!({"action":"lesson_delete","family":"coding","id":id,"expected_title":title});
     let body = json!({"body":"polish both lenses"});
     for (backend, room, id, title) in [
-        (&north, "north", shared.id, "Care"),
+        (&north, "north", shared.id, "Stale"),
         (&south, "south", own, "Care"),
         (&north, "north", own, "Stale"),
     ] {
@@ -193,6 +193,28 @@ async fn rooms_read_commons_lessons_but_change_only_their_own(pool: PgPool) -> R
             Class::NotFound
         );
     }
+    let shared_target = target(shared.id, "Care");
+    let arm = update(
+        shared_target.clone(),
+        json!({"trigger":{"condition":["lens"]}}),
+    );
+    let Reply::LessonUpdate { lesson } = send(&north, "north", arm).await? else {
+        bail!("missing armed commons lesson");
+    };
+    assert_eq!(lesson.scope, CommonsOrRoomKey::Commons);
+    assert!(lesson.trigger.is_some());
+    let disarm = update(shared_target, json!({"body":"new care","trigger":{}}));
+    let Reply::LessonUpdate { lesson } = send(&south, "south", disarm).await? else {
+        bail!("missing disarmed commons lesson");
+    };
+    assert_eq!(lesson.id.get(), shared.id);
+    assert_eq!(lesson.body, "new care");
+    assert!(lesson.trigger.is_none());
+    assert_eq!(
+        refusal(&north, "north", delete(shared.id, "Care")).await?,
+        Class::NotFound
+    );
+
     for patch in [json!({}), json!({"trigger":{"condition":["["]}})] {
         let edit = update(target(own, "Care"), patch);
         assert_eq!(refusal(&north, "north", edit).await?, Class::InvalidInput);

@@ -153,7 +153,7 @@ pub async fn set_trigger<'db>(
     Ok(lesson)
 }
 
-/// Change one lesson in place. `None` means the scope, family, ID or title did not match.
+/// Edit a lesson in the caller's scope or the commons, guarded by family, ID and title.
 pub async fn update<'db>(
     db: impl PgExecutor<'db>,
     scope: &CommonsOrRoomKey,
@@ -184,7 +184,7 @@ pub async fn update<'db>(
                  (CASE WHEN $7 THEN coalesce(trigger_spec, '{}'::jsonb) - 'trigger'
                        ELSE coalesce(trigger_spec, '{}'::jsonb) END) || $8::jsonb, '{}'::jsonb),
              updated_at = clock_timestamp()
-         WHERE scope = $1 AND family = $2 AND id = $3 AND title = $4 RETURNING *",
+         WHERE scope IN ('house', $1) AND family = $2 AND id = $3 AND title = $4 RETURNING *",
     )
     .bind(scope.as_str())
     .bind(Family::from(target.family))

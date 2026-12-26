@@ -156,8 +156,10 @@ pub async fn archive(pool: &PgPool, actor: &Actor, id: PositiveId) -> Result<Tra
 pub async fn amend(pool: &PgPool, actor: &Actor, request: &AmendMemory) -> Result<i64, Error> {
     Ok(sqlx::query_scalar(
         "INSERT INTO memory_amendments(memory_id,changed)
-         SELECT m.id,$4 FROM memories m JOIN spirits s USING(room,operator_key)
-         WHERE m.id=$1 AND room=$2 AND operator_key=$3 AND m.authority_state=$5 AND s.status=$6
+         SELECT m.id,$4 FROM memories m JOIN spirits s ON s.room=$2 AND s.operator_key=m.operator_key
+         WHERE m.id=$1 AND m.operator_key=$3 AND m.authority_state=$5 AND s.status=$6
+           AND (m.room=s.room OR (m.scope='company' AND m.kind<>'paper-boat'
+                AND EXISTS (SELECT FROM akasha_commons_rooms c WHERE c.room=m.room)))
          FOR SHARE OF s FOR UPDATE OF m RETURNING id",
     )
     .bind(request.target_id.get())

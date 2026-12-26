@@ -62,8 +62,8 @@ export async function archiveTurn(
   if (!mode) return { room, pendingFrom };
 
   const said = turn.said.map(text => redact(text, token));
-  const fitted = fit(said, maxUnitLength - 2 * said.length);
-  const shortened = fitted.some((text, index) => text !== said[index]);
+  const fitted = fit(said, maxUnitLength, "\n\n");
+  const shortened = fitted.length !== said.length || fitted.some((text, index) => text !== said[index]);
 
   try {
     const reply = await house.request("orihon_record", { text: printable(fitted.join("\n\n")) });
@@ -168,7 +168,8 @@ function foldText({ cut, prefix, tail, folded_spans }: FoldView, present: Readon
   }
   if (recent.length) {
     const texts = fit(recent.map(({ text }) => text), maxTailLength);
-    parts.push("### Turns not folded yet", ...recent.map(({ seq }, index) => `Turn ${seq}\n${texts[index]}`));
+    const offset = recent.length - texts.length;
+    parts.push("### Turns not folded yet", ...texts.map((text, index) => `Turn ${recent[offset + index].seq}\n${text}`));
   }
 
   return parts.join("\n\n");

@@ -97,7 +97,7 @@ export default function athanor(pi: ExtensionAPI) {
     // OMP blocks a call whose hook times out, so the guard must not wait behind slow House requests.
     const current = session;
 
-    return current?.guard.tool(event, ctx, current.request.bind(current));
+    return current?.guard.tool(event, ctx, current.request.bind(current), current.config.token);
   });
 
   pi.on("agent_end", (event, ctx) => {

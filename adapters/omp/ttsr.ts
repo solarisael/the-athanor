@@ -3,7 +3,7 @@ import type { ExtensionContext, ToolCallEvent } from "@oh-my-pi/pi-coding-agent/
 import { HostFailure } from "../core/src/client.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
 import { absolutePath, commandDirectory, namedPath, ProjectFinder } from "./project.ts";
-import { printable } from "./transcript.ts";
+import { printable, redact } from "./transcript.ts";
 
 const maxTextLength = 65_536;
 const maxPathLength = 512;
@@ -14,7 +14,7 @@ type Request = (name: string, raw: unknown) => Promise<ServerResponse>;
 type Fire = Extract<ServerResponse, { action: "lessons_evaluate" }>["fired"][number];
 type Surface =
   | { surface: "prose"; text: string }
-  | { surface: "tool"; name: string; path: string; text: string };
+  | { surface: "tool"; name: string; path: string | undefined; text: string };
 type ProjectSurfaces = Map<string | undefined, Surface[]>;
 
 /** Checks agent output against the House lessons. Keep one guard for each OMP extension instance. */
@@ -28,7 +28,7 @@ export class LessonGuard {
 
   /** Blocks a call that breaks a `block` lesson. Shows `remind` lessons without blocking. */
   async tool(
-    event: ToolCallEvent, ctx: ExtensionContext, request: Request,
+    event: ToolCallEvent, ctx: ExtensionContext, request: Request, token: string,
   ): Promise<{ block: true; reason: string } | undefined> {
     const actions = plannedActions(event, ctx.cwd);
 
@@ -42,8 +42,11 @@ export class LessonGuard {
         const group = surfaces.get(project) ?? [];
         surfaces.set(project, group);
 
-        for (const text of pieces(action.text)) {
-          group.push({ surface: "tool", name: event.toolName, path: wirePath(path), text });
+        // Redact before any cut, because a cut token no longer matches.
+        const sentPath = wirePath(redact(path, token));
+
+        for (const text of pieces(redact(action.text, token))) {
+          group.push({ surface: "tool", name: event.toolName, path: sentPath, text });
         }
       }
 
@@ -253,8 +256,8 @@ const patchFormats: PatchFormat[] = [
   },
   // *** Add File:, *** Update File:
   { file: /^\*{3} (?:Add|Update) File:(.+)$/, skip: /^\*{3} Delete File:/ },
-  // [path#TAG], PUT 1.=2:
-  { file: /^\[(.+?)(?:#[0-9A-F]{4})?\]\s*$/i },
+  // [path#TAG] or the legacy ¶path#TAG, PUT 1.=2:
+  { file: /^(?:\[(.+?)(?:#[0-9A-F]{4})?\]|\s*¶+(?!¶)(.+?)(?:#[0-9A-F]{4})?)\s*$/i },
 ];
 
 /**
@@ -262,7 +265,9 @@ const patchFormats: PatchFormat[] = [
  * enough: a magic-mode edit describes its change in words, and a second model writes the code after
  * this hook. Only that description is checked until OMP exposes the final patch.
  */
-function patchSections(patch: string): { path?: string; added: string[] }[] {
+function patchSections(input: string): { path?: string; added: string[] }[] {
+  // OMP ignores a leading byte order mark, which would hide the first header here.
+  const patch = input.replace(/^\uFEFF/, "");
   // Text before the first file header has no path of its own.
   const sections: { path?: string; added: string[] }[] = [{ added: [] }];
   let format: PatchFormat | undefined;
@@ -273,7 +278,8 @@ function patchSections(patch: string): { path?: string; added: string[] }[] {
 
     if (!format) continue;
 
-    const path = format.file.exec(line)?.[1];
+    const header = format.file.exec(line);
+    const path = header?.[1] ?? header?.[2];
 
     if (path) {
       sections.push({ path: path.trim().replace(/^(["'])(.+)\1$/, "$2"), added: [] });
@@ -310,19 +316,28 @@ function* pieces(text: string): Generator<string> {
 
     start += piece.length;
 
-    if (/[^\p{White_Space}\u200b-\u200d\ufeff]/u.test(piece)) yield piece;
+    if (hasText(piece)) yield piece;
   }
 }
 
-/** Keeps the end of a long path, because globs start with `**` and the extension names the language. */
-function wirePath(path: string): string {
+/**
+ * Keeps the end of a long path, because globs start with `**` and the extension names the language.
+ * The wire refuses a blank path, and a refused request checks nothing, so a blank path is left out.
+ */
+function wirePath(path: string): string | undefined {
   const clean = printable(path.replaceAll("\\", "/"));
 
-  if (clean.length <= maxPathLength) return clean;
+  if (clean.length <= maxPathLength) return hasText(clean) ? clean : undefined;
 
-  const end = clean.slice(-maxPathLength);
+  // The cut must not split a surrogate pair.
+  const end = clean.slice(-maxPathLength).replace(/^[\uDC00-\uDFFF]/, "");
 
-  return end.slice(end.indexOf("/") + 1);
+  return [end.slice(end.indexOf("/") + 1), end].find(hasText);
+}
+
+/** Matches the wire's own test for blank text. */
+function hasText(text: string): boolean {
+  return /[^\p{White_Space}\u200b-\u200d\ufeff]/u.test(text);
 }
 
 function fieldsOf(value: unknown): Record<string, unknown> {

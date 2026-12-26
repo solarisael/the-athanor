@@ -1,8 +1,10 @@
 //! Builds the missing nodes of a room's binary fold tree.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use orihon::{Archive, Entry, Key, Span};
 
 use crate::condense::{Condenser, LINE_BYTES, MAX_SUMMARY_BYTES, one_line};
+
+const MAX_RECUTS: usize = 3;
 
 /// Build every leaf and complete branch the archive lacks. Returns the number built.
 pub async fn sync_folds(archive: &impl Archive, condenser: &impl Condenser) -> Result<u32> {
@@ -103,13 +105,21 @@ pub(crate) fn span(first: u64, level: u32) -> Result<Span> {
 }
 
 /// A mask can be longer than the text it replaces, so the cap applies after redaction too.
-/// The second cut starts from masked text and can only complete one mask, at its end.
+/// A cut can also turn other text into valid JSON, where redaction masks more values and
+/// the text grows again. Each cut therefore needs its own check.
 fn bounded(summary: &str, entry: impl Fn(&str) -> Result<Entry>) -> Result<Entry> {
-    let node = entry(&one_line(summary, LINE_BYTES))?;
+    let mut node = entry(&one_line(summary, LINE_BYTES))?;
 
-    if node.text().len() <= MAX_SUMMARY_BYTES {
-        return Ok(node);
+    for _ in 0..MAX_RECUTS {
+        if node.text().len() <= MAX_SUMMARY_BYTES {
+            return Ok(node);
+        }
+        node = entry(&one_line(node.text(), LINE_BYTES))?;
     }
 
-    entry(&one_line(node.text(), LINE_BYTES))
+    if node.text().len() > MAX_SUMMARY_BYTES {
+        bail!("Orihon summary exceeds {MAX_SUMMARY_BYTES} bytes after redaction");
+    }
+
+    Ok(node)
 }

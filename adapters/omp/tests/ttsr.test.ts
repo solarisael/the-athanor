@@ -14,6 +14,8 @@ type Evaluation = Extract<ServerResponse, { action: "lessons_evaluate" }>;
 type Sent = { project?: string; surfaces: { surface: string; name?: string; path?: string; text: string }[] };
 type Answer = Evaluation | Error | "hang";
 
+const token = "0123456789abcdef-house-token";
+
 // This variable overrides every directory lookup below.
 delete process.env.ATHANOR_PROJECT;
 
@@ -70,7 +72,7 @@ function open(answers: Answer[] = [], timeoutMs?: number) {
     ctx, sent, notices,
     call: (toolName: string, input: Record<string, unknown>) => guard.tool({
       type: "tool_call", toolCallId: crypto.randomUUID(), toolName, input: normalizeToolEventInput(toolName, input),
-    } as ToolCallEvent, context, request),
+    } as ToolCallEvent, context, request, token),
     prose: (text: string) => guard.prose(text, context, request),
   };
 }
@@ -93,6 +95,10 @@ describe("an edit sends only its new text, under each file it changes", () => {
     ["hashline", {
       input: "[a.ts#A1B2]\nPUT 1.=2:\n+one\n+[quoted#A1B2]\nCUT 4.=5\n[\"b c.ts\"#3C4D]\nPUT >2:\n++two",
     }, { "a.ts": "one\n[quoted#A1B2]", "b c.ts": "+two" }],
+    ["hashline with mixed legacy headers", {
+      input: "¶a.ts#A1B2\nPUT 1.=2:\n+one\n+¶quoted#A1B2\n[b.ts#A1B2]\nPUT 1.=1:\n+two\n  ¶¶\"c d.ts\"#3C4D\nPUT 1.=1:\n+three\n"
+        + "¶[id].ts\nPUT 1.=1:\n+four",
+    }, { "a.ts": "one\n¶quoted#A1B2", "b.ts": "two", "c d.ts": "three", "[id].ts": "four" }],
     ["find and replace blocks", {
       input: "*** Edit File: a.ts\n*** Find\nOLD\n*** Replace\none\n+two\n*** Find all\nOLD\n*** Cut\n*** Find\nOLD\n*** Paste After\n"
         + "*** Edit File: b.ts\n*** Replace Block: if (OLD) {\nif (three) {\n}\n*** Delete Block: function OLD(",
@@ -134,6 +140,21 @@ test("each file in one edit is checked against its own project, and a shared les
   expect(result?.block).toBe(true);
   expect(Array.from(result?.reason.matchAll(/Title \d/g) ?? [], ([title]) => title)).toEqual(["Title 1", "Title 2"]);
   expect(omp.notices).toEqual([expect.stringContaining("Title 3")]);
+});
+
+test.each([
+  ["a byte order mark", "\uFEFF[file1.wgsl#A1B2]", "[file2.wgsl#A1B2]"],
+  ["a legacy header", "¶file1.wgsl#A1B2", "¶file2.wgsl#A1B2"],
+  ["a byte order mark and a legacy header", "\uFEFF¶file1.wgsl#A1B2", "[file2.wgsl#A1B2]"],
+])("%s does not hide the first file from a block lesson", async (_, first, second) => {
+  const omp = open([fires([1, "block"])]);
+  const result = await omp.call("edit", { input: `${first}\nPUT 1.=1:\n+one\n${second}\nPUT 1.=1:\n+two` });
+
+  expect(omp.sent.flatMap(({ surfaces }) => surfaces.map(({ path, text }) => [path, text]))).toEqual([
+    [join(room, "file1.wgsl"), "one"],
+    [join(room, "file2.wgsl"), "two"],
+  ]);
+  expect(result?.block).toBe(true);
 });
 
 test("an AST rewrite checks replacements in each named repository, not the search pattern", async () => {
@@ -191,6 +212,33 @@ test("text beyond the wire limits still arrives whole", async () => {
   expect(first.text + second.text).toBe(oneLine);
   expect(odd.text).toBe("tab\tbell\ufffd half \ufffd");
   expect(odd.path).toEndWith("deep/a.wgsl");
+});
+
+const overlong: [name: string, toolName: string, input: Record<string, unknown>, path: string | undefined][] = [
+  ["a long directory", "bash", { command: `cd /tmp/${"a".repeat(520)} && rm -rf /` }, `${"a".repeat(511)}/`],
+  ["a cut emoji", "write", { path: `/ab/${"😀".repeat(256)}x`, content: "one" }, `${"😀".repeat(255)}x`],
+  ["a blank path", "write", { path: "ssh://".padEnd(600, " "), content: "one" }, undefined],
+];
+
+test.each(overlong)("%s beyond the path limit does not skip a block lesson", async (_, toolName, input, path) => {
+  const omp = open([fires([1, "block"])]);
+
+  expect(await omp.call(toolName, input)).toMatchObject({ block: true });
+  expect(omp.sent[0].surfaces[0].path).toBe(path);
+  expect(omp.notices).toEqual([]);
+});
+
+test("the House token never leaves in tool text or a path, even where a wire limit would cut it", async () => {
+  const omp = open();
+  const tail = `${"d".repeat(500)}.ts`;
+  await omp.call("write", { path: join(reef, token, "a.ts"), content: `key = "${token}"` });
+  await omp.call("write", { path: join(reef, `${token}${tail}`), content: `${"x".repeat(65_530)}${token}` });
+  const [short, ...long] = omp.sent.flatMap(({ surfaces }) => surfaces);
+
+  expect(omp.sent.map(({ project }) => project)).toEqual(["reef", "reef"]);
+  expect(short).toMatchObject({ path: `${reef}/[redacted]/a.ts`, text: 'key = "[redacted]"' });
+  expect(long.map(({ text }) => text).join("")).toBe(`${"x".repeat(65_530)}[redacted]`);
+  expect(long[0].path).toBe(`redacted]${tail}`);
 });
 
 describe("a failed check never blocks", () => {

@@ -6,7 +6,8 @@ import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensi
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { foldWindow } from "../orihon.ts";
-import type { Message } from "../transcript.ts";
+import { fit, type Message } from "../transcript.ts";
+import { parseTool } from "../../core/src/catalog.ts";
 
 const entry = resolve(import.meta.dir, "../index.ts");
 const { SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_ROOM } = process.env;
@@ -165,6 +166,16 @@ function opening([first]: Message[]): string | undefined {
 
   return first.content.map(block => block.type === "text" ? block.text : "").join("");
 }
+
+test("offline backlogs keep the newest exchanges inside the wire budget including separators", () => {
+  const backlog = [...Array<string>(40_000).fill("older message"), "recent", "newest"];
+  expect(fit(backlog, 14, "\n\n")).toEqual(["recent", "newest"]);
+  expect(fit(backlog, 3)).toEqual(["new"]);
+  expect(fit(backlog, 0)).toEqual([]);
+  const text = fit(backlog, 65_536, "\n\n").join("\n\n");
+  expect(text).toEndWith("recent\n\nnewest");
+  expect(parseTool("orihon_record", { text })).toMatchObject({ text });
+});
 
 test("a finished run archives the typed prompts and the answer, but no tool output, narration or failed run", async () => {
   await withOmp(newSession(), async omp => {

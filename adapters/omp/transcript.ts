@@ -50,6 +50,7 @@ export function exchange(entries: readonly SessionEntry[]): Exchange | undefined
   let first: string | undefined;
   let whole = true;
   let found: Exchange | undefined;
+  let completed = 0;
 
   for (const entry of entries) {
     const asked = prompt(entry);
@@ -66,12 +67,14 @@ export function exchange(entries: readonly SessionEntry[]): Exchange | undefined
 
     if (answered) {
       said.push(`Assistant: ${answered}`);
-      found = { said: [...said], first, last: messageKey(entry.message), whole };
+      completed = said.length;
+      found = { said, first, last: messageKey(entry.message), whole };
     } else if ((stopReason === "error" || stopReason === "aborted") && spoken(content)) {
       whole = false;
     }
   }
 
+  said.length = completed;
   return found;
 }
 
@@ -79,16 +82,31 @@ export function exchange(entries: readonly SessionEntry[]): Exchange | undefined
  * Shares `budget` characters so that short texts stay whole. Only ends are cut: a secret that
  * loses its beginning would also lose the marker that the archive redacts it by.
  */
-export function fit(texts: readonly string[], budget: number): string[] {
-  const fitted = [...texts];
-  const shortestFirst = [...texts.keys()].sort((a, b) => texts[a].length - texts[b].length);
-  let left = budget;
+export function fit(texts: readonly string[], budget: number, separator = ""): string[] {
+  if (!texts.length || budget <= 0) return [];
+
+  // When even the cut marks would overflow, prefer complete recent messages.
+  let start = 0;
+
+  if (texts.length * (cutMark.length + separator.length) > budget + separator.length) {
+    start = texts.length - 1;
+    let remaining = budget - texts[start].length;
+
+    while (start > 0 && remaining >= texts[start - 1].length + separator.length) {
+      remaining -= texts[--start].length + separator.length;
+    }
+  }
+
+  const fitted = texts.slice(start);
+  const shortestFirst = [...fitted.keys()].sort((a, b) => fitted[a].length - fitted[b].length);
+  let left = budget - (fitted.length - 1) * separator.length;
 
   for (const [done, index] of shortestFirst.entries()) {
-    const share = Math.floor(left / (texts.length - done));
+    const share = Math.floor(left / (fitted.length - done));
 
-    if (texts[index].length > share) {
-      fitted[index] = texts[index].slice(0, Math.max(0, share - cutMark.length)) + cutMark;
+    if (fitted[index].length > share) {
+      const marker = share >= cutMark.length ? cutMark : "";
+      fitted[index] = fitted[index].slice(0, share - marker.length).replace(/[\uD800-\uDBFF]$/, "") + marker;
     }
 
     left -= fitted[index].length;

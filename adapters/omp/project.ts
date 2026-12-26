@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { slug } from "../core/src/inputs.ts";
 
 const maxParents = 16;
+const cacheLimit = 1024;
 const maxFileBytes = 65_536;
 
 /** Names the project that owns a directory. Remembers each answer, including "none", for one session. */
@@ -47,6 +48,8 @@ export class ProjectFinder {
       }
     }
 
+    // A walk can add several directories. Keep the new path together.
+    if (this.#projects.size + visited.length > cacheLimit) this.#projects.clear();
     for (const dir of visited) this.#projects.set(dir, project);
 
     return project;

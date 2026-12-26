@@ -84,6 +84,18 @@ test("one lookup answers for the rest of the repository without reading it again
   expect(await new ProjectFinder({}, home).find(join(repository, "src/other"))).toBeUndefined();
 });
 
+test("a long session evicts stale directory answers", async () => {
+  const root = directory("long-session");
+  const projects = new ProjectFinder({}, home);
+  expect(await projects.find(root)).toBeUndefined();
+  writeFileSync(join(root, ".athanor-project"), "new-project");
+  expect(await projects.find(root)).toBeUndefined();
+
+  for (let i = 0; i < 1024; i++) await projects.find(join(home, `other-${i}`));
+
+  expect(await projects.find(root)).toBe("new-project");
+});
+
 test("a start beyond the parent limit does not hide the repository from nearer starts", async () => {
   const repository = directory("tall");
   directory("tall/.git");

@@ -113,6 +113,26 @@ async fn hostile_turns_and_condensers_still_store_short_readable_folds() -> Resu
 }
 
 #[tokio::test]
+async fn a_summary_that_becomes_json_when_cut_still_fits_the_cap() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let files = book(root.path())?;
+
+    for turn in ["first", "second"] {
+        record_unit(&files, OrihonMode::Fold, turn, &JsonAfterCut).await?;
+    }
+
+    for key in [node(0, 0), node(1, 0), node(0, 1)] {
+        let fold = files.load(key).await?;
+        let text = fold.text();
+
+        assert!(text.len() <= MAX_SUMMARY_BYTES, "{} bytes", text.len());
+        assert!(text.contains("[REDACTED]"), "{text}");
+        assert!(!text.contains("\"token\":1"), "{text}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn search_folds_accents_and_shows_a_match_buried_in_a_long_turn() -> Result<()> {
     let root = tempfile::tempdir()?;
     let files = book(root.path())?;
@@ -144,6 +164,27 @@ impl Condenser for Rambler {
 
     async fn branch(&self, left: &str, right: &str) -> Result<String> {
         Ok(format!("{left}\n{right}\n").repeat(3))
+    }
+}
+
+/// Masking the assignments pushes the line over the cap. The next cut falls at the only
+/// space and leaves bare JSON, whose numeric tokens then grow into masks.
+struct JsonAfterCut;
+
+impl JsonAfterCut {
+    fn summary() -> String {
+        let json = format!("{{{}\"token\":10}}", "\"token\":1,".repeat(42));
+        format!("{json} {}", ["TOKEN=a"; 6].join(","))
+    }
+}
+
+impl Condenser for JsonAfterCut {
+    async fn leaf(&self, _unit: &str) -> Result<String> {
+        Ok(Self::summary())
+    }
+
+    async fn branch(&self, _left: &str, _right: &str) -> Result<String> {
+        Ok(Self::summary())
     }
 }
 

@@ -151,11 +151,11 @@ impl<'a> PresenceFrame<'a> {
             }
 
             let mut row = format!(
-                "\n- [{}] {}: {}",
+                "\n- [{}] {}: ",
                 clean_line(prefix(&hit.id, 2048)),
                 clean_line(prefix(&hit.title, 512)),
-                clean_line(prefix(&hit.excerpt, 900))
             );
+            append_evidence(&mut row, hit, share);
             clip(&mut row, share);
             out.push_str(&row);
         }
@@ -174,6 +174,22 @@ impl<'a> PresenceFrame<'a> {
 
         out
     }
+}
+
+// Prefer the latest correction over stale prose when a row must be clipped.
+fn append_evidence(row: &mut String, hit: &RecallHit, share: usize) {
+    for changed in hit.amendments.iter().rev() {
+        if row.len() >= share {
+            return;
+        }
+        row.push_str("Correction: ");
+        row.push_str(&clean_line(changed));
+        row.push_str(" | ");
+    }
+    if !hit.amendments.is_empty() {
+        row.push_str("Original: ");
+    }
+    row.push_str(&clean_line(prefix(&hit.excerpt, 900)));
 }
 
 fn prefix(text: &str, chars: usize) -> &str {
@@ -199,7 +215,11 @@ fn clip(text: &mut String, bytes: usize) {
 
 fn clean_line(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
         .collect::<String>()
         .trim()
         .into()

@@ -192,6 +192,7 @@ fn a_late_subscription_sees_its_snapshot_then_only_new_deltas_for_that_topic() -
     let sessions = Sessions::open(root.path(), &RoomKey::parse("orchard")?)?;
     let recall = |score| ServerEvent::RecallDelta {
         hits: vec![RecallHit {
+            amendments: Vec::new(),
             neighbors: Vec::new(),
             id: "note".into(),
             title: "Title".into(),

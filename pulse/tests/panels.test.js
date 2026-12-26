@@ -34,6 +34,18 @@ test('a late result cannot restore stale room contents over a failure or a newer
   expect(node.textContent).toBe('new room');
 });
 
+test('Recall keeps corrections in order as literal text', () => {
+  const result = reply({ type: 'recall_query', query: 'beacon' }, {
+    kind: 'response', type: 'recall',
+    hits: [{ id: '7', title: 'Beacon', score: 1, excerpt: 'Lit', amendments: ['Dark', '<b>Lit again</b>'] }],
+  });
+  if (result.type !== 'recall') throw new Error('Missing recall');
+  const node = surface();
+  memories(node, result.hits);
+  expect(node.querySelector('article div')?.textContent).toBe('Lit\nCorrection: Dark\nCorrection: <b>Lit again</b>');
+  expect(node.querySelector('b')).toBeNull();
+});
+
 test('Host prose and refusal text cannot create markup or clickable Markdown', () => {
   const node = surface();
   const attack = '<img src=x onerror=alert(1)> [open](javascript:alert(1))';

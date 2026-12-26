@@ -66,6 +66,8 @@ pub enum SubscriptionTopic {
 #[serde(deny_unknown_fields)]
 pub struct RecallHit {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amendments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub neighbors: Vec<ThreadNeighbor>,
     pub id: String,
     pub title: String,

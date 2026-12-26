@@ -11,7 +11,7 @@
  *   | {type:'recall_query', query:string}
  *   | {type:'hallway_post', hallway:string, body:string}
  *   | {type:'hallway_knock_create', target_room:string, prompt:string, ttl_secs:number}} Command
- * @typedef {{id:string, title:string, excerpt:string, score:number}} Hit
+ * @typedef {{id:string, title:string, excerpt:string, score:number, amendments?:string[]}} Hit
  * @typedef {{type:'subscribed', topic:Topic, sequence:number, snapshot:Update[]}
  *   | {type:'chat_say', turn_id:string, phase:string}
  *   | {type:'recall', hits:Hit[]}
@@ -95,7 +95,8 @@ function hit(value) {
 
   if (typeof score !== 'number' || !Number.isFinite(score)) throw new Error('Invalid memory score.');
 
-  return { id: text(row.id), title: text(row.title), excerpt: text(row.excerpt), score };
+  const amendments = row.amendments === undefined ? undefined : list(row.amendments, text);
+  return { id: text(row.id), title: text(row.title), excerpt: text(row.excerpt), score, amendments };
 }
 
 /** @param {Command} command @param {Record<string,unknown>} body @returns {Reply} */

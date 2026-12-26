@@ -409,6 +409,36 @@ async fn worker_locks_scope_and_final_retirement(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrations = false)]
+async fn amendments_reach_recall_and_bounded_context(pool: PgPool) -> Result<()> {
+    let backend = setup(&pool).await?;
+    let id = memory(&backend).await?;
+    let changes = ["Lens replaced", "灯\nnow dark\u{2028}until dawn"];
+    for changed in changes {
+        let amend = json!({"type":"amend_memory","target_id":id.parse::<i64>()?,"changed":changed});
+        backend.execute(&frame("north", amend)?).await?;
+    }
+    let query = frame("north", json!({"type":"recall_query","query":"lighthouse"}))?;
+    let R::Recall { hits } = backend.execute(&query).await? else {
+        bail!("missing recall")
+    };
+    let Some(hit) = hits.iter().find(|hit| hit.id == id) else {
+        bail!("missing amended memory")
+    };
+    assert_eq!(hit.amendments, changes);
+    let context = frame(
+        "north",
+        json!({"type":"prepare_context","query":"lighthouse","max_bytes":512}),
+    )?;
+    let R::ContextPrepared { text } = backend.execute(&context).await? else {
+        bail!("missing context")
+    };
+    assert!(text.len() <= 512);
+    assert!(text.contains("Correction: 灯 now dark until dawn | Correction: Lens replaced"), "{text}");
+    assert!(text.contains("beacon lit"));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn authority_is_room_bound_and_transition_receipts_survive(pool: PgPool) -> Result<()> {
     let backend = setup(&pool).await?;
     let id = memory(&backend).await?.parse::<i64>()?;

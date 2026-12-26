@@ -154,10 +154,13 @@ describe.if(mode === "postgres")("a Postgres House", () => {
             [first, false, null], [second, false, first],
         ]);
 
+        await study.request(parseTool("amend_memory", { target_id: first, changed: "Now at low tide." }));
         const recall = await study.request(parseTool("recall", { query: "brasswhistle", include_neighbors: true }));
 
         if (recall.type !== "recall") throw new Error("Expected recall");
 
+        expect(recall.hits.find(hit => hit.id === String(first))?.amendments).toEqual(["Now at low tide."]);
+        expect(recall.hits.find(hit => hit.id === String(second))).not.toHaveProperty("amendments");
         expect(recall.hits.find(hit => hit.id === String(first))?.neighbors).toMatchObject([
             { thread, direction: "next", neighbor_id: second },
         ]);

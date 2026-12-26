@@ -11,6 +11,7 @@ fn supplied_evidence_alone_determines_each_rooms_viewport() -> Check {
     let other = RoomKey::parse("garden")?;
     let hits: Vec<_> = (0..=MAX_CANDIDATES)
         .map(|i| RecallHit {
+            amendments: vec!["海\nbeacon".into()],
             neighbors: Vec::new(),
             id: format!("source-{i}"),
             title: "Beacon".into(),
@@ -23,6 +24,7 @@ fn supplied_evidence_alone_determines_each_rooms_viewport() -> Check {
     let whole = prepare(&room, plan.query, &hits, &[], usize::MAX);
     assert!(whole.contains("study"));
     assert!(whole.contains("海é𝔽"));
+    assert!(whole.contains("Correction: 海 beacon"));
     assert!(whole.contains(&format!("source-{}", MAX_CANDIDATES - 1)));
     assert!(!whole.contains(&format!("source-{MAX_CANDIDATES}")));
     assert!(!prepare(&other, "Okay, thanks!", &hits, &[], 1024).contains("Beacon"));

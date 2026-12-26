@@ -264,6 +264,7 @@ impl PgHouse {
             Default::default()
         };
         let memories = found.memories.into_iter().map(|hit| RecallHit {
+            amendments: hit.amendments,
             neighbors: neighbors.remove(&hit.id).unwrap_or_default(),
             id: hit.id.to_string(),
             title: hit.title,
@@ -272,6 +273,7 @@ impl PgHouse {
         });
         // Canon records have a separate identity space and no relevance score.
         let canon = found.canon.into_iter().map(|entity| RecallHit {
+            amendments: Vec::new(),
             neighbors: Vec::new(),
             id: format!("canon:{}", entity.id),
             title: entity.term_key,

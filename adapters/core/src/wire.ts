@@ -31,6 +31,7 @@ const hits = z.strictObject({
   title: z.string(),
   excerpt: z.string(),
   score: z.number(),
+  amendments: z.string().array().optional(),
   neighbors: z.strictObject({
     thread: z.string(),
     direction: z.enum(["previous", "next"]),

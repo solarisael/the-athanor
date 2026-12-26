@@ -37,7 +37,12 @@ function entry(target, caption, body, title) {
 /** @param {HTMLElement} target @param {import('./protocol.js').Hit[]} hits */
 export function memories(target, hits) {
   target.textContent = hits.length ? `${hits.length} found` : 'No matching memories.';
-  for (const hit of hits) entry(target, `${hit.id} · Score ${hit.score.toFixed(3)}`, hit.excerpt, hit.title);
+  for (const hit of hits) {
+    const body = hit.amendments?.length
+      ? `${hit.excerpt}\nCorrection: ${hit.amendments.join('\nCorrection: ')}`
+      : hit.excerpt;
+    entry(target, `${hit.id} · Score ${hit.score.toFixed(3)}`, body, hit.title);
+  }
 }
 
 /** @param {HTMLElement} target @param {import('./state.js').Projection} chat */

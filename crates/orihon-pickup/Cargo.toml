@@ -1,0 +1,20 @@
+[package]
+name = "orihon-pickup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+chrono = { workspace = true, features = ["clock"] }
+hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
+origami = { path = "../origami" }
+orihon = { path = "../orihon" }
+protocol = { path = "../protocol" }
+recording = { path = "../recording" }
+sqlx.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true

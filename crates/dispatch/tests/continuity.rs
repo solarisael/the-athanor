@@ -110,6 +110,7 @@ async fn boats_carry_one_letter_and_the_memories_after_it(pool: PgPool) -> Resul
         boat,
         unboated,
         unboated_truncated,
+        recent,
     } = ask(&north, json!({"action": "wake"})).await?
     else {
         bail!("missing wake");
@@ -126,6 +127,8 @@ async fn boats_carry_one_letter_and_the_memories_after_it(pool: PgPool) -> Resul
         ["After"]
     );
     assert!(!unboated_truncated);
+    // The room never switched Orihon on.
+    assert_eq!(recent, []);
 
     let other = ask(&south, json!({"action": "wake"})).await?;
     assert!(matches!(other, Reply::Wake { boat: None, .. }), "{other:?}");

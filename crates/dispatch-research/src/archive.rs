@@ -1,12 +1,15 @@
 //! Bounded Orihon pages over either archive backend.
 use dispatch_context::{refuse, storage};
+use hearth_ids::Rfc3339Timestamp;
 use orihon::{Archive, Entry, Key, Span};
+use orihon_pickup::wire;
 use protocol::{
     Failure, FailureClass,
     commands::research::{OrihonEntry, OrihonRead, Reply},
 };
 
 const DEFAULT_ENTRIES: usize = 64;
+const DEFAULT_HITS: usize = 10;
 /// One archived unit can exceed this, so every page admits its first entry.
 const PAGE_BYTES: usize = 512 * 1024;
 
@@ -16,9 +19,15 @@ pub async fn past(archive: &impl Archive, query: &str) -> Result<Vec<presence::P
         .map_err(storage)?;
     Ok(hits
         .into_iter()
-        .map(|hit| presence::PastTurn {
-            seq: hit.seq,
-            excerpt: hit.excerpt,
+        .map(|hit| {
+            let tag = hit
+                .origin
+                .map(|origin| origin.tag(origin.time(hit.recorded_at)) + " ");
+
+            presence::PastTurn {
+                seq: hit.seq,
+                excerpt: tag.unwrap_or_default() + &hit.excerpt,
+            }
         })
         .collect())
 }
@@ -27,32 +36,79 @@ pub async fn read_archive(archive: &impl Archive, read: &OrihonRead) -> Result<R
     let end = archive.next_seq().await.map_err(storage)?;
 
     let (entries, next) = match *read {
-        OrihonRead::Search { ref query, limit, .. } => {
-            let count = limit.map_or(10, |n| usize::from(n.get()));
+        OrihonRead::Search {
+            ref query, limit, ..
+        } => {
+            let count = limit.map_or(DEFAULT_HITS, |n| usize::from(n.get()));
             let hits = orihon_fold::search_through(archive, query.as_str(), count, end)
                 .await
                 .map_err(storage)?;
             let entries = hits
                 .into_iter()
-                .map(|hit| OrihonEntry::Unit {
-                    seq: hit.seq,
-                    text: hit.excerpt,
+                .map(|hit| {
+                    Ok(OrihonEntry::Unit {
+                        seq: hit.seq,
+                        text: hit.excerpt,
+                        origin: hit.origin,
+                        recorded_at: hit
+                            .recorded_at
+                            .map(Rfc3339Timestamp::from_utc)
+                            .transpose()
+                            .map_err(storage)?,
+                    })
                 })
-                .collect();
+                .collect::<Result<_, Failure>>()?;
             (entries, None)
         }
         OrihonRead::Range { start, limit, .. } => {
             let count = limit.map_or(DEFAULT_ENTRIES, |n| usize::from(n.get()));
             page(archive, start, end, count, false).await?
         }
-        OrihonRead::View { start, end: cut, .. } => {
+        OrihonRead::View {
+            start, end: cut, ..
+        } => {
             let stop = cut.map_or(end, |cut| cut.min(end));
             page(archive, start, stop, DEFAULT_ENTRIES, true).await?
         }
         OrihonRead::Unfold { level, first, .. } => (unfold(archive, level, first).await?, None),
+        OrihonRead::Recent {
+            limit,
+            ref harness,
+            ref harness_session_id,
+            ..
+        } => {
+            let count = limit.map_or(DEFAULT_HITS, |n| usize::from(n.get()));
+            let turns = orihon_pickup::recent(
+                archive,
+                end,
+                count,
+                harness.as_ref(),
+                harness_session_id.as_ref(),
+            )
+            .await
+            .map_err(storage)?;
+            (oldest_first(turns)?, None)
+        }
     };
 
     Ok(Reply::OrihonRead { entries, end, next })
+}
+
+/// Drops the oldest turns that do not fit the page.
+fn oldest_first(newest_first: Vec<Entry>) -> Result<Vec<OrihonEntry>, Failure> {
+    let mut bytes = 0;
+    let mut entries = newest_first
+        .into_iter()
+        .take_while(|entry| {
+            let first = bytes == 0;
+            bytes += entry.text().len();
+            first || bytes <= PAGE_BYTES
+        })
+        .map(|entry| wire(entry).map_err(storage))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    entries.reverse();
+    Ok(entries)
 }
 
 async fn page(
@@ -82,7 +138,7 @@ async fn page(
             Key::Unit(seq) => seq,
             Key::Node(span) => span.last(),
         } + 1;
-        entries.push(wire(entry));
+        entries.push(wire(entry).map_err(storage)?);
     }
 
     Ok((entries, (cursor < stop).then_some(cursor)))
@@ -129,22 +185,8 @@ async fn unfold(
     };
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
-        entries.push(wire(archive.load(key).await.map_err(storage)?));
+        let entry = archive.load(key).await.map_err(storage)?;
+        entries.push(wire(entry).map_err(storage)?);
     }
     Ok(entries)
-}
-
-pub(super) fn wire(entry: Entry) -> OrihonEntry {
-    let key = entry.key();
-    let text = entry.into_text();
-
-    match key {
-        Key::Unit(seq) => OrihonEntry::Unit { seq, text },
-        Key::Node(span) => OrihonEntry::Fold {
-            level: span.level(),
-            first: span.first(),
-            last: span.last(),
-            text,
-        },
-    }
 }

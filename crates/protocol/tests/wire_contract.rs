@@ -400,6 +400,32 @@ mod server {
         Ok(decoded)
     }
 
+    /// An origin names a speaker in prepared text, so nothing vague or forged may pass.
+    #[test]
+    fn a_turn_origin_names_one_harness_and_session() {
+        let record = |origin: &str| {
+            let wire = format!(
+                r#"{{"type":"research","action":"orihon_record","text":"hi","origin":{origin}}}"#
+            );
+            serde_json::from_str::<ClientCommand>(&wire)
+        };
+        assert!(record(r#"{"harness":"claude-code","harness_session_id":"s"}"#).is_ok());
+        for origin in [
+            r#"{"harness":"omp"}"#,
+            r#"{"harness_session_id":"s"}"#,
+            r#"{"harness":"OMP] [via","harness_session_id":"s"}"#,
+            r#"{"harness":"omp","harness_session_id":"  "}"#,
+            r#"{"harness":"omp","harness_session_id":"s","source_turn_id":""}"#,
+            r#"{"harness":"omp","harness_session_id":"s","said_at":"yesterday"}"#,
+            r#"{"harness":"omp","harness_session_id":"s","recorded_at":"2026-12-26T13:55:00Z"}"#,
+        ] {
+            assert!(record(origin).is_err(), "{origin}");
+        }
+
+        let opening = r#"{"type":"prepare_context","query":"q","max_bytes":1,"opening":{"harness":"omp","harness_session_id":"s","source_turn_id":"s:1"}}"#;
+        assert!(serde_json::from_str::<ClientCommand>(opening).is_err());
+    }
+
     #[test]
     fn organ_commands_and_replies_reject_foreign_fields() -> serde_json::Result<()> {
         for (command, response, receipt) in [
@@ -447,6 +473,21 @@ mod server {
                 r#"{"type":"research","action":"orihon_record","text":"hello"}"#,
                 r#"{"type":"research","action":"orihon_record","seq":0,"folded_nodes":1,"digest":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}"#,
                 Some("orihon_record"),
+            ),
+            (
+                r#"{"type":"research","action":"orihon_record","text":"hello","origin":{"harness":"omp","harness_session_id":"s","source_turn_id":"s:1","model":"m","said_at":"2026-12-26T13:55:00Z"}}"#,
+                r#"{"type":"research","action":"orihon_record","seq":0,"folded_nodes":0,"replayed":true,"digest":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}"#,
+                Some("orihon_record"),
+            ),
+            (
+                r#"{"type":"research","action":"orihon_read","mode":"recent","limit":1,"harness":"omp","harness_session_id":"s"}"#,
+                r#"{"type":"research","action":"orihon_read","entries":[{"kind":"unit","seq":0,"text":"harbour","origin":{"harness":"omp","harness_session_id":"s"},"recorded_at":"2026-12-26T13:55:00Z"}],"end":1,"next":null}"#,
+                None,
+            ),
+            (
+                r#"{"type":"continuity","action":"wake","session":{"harness":"omp","harness_session_id":"s"}}"#,
+                r#"{"type":"continuity","action":"wake","boat":null,"unboated":[],"unboated_truncated":false,"recent":[{"kind":"unit","seq":0,"text":"harbour"}]}"#,
+                None,
             ),
             (
                 r#"{"type":"research","action":"orihon_fold_view","budget_bytes":500,"target_bytes":300,"tail_units":3}"#,

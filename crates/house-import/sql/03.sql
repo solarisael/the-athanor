@@ -94,21 +94,42 @@ SELECT (doc->>'id')::bigint, lesson_id, pg_temp.import_room(doc->>'room'), doc->
        doc->>'pattern_kind', doc->>'matched_pattern', doc->>'urgency'
 FROM fires WHERE reason IS NULL;
 
+-- The wire rejects controls and text made up only of Unicode whitespace or zero-width characters.
+CREATE FUNCTION pg_temp.orihon_id(value text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+    SELECT value COLLATE "C" !~ '[\u0001-\u001f\u007f-\u009f]'
+       AND value COLLATE "C" ~ '[^ \u00a0\u1680\u2000-\u200d\u2028\u2029\u202f\u205f\u3000\ufeff]'
+$$;
+
 -- Legacy unit offsets are UTF-8 bytes into the semantic text when present.
 -- Insert in dependency order so the organ checks each original digest in place.
 WITH records AS (
     SELECT doc->>'room' AS room, (doc->>'seq')::bigint AS seq,
            convert_to(coalesce(doc->>'fold_text', doc->>'text'), 'UTF8') AS body,
-           (doc->>'written_at')::timestamptz AS written_at
+           (doc->>'written_at')::timestamptz AS written_at,
+           -- A page whose source the archive could not read back stays unattributed. import_source keeps it.
+           CASE WHEN pg_temp.lesson_slug(doc->>'harness')
+                 AND length(doc->>'source_session') <= 256
+                 AND pg_temp.orihon_id(doc->>'source_session') AND pg_temp.orihon_id(doc->>'source_id')
+                 AND (doc->>'said_at')::timestamptz >= '0001-01-01 00:00:00Z'::timestamptz
+                 AND (doc->>'said_at')::timestamptz < '10000-01-01 00:00:00Z'::timestamptz
+           THEN doc END AS origin
     FROM legacy WHERE rel = 'orihon'
 ), chunks AS (
     SELECT doc->>'room' AS room, (doc->>'seq')::bigint AS seq, (doc->>'unit')::bigint AS unit,
-           (doc->>'byte_start')::integer AS lo, (doc->>'byte_end')::integer AS hi, doc->>'digest' AS digest
+           (doc->>'parts')::integer AS parts, (doc->>'byte_start')::integer AS lo,
+           (doc->>'byte_end')::integer AS hi, doc->>'digest' AS digest
     FROM legacy WHERE rel = 'orihon_units'
 )
-INSERT INTO orihon_units(room, unit_seq, body, sha256, created_at)
+-- A live key has exactly one colon. Split, long or ambiguous records have at least two and a unique unit.
+INSERT INTO orihon_units(room, unit_seq, body, sha256, created_at,
+                         harness, harness_session_id, source_turn_id, said_at)
 SELECT pg_temp.import_room(room), unit, convert_from(substring(body FROM lo + 1 FOR hi - lo), 'UTF8'),
-       digest, written_at
+       digest, written_at, origin->>'harness', origin->>'source_session',
+       CASE WHEN parts = 1 AND (origin->>'source_session') NOT LIKE '%:%' AND (origin->>'source_id') NOT LIKE '%:%'
+                 AND length(origin->>'source_session') + length(origin->>'source_id') < 256
+            THEN (origin->>'source_session') || ':' || (origin->>'source_id')
+            ELSE left(origin->>'source_session', 100) || ':' || left(origin->>'source_id', 128) || ':legacy-' || unit END,
+       (origin->>'said_at')::timestamptz
 FROM chunks LEFT JOIN records USING (room, seq)
 ORDER BY room, unit;
 

@@ -11,8 +11,11 @@ hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 jev-client = { path = "../jev-client" }
 lessons = { path = "../lessons" }
+orihon = { path = "../orihon" }
+orihon-pickup = { path = "../orihon-pickup" }
 presence = { path = "../presence" }
 protocol = { path = "../protocol" }
+recording = { path = "../recording" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

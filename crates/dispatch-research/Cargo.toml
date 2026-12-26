@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 akasha = { path = "../akasha" }
+chrono.workspace = true
 dispatch-context = { path = "../dispatch-context" }
 giga = { path = "../giga" }
 hearth = { path = "../hearth" }
@@ -14,6 +15,7 @@ lessons = { path = "../lessons" }
 orihon = { path = "../orihon" }
 familiar-continuity = { path = "../familiar-continuity" }
 orihon-fold = { path = "../orihon-fold" }
+orihon-pickup = { path = "../orihon-pickup" }
 worker-store = { path = "../worker-store" }
 presence = { path = "../presence" }
 recording = { path = "../recording" }

@@ -114,8 +114,24 @@ Orihon is off in a new room. Use `/orihon` in OMP:
 | `/orihon log` | Save your prompts and the final answers |
 | `/orihon fold` | Save them and replace old turns in the prompt with short summaries |
 
-The mode applies to every session in the room.
-Orihon does not save tool calls, tool results or subagent turns.
+The mode applies to every session in the room, in OMP and in Antigravity.
+`off` stops the room archive only. Automatic context still sends the start of your prompt to your own House. OMP also sends proposed tool actions and final prose for lesson checks. See [what leaves your machine](docs/SECURITY.md).
+The room archive does not save tool calls, tool results or subagent turns. [Task archives](#long-subagent-runs) are separate.
+A turn that a provider error stopped is saved with what was said so far and a note that it was interrupted.
+A turn that you cancel is not saved.
+
+### Continue in another harness
+
+OMP and Antigravity name the harness and session on each turn they save. The short session tag shows up to eight trailing letters or digits from the ID. Tags can coincide or omit the session if there are no ASCII letters or digits. Check the full `origin` with `orihon` when it matters.
+
+When you hit a quota in one harness, open the same room in another one and carry on. The first prompt of a session that you open or resume receives the last turns of the room's other sessions, each with a tag such as `[via antigravity · session 1a2b3c4d · 2026-12-26 13:55Z]`.
+
+- The pickup looks through the latest 256 pages for up to six tagged turns from the last 24 hours. It uses at most half the context budget. A large import can push live turns out of that window.
+- A paper boat covers everything before it, so only newer turns are added.
+- There is no pickup when Orihon is `off` or the room is `quiet`. With recording off, ordinary Recall can still find older turns.
+- The pickup stops at your session's last turn in that window. A turn that arrived late can appear even if it was said earlier.
+- In a session that is already open, ask for `wake`, or for `orihon` with `mode: "recent"`.
+- When OMP can show a folded history, it uses that instead of a separate pickup. In a `quiet` room it shows neither, and sends its own history whole. Folded history can go further back and omit details.
 
 Folding runs on the Host and calls no model. It selects lines, so a summary can miss a condition or a reason.
 The original turns remain. Use `orihon` to read a range, search, or open a fold before you rely on one.
@@ -198,8 +214,8 @@ If it says "Outcome unknown", check the record before you send again.
 The [MCP server](adapters/house-mcp/src/server.ts) offers 59 of the 67 House tools.
 It adds no context automatically, so ask for `wake` and `recall`.
 
-The [Antigravity hooks](adapters/antigravity/src/hook.ts) add context when a session starts, before the first model call of a turn, and when it stops.
-Antigravity uses the same MCP server for tools. Its hooks do not record Orihon turns or check lessons.
+The [Antigravity hooks](adapters/antigravity/src/hook.ts) add context when a session starts and before the first model call of a turn. When a turn stops, they save it to Orihon if the room records.
+Antigravity uses the same MCP server for tools. Its hooks do not fold the prompt or check lessons.
 
 ## Tools
 

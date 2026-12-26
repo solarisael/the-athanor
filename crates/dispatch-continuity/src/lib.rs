@@ -56,7 +56,7 @@ pub async fn execute(ctx: &Context<'_>, command: &Command) -> Result<Reply, Fail
             reason,
             memory_ids,
         } => threads::leave(ctx, thread, reason, memory_ids).await,
-        Command::Wake {} => boats::wake(ctx).await,
+        Command::Wake { session } => boats::wake(ctx, session.as_ref()).await,
         Command::Sleep { body } => boats::sleep(ctx, body).await,
     }
 }

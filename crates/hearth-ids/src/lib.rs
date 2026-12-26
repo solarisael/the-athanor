@@ -3,10 +3,12 @@
 
 mod error;
 mod ident;
+mod origin;
 mod values;
 
 pub use error::DomainError;
 pub use ident::{CommonsOrRoomKey, LessonTag, OperatorKey, RoomKey, Slug};
+pub use origin::{HarnessSession, TurnOrigin};
 pub use values::{
     CalendarDate, Elevation, NonEmptyText, PositiveId, Rfc3339Timestamp, Sha256Hex, UnitFraction,
     UuidLower, VisibilityScope,
@@ -52,6 +54,25 @@ mod tests {
         // Struct variants enforce deny_unknown_fields on Private/Company
         assert!(serde_json::from_str::<VisibilityScope>(r#"{"scope":"private","min_elevation":5}"#).is_err());
         assert!(serde_json::from_str::<VisibilityScope>(r#"{"scope":"company","junk":1}"#).is_err());
+    }
+
+    #[test]
+    fn a_tag_tells_apart_sessions_that_started_together() {
+        let tag = |session: &str| {
+            let origin = TurnOrigin {
+                harness: Slug::parse("omp").unwrap(),
+                harness_session_id: NonEmptyText::parse(session).unwrap(),
+                source_turn_id: None,
+                model: None,
+                said_at: Some(Rfc3339Timestamp::parse("2026-12-26T10:55:31-03:00").unwrap()),
+            };
+            origin.tag(origin.time(None))
+        };
+        // Both IDs start with the same clock value.
+        assert_eq!(tag("019b5c00-1111-7222-8333-0000bbbb2222"), "[via omp · session bbbb2222 · 2026-12-26 13:55Z]");
+        assert_eq!(tag("019b5c00-1111-7222-8333-0000cccc3333"), "[via omp · session cccc3333 · 2026-12-26 13:55Z]");
+        assert_eq!(tag("a]\n[via"), "[via omp · session avia · 2026-12-26 13:55Z]");
+        assert_eq!(tag("記憶"), "[via omp · 2026-12-26 13:55Z]");
     }
 
     #[test]

@@ -51,8 +51,7 @@ type ClientOptions = {
 
 type Pending = {
   frame: ClientEnvelope;
-  resolve: (response: ServerResponse) => void;
-  reject: (error: Error) => void;
+  settle: (result: ServerResponse | Error) => void;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -135,7 +134,11 @@ export class HostClient {
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.#disconnect(new Error("Host request timed out; outcome unknown")), this.#timeout);
-      this.#pending.set(request_id, { frame: parsed.data, resolve, reject, timer });
+      // Let Bun finish parsing the frame before a caller can re-enter the socket (oven-sh/bun#33261).
+      const settle = (result: ServerResponse | Error) => {
+        setImmediate(() => result instanceof Error ? reject(result) : resolve(result));
+      };
+      this.#pending.set(request_id, { frame: parsed.data, settle, timer });
 
       if (!this.#connection) {
         this.#connection = {};
@@ -276,13 +279,13 @@ export class HostClient {
       if (!request_id) return this.#disconnect(error);
       if (!pending) throw new Error("Unmatched Host failure");
 
-      pending.reject(error);
+      pending.settle(error);
     } else {
       if (!pending) throw new Error("Unmatched Host reply");
 
       const { kind, ...response } = body;
       this.#accept(pending.frame.command, response);
-      pending.resolve(response);
+      pending.settle(response);
     }
 
     clearTimeout(pending.timer);
@@ -315,7 +318,7 @@ export class HostClient {
 
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.settle(error);
     }
 
     this.#pending.clear();

@@ -207,9 +207,12 @@ impl PgHouse {
     ) -> F<String> {
         let actor = self.actor()?;
         let profile = dispatch_library::recall_profile(&self.pool, &actor).await?;
+        let opening =
+            dispatch_library::prepare::opening(&self.pool, &actor, request, &profile).await?;
+        let request = &opening.rest;
         let query = &request.query;
         let jev = self.jev_client.as_deref().map(JevClient::turn);
-        dispatch_library::prepare::context(
+        let context = dispatch_library::prepare::context(
             &actor.room,
             request,
             profile,
@@ -243,7 +246,9 @@ impl PgHouse {
             },
             |()| self.past(query.as_str()),
         )
-        .await
+        .await?;
+
+        Ok(opening.finish(context))
     }
 
     pub(crate) async fn past(&self, query: &str) -> F<Vec<presence::PastTurn>> {

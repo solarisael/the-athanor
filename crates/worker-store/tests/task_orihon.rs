@@ -1,10 +1,15 @@
 use anyhow::Result;
 use hearth_ids::RoomKey;
 use orihon::{Archive, Entry, Key, Span};
+use orihon_fold::Turn;
 use sqlx::PgPool;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{sync::Barrier, task::JoinSet, time::timeout};
 use worker_store::task_orihon::{TaskArchive, record, sweep_expired, view};
+
+fn said(text: &str) -> Turn<'_> {
+    Turn { text, origin: None }
+}
 
 async fn install(pool: &PgPool) -> Result<RoomKey> {
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
@@ -25,7 +30,7 @@ async fn fold_sources_and_failed_writes(pool: PgPool) -> Result<()> {
     let room = install(&pool).await?;
     let book = TaskArchive::new(&pool, &room, "job");
     for i in 0..8 {
-        record(&pool, &room, "job", &format!("turn {i}"), 0, Some(true)).await?;
+        record(&pool, &room, "job", said(&format!("turn {i}")), 0, Some(true)).await?;
     }
     for level in 0..=3 {
         let key = Key::Node(Span::new(0, level).unwrap());
@@ -50,7 +55,7 @@ async fn fold_sources_and_failed_writes(pool: PgPool) -> Result<()> {
 #[sqlx::test(migrations = false)]
 async fn competing_appends_folds_and_sweeps_share_one_book_lock(pool: PgPool) -> Result<()> {
     let room = install(&pool).await?;
-    record(&pool, &room, "job", "opening", 20, None).await?;
+    record(&pool, &room, "job", said("opening"), 20, None).await?;
     sqlx::query("UPDATE worker_orihon_books SET expires_at=now()-interval '1 hour'")
         .execute(&pool).await?;
     view(&pool, &room, "job", 16384, 8192, 8).await?;
@@ -65,7 +70,7 @@ async fn competing_appends_folds_and_sweeps_share_one_book_lock(pool: PgPool) ->
         writers.spawn(async move {
             gate.wait().await;
             let text = format!("writer {i}");
-            let receipt = record(&pool, &room, "job", &text, 20, None).await?;
+            let receipt = record(&pool, &room, "job", said(&text), 20, None).await?;
             Ok::<_, anyhow::Error>((receipt.seq, text))
         });
     }

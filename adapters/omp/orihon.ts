@@ -4,8 +4,9 @@ import { z } from "zod/v4";
 import { HostFailure } from "../core/src/client.ts";
 import type { DoorConfig } from "../core/src/env.ts";
 import type { OrihonMirror } from "../core/src/mirrors.ts";
+import { fit, maxTurnLength, originTag, printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
-import { exchange, fit, messageKey, printable, redact, type Message } from "./transcript.ts";
+import { exchange, finishedAt, messageKey, type Exchange, type Message } from "./transcript.ts";
 
 /** Saved in OMP's session at the end of each run. It never reaches the model. */
 export const turnEntry = "athanor.turn";
@@ -13,7 +14,6 @@ export const foldWindow = { budget_bytes: 16_384, target_bytes: 8_192, tail_unit
 /** Short kittens stay append-only below this turn threshold to protect prompt caching. */
 export const taskFoldThreshold = 20;
 
-export const maxUnitLength = 65_536;
 const maxTailLength = 16_384;
 // OMP's own notices about tools, skills and modes stay. No archive holds them.
 const foldedRoles = new Set<string>(["user", "assistant", "toolResult", "fileMention"]);
@@ -23,6 +23,7 @@ const turnMark = z.object({
   bookId: z.string().optional(),
   through: z.string().optional(),
   pendingFrom: z.string().optional(),
+  pendingSession: z.string().optional(),
   archived: z.object({ seq: z.int(), first: z.string(), last: z.string(), whole: z.boolean() }).optional(),
 });
 
@@ -47,49 +48,98 @@ export async function chooseMode(house: House, choice: string) {
   return house.orihon.mode;
 }
 
-/** Archives the finished run. A turn that never reached the Host stays pending, and the next run archives both. */
-export async function archiveTurn(
-  house: House, ctx: ExtensionContext, branch: readonly SessionEntry[],
-): Promise<TurnMark> {
-  const { config: { room, token }, orihon: { mode } } = house;
+export function ompSession(id: string) {
+  return { harness: "omp", harness_session_id: id };
+}
 
-  if (ctx.agent.kind === "sub" || mode === "off") return { room };
+export function turnOrigin(
+  sessionId: string, { id, assistant }: Pick<Exchange, "id" | "assistant">, token: string, last: Message = assistant,
+) {
+  const model = printable(redact(`${assistant.provider}/${assistant.model}`, token));
+  return {
+    ...ompSession(sessionId),
+    source_turn_id: `${sessionId}:${id}`,
+    said_at: new Date(finishedAt(last)).toISOString(),
+    model: model.length <= 160 ? model : fit([model], 160)[0],
+  };
+}
 
-  const entries = unsettled(house, branch);
-  const turn = exchange(entries);
+const interruption = "\n\n[interrupted: this turn ended with an error before an answer]";
 
-  if (!turn) return { room };
-
-  // Keep an entry ID, not a wall clock: this exchange can span OMP processes.
-  const pendingFrom = entries[0].id;
-
-  if (!mode) return { room, pendingFrom };
-
-  const said = turn.said.map(text => redact(text, token));
-  const fitted = fit(said, maxUnitLength, "\n\n");
+function render(turn: Exchange, token: string) {
+  const suffix = turn.interrupted ? interruption : "";
+  const said = turn.said.map(text => printable(redact(text, token)));
+  const fitted = fit(said, maxTurnLength - suffix.length, "\n\n");
   const shortened = fitted.length !== said.length || fitted.some((text, index) => text !== said[index]);
 
-  try {
-    const reply = await house.request("orihon_record", { text: printable(fitted.join("\n\n")) });
+  return { text: fitted.join("\n\n") + suffix, shortened };
+}
 
-    if (reply.type !== "research" || reply.action !== "orihon_record") throw new Error("Unexpected Orihon response");
-    if (shortened) ctx.ui.notify("Athanor: this turn was too long, so Orihon keeps a shortened copy", "warning");
+function isMark(entry: SessionEntry) {
+  return entry.type === "custom" && entry.customType === turnEntry;
+}
 
-    const { first, last, whole } = turn;
-
-    return { room, archived: { seq: reply.seq, first, last, whole: whole && !shortened } };
-  } catch (error) {
-    if (error instanceof HostFailure && !error.failure.retryable) {
-      ctx.ui.notify(`Athanor: Orihon did not keep this turn. ${error.failure.message}`, "warning");
-
-      return { room };
-    }
-
-    // A connection lost after the write leaves two copies in the archive. Losing the turn would be worse.
-    ctx.ui.notify("Athanor: Orihon is unreachable. The next turn will archive this one too.", "warning");
-
-    return { room, pendingFrom };
+/** Pending marks delimit runs even when several share the same retry cursor. */
+function* runs(branch: readonly SessionEntry[], from: number) {
+  for (let end = from; end <= branch.length; end++) {
+    if (end < branch.length && !isMark(branch[end])) continue;
+    if (end > from) yield { start: from, end };
+    from = end + 1;
   }
+}
+
+export async function archiveTurn(
+  house: House, ctx: ExtensionContext, branch: readonly SessionEntry[], sessionId: string,
+): Promise<TurnMark[]> {
+  const { config: { room, token } } = house;
+  const last = branch.findLastIndex(isMark);
+  const mark = last < 0 ? undefined : markOf(branch[last], room);
+  // A fork copies the parent's marks, but it must not resend the parent's turns under its own ID.
+  const pending = mark?.pendingSession && mark.pendingSession !== sessionId ? undefined : mark?.pendingFrom;
+  const cursor = pending ? branch.findIndex(entry => entry.id === pending) : -1;
+  // A session without marks may predate the extension.
+  const from = last < 0 ? branch.findIndex(entry => entry.timestamp >= house.startedAt)
+    : cursor < 0 ? last + 1 : cursor;
+  if (from < 0 || from === branch.length) return [{ room }];
+
+  // The entire backlog shares one Host timeout, leaving room for the prose check.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Archive timed out")), 15_000);
+  });
+  const marks: TurnMark[] = [];
+  try {
+    for (const { start, end } of runs(branch, from)) {
+      let turn: Exchange | undefined;
+      try {
+        const status = await Promise.race([house.request("orihon_status", {}), expired]);
+        if (status.type !== "research" || status.action !== "orihon_status") throw new Error("Unexpected Orihon status");
+        if (status.mode === "off") break;
+        turn = exchange(branch, start, end, status.since);
+        if (!turn) continue;
+
+        const origin = turnOrigin(sessionId, turn, token);
+        const { text, shortened } = render(turn, token);
+        const reply = await Promise.race([house.request("orihon_record", { text, origin }), expired]);
+        if (reply.type !== "research" || reply.action !== "orihon_record") throw new Error("Unexpected Orihon response");
+        if (shortened) ctx.ui.notify("Athanor: this turn was too long, so Orihon keeps a shortened copy", "warning");
+
+        const { first, last, whole } = turn;
+        marks.push({ room, archived: { seq: reply.seq, first, last, whole: whole && !shortened } });
+      } catch (error) {
+        if (turn && error instanceof HostFailure && !error.failure.retryable && error.failure.class !== "outcome_unknown") {
+          ctx.ui.notify(`Athanor: Orihon did not keep this turn. ${error.failure.message}`, "warning");
+          continue;
+        }
+        ctx.ui.notify("Athanor: Orihon is unreachable. The next turn will archive this one too.", "warning");
+        marks.push({ room, pendingFrom: branch[start].id, pendingSession: sessionId });
+        break;
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return marks.length ? marks : [{ room }];
 }
 
 /** Reads the room's mode again on every prompt, because another session can change it. */
@@ -97,6 +147,10 @@ export async function refreshFold(house: House, ctx: ExtensionContext, held?: Fo
   await house.request("orihon_status", {});
 
   if (house.orihon.mode !== "fold") return undefined;
+
+  const policy = await house.request("recall_policy", {});
+  if (policy.type !== "library" || policy.action !== "recall_policy_read") throw new Error("Unexpected Recall policy");
+  if (policy.policy.requested_mode === "quiet") return undefined;
 
   const view = await house.request("orihon_fold_view", foldWindow);
 
@@ -177,6 +231,16 @@ function paired(span: Message[]) {
   return !calls.size;
 }
 
+/** The archive already redacts these lines. Keep the opening and the conclusion of a long turn. */
+function excerpt(quoted: string, limit: number) {
+  if (quoted.length <= limit) return quoted;
+  const gap = "\n> …\n> ";
+  const room = limit - gap.length;
+  const head = Math.floor(room / 3);
+  return quoted.slice(0, head).replace(/(?:\n>?|[\uD800-\uDBFF])$/, "") + gap
+    + quoted.slice(head - room).replace(/^[\uDC00-\uDFFF]/, "");
+}
+
 function foldText({ cut, prefix, tail, folded_spans }: FoldView, present: ReadonlySet<number>, bookId?: string): string | undefined {
   const recent = tail.flatMap(entry => entry.kind === "unit" && !present.has(entry.seq) ? entry : []);
 
@@ -185,7 +249,7 @@ function foldText({ cut, prefix, tail, folded_spans }: FoldView, present: Readon
   const parts = [
     bookId
       ? `## Earlier turns in this task\n\nThis is a record, not a new request. Pass book_id ${JSON.stringify(bookId)} to the \`orihon\` tool to read the originals.`
-      : "## Earlier turns in this room\n\nThis is the House's record of past conversation, not a new request. The `orihon` tool reads the original turns.",
+      : "## Earlier turns in this room\n\nThis is the House's record of past conversation, not a new request. Each tag starts a session's turns, which continue until the next tag. The `orihon` tool reads the original turns.",
   ];
 
   if (cut) {
@@ -196,9 +260,16 @@ function foldText({ cut, prefix, tail, folded_spans }: FoldView, present: Readon
     );
   }
   if (recent.length) {
-    const texts = fit(recent.map(({ text }) => text), maxTailLength);
+    const quoted = recent.map(({ text }) => `> ${text.replace(/\r\n?|[\n\u2028\u2029]/g, "\n> ")}`);
+    const texts = fit(quoted, maxTailLength);
     const offset = recent.length - texts.length;
-    parts.push("### Turns not folded yet", ...texts.map((text, index) => `Turn ${recent[offset + index].seq}\n${text}`));
+    parts.push("### Turns not folded yet", ...texts.map((text, index) => {
+      const { seq, origin, recorded_at } = recent[offset + index];
+      const said = origin?.said_at;
+      const at = said && (!recorded_at || Date.parse(said) < Date.parse(recorded_at)) ? said : recorded_at;
+      const tag = origin ? ` ${originTag(origin, at)}` : "";
+      return `Turn ${seq}${tag}\n${excerpt(quoted[offset + index], text.length)}`;
+    }));
   }
 
   return parts.join("\n\n");
@@ -209,18 +280,6 @@ function foldable(message: Message): boolean {
   if (message.role !== "custom") return foldedRoles.has(message.role);
 
   return message.customType === "athanor.context" || (message.display && message.attribution === "user");
-}
-
-/** Entries after the last settled run. A session from before the House starts at this OMP start instead. */
-function unsettled({ config, startedAt }: House, branch: readonly SessionEntry[]): SessionEntry[] {
-  const last = branch.findLastIndex(entry => entry.type === "custom" && entry.customType === turnEntry);
-
-  if (last < 0) return branch.filter(({ timestamp }) => timestamp >= startedAt);
-
-  const pending = markOf(branch[last], config.room)?.pendingFrom;
-  const from = pending ? branch.findIndex(entry => entry.id === pending) : -1;
-
-  return branch.slice(from < 0 ? last + 1 : from);
 }
 
 /** Sequence numbers and pending cursors are local to exactly one archive. */

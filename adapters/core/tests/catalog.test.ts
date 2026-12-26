@@ -229,7 +229,11 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["orihon", { mode: "search", query: "tide", start: 0 }],
         ["orihon", { query: "tide" }],
         ["orihon_status", { mode: "fold" }],
+        ["orihon", { mode: "recent", start: 0 }],
         ["orihon_record", { text: "x".repeat(65_537) }],
+        ["orihon_record", { origin: { harness: "omp" } }],
+        ["orihon_record", { origin: { harness: "omp", harness_session_id: "s", recorded_at: "2026-12-26T13:55:00Z" } }],
+        ["wake", { session: "s" }],
         ["orihon_fold_view", { target_bytes: 4_097 }],
         ["orihon_fold_view", { target_bytes: 0 }],
         ["orihon_fold_view", { tail_units: 65_536 }],
@@ -258,6 +262,9 @@ test("an Orihon search, an even fold budget and a full batch without paths or a 
     };
 
     expect(parseTool("orihon", search) as object).toEqual({ type: "research", action: "orihon_read", ...search });
+    const recent = { mode: "recent", harness: "antigravity", harness_session_id: "s" };
+    expect(parseTool("orihon", recent) as object).toEqual({ type: "research", action: "orihon_read", ...recent });
+    expect(() => parseTool("orihon", { ...recent, harness: "Claude Code" })).toThrow();
     expect(parseTool("orihon_fold_view", even) as object).toEqual({ type: "research", action: "orihon_fold_view", ...even });
     expect(parseTool("lessons_evaluate", batch) as object).toEqual({ type: "commons", action: "lessons_evaluate", ...batch });
 });

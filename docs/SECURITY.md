@@ -116,6 +116,7 @@ Orihon folding runs locally and calls no model. GIGA extraction does too, unless
 ## Redaction has limits
 
 Orihon masks common credential formats before it saves a turn.
+Every session in the room can read what another session said, whatever harness it ran in. `/orihon off` stops the room archive, not other House features. Automatic context still sends the start of the prompt to your House. OMP also sends tool actions and final prose for lesson checks. Task archives are separate.
 The adapters mask the House token, and the Host masks common secrets in error messages.
 Memories, lessons, canon, notebooks and Hallway messages are saved as written.
 

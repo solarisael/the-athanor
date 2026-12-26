@@ -38,6 +38,25 @@ FROM orihon JOIN (VALUES
 ) AS chunks(unit, seq, part, parts, lo, hi, digest) USING (seq)
 WHERE room = 'study' ORDER BY unit;
 
+-- These source identities and dates are legal in the old ledger.
+INSERT INTO orihon(room, seq, turn_no, session_id, harness, source_session, source_id,
+                   kind, speaker, text, source_time, said_at, written_at, content_digest)
+SELECT 'garden', n, n, 'garden-session', 'omp', pane, source,
+       'user', 'reader', 'tide', at, at::timestamptz, '2026-04-01 00:03Z', encode(sha256('tide'), 'hex')
+FROM (VALUES (0, U&'\200B', 'plain', '2026-04-01 00:00Z'),
+             (1, 'visible', U&'\00A0\200D', '2026-04-01 00:00Z'),
+             (2, 'visible', 'never', 'infinity'),
+             (3, 'visible', 'later', '10000-01-01 00:00Z'),
+             (4, 'a:b', 'c', '2026-04-01 00:00Z'),
+             (5, 'a', 'b:c', '2026-04-01 00:00Z'),
+             (6, 'a', 'b', '2026-04-01 00:00Z'),
+             (7, 'a', 'b:legacy-6', '2026-04-01 00:00Z')) AS cases(n, pane, source, at)
+ORDER BY n;
+
+INSERT INTO orihon_units(room, unit, seq, part, parts, byte_start, byte_end, semantic, record_digest, digest)
+SELECT room, seq, seq, 0, 1, 0, 4, false, content_digest, content_digest
+FROM orihon WHERE room = 'garden' ORDER BY seq;
+
 INSERT INTO orihon_nodes(room, level, idx, text, method, source_digest, digest, built_at)
 VALUES ('study', 0, 0, 'Check the tide.', 'verbatim',
         'ededbccee5452b25bf1c678347e7efe19d1e0d641d6eb43ef096f578437a1133',

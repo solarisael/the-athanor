@@ -7,11 +7,11 @@ use std::{
 
 use anyhow::Result;
 use hearth::machines::orihon::OrihonMode;
-use hearth_ids::RoomKey;
+use hearth_ids::{NonEmptyText, RoomKey, Slug};
 use orihon::{Archive, Entry, FileArchive, Key, Span};
 use orihon_fold::{
-    Condenser, ExtractiveCondenser, MAX_SUMMARY_BYTES, Refusal, fold_view, is_missing, record_unit,
-    search_units, sync_folds,
+    Condenser, ExtractiveCondenser, MAX_SUMMARY_BYTES, Refusal, Turn, fold_view, is_missing,
+    record_unit, search_units, sync_folds,
 };
 
 #[tokio::test]
@@ -97,7 +97,7 @@ async fn hostile_turns_and_condensers_still_store_short_readable_folds() -> Resu
 
     for turn in &turns {
         record(&extracted, OrihonMode::Fold, turn).await?;
-        record_unit(&rambled, OrihonMode::Fold, turn, &Rambler).await?;
+        record_unit(&rambled, OrihonMode::Fold, said(turn), &Rambler).await?;
     }
 
     for level in 0..4u8 {
@@ -118,7 +118,7 @@ async fn a_summary_that_becomes_json_when_cut_still_fits_the_cap() -> Result<()>
     let files = book(root.path())?;
 
     for turn in ["first", "second"] {
-        record_unit(&files, OrihonMode::Fold, turn, &JsonAfterCut).await?;
+        record_unit(&files, OrihonMode::Fold, said(turn), &JsonAfterCut).await?;
     }
 
     for key in [node(0, 0), node(1, 0), node(0, 1)] {
@@ -206,6 +206,10 @@ impl Archive for Counted<'_> {
     async fn next_seq(&self) -> Result<u64> {
         self.files.next_seq().await
     }
+
+    async fn find_turn(&self, harness: &Slug, turn: &NonEmptyText<256>) -> Result<Option<u64>> {
+        self.files.find_turn(harness, turn).await
+    }
 }
 
 fn book(root: &Path) -> Result<FileArchive> {
@@ -216,7 +220,11 @@ fn node(first: u64, level: u8) -> Key {
     Key::Node(Span::new(first, level).unwrap())
 }
 
+fn said(text: &str) -> Turn<'_> {
+    Turn { text, origin: None }
+}
+
 async fn record(archive: &impl Archive, mode: OrihonMode, text: &str) -> Result<()> {
-    record_unit(archive, mode, text, &ExtractiveCondenser).await?;
+    record_unit(archive, mode, said(text), &ExtractiveCondenser).await?;
     Ok(())
 }

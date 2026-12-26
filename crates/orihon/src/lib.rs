@@ -2,7 +2,6 @@
 mod file;
 mod gate;
 mod pg;
-mod redaction;
 mod tree;
 mod view;
 pub use view::View;
@@ -10,10 +9,12 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 pub use file::FileArchive;
 pub use gate::{Admission, Gate};
-pub use pg::PgArchive;
+pub use pg::{ORIGIN_COLUMNS, PgArchive, READ_ORIGIN, READ_RECORDED_AT, StoredRow, WRITE_ORIGIN};
 pub use tree::Span;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
+use hearth_ids::{NonEmptyText, Rfc3339Timestamp, Slug, TurnOrigin};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,13 +23,46 @@ pub enum Key {
     Node(Span),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+impl Key {
+    /// The first turn the entry covers.
+    pub fn first(self) -> u64 {
+        match self {
+            Self::Unit(seq) => seq,
+            Self::Node(span) => span.first(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Entry {
     key: Key,
     text: String,
     source: Option<String>,
     digest: String,
+    origin: Option<TurnOrigin>,
+    recorded_at: Option<DateTime<Utc>>,
 }
+
+/// The archive sets the time when it stores an entry, so a retry compares everything else.
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        (
+            self.key,
+            &self.text,
+            &self.source,
+            &self.digest,
+            &self.origin,
+        ) == (
+            other.key,
+            &other.text,
+            &other.source,
+            &other.digest,
+            &other.origin,
+        )
+    }
+}
+
+impl Eq for Entry {}
 
 impl Entry {
     /// A unit has no derived sources. Use `leaf` or `branch` for summaries.
@@ -70,7 +104,7 @@ impl Entry {
         if raw.len() > MAX_BODY_BYTES {
             bail!("Orihon body too large");
         }
-        let text = redaction::redact(raw)?;
+        let text = orihon_redaction::redact(raw)?;
         let digest = entry_digest(key, &text, source.as_deref())?;
 
         Ok(Self {
@@ -78,7 +112,37 @@ impl Entry {
             text,
             source,
             digest,
+            origin: None,
+            recorded_at: None,
         })
+    }
+
+    /// Provenance stays outside the digest: a fold binds only what was said.
+    pub fn said_by(mut self, origin: Option<TurnOrigin>) -> Self {
+        self.origin = origin.map(|mut origin| {
+            origin.said_at = origin.said_at.map(Rfc3339Timestamp::truncate_to_micros);
+            origin
+        });
+        self
+    }
+
+    pub fn recorded(mut self, at: Option<DateTime<Utc>>) -> Self {
+        self.recorded_at = at.filter(|time| Rfc3339Timestamp::from_utc(*time).is_ok());
+        self
+    }
+
+    pub fn origin(&self) -> Option<&TurnOrigin> {
+        self.origin.as_ref()
+    }
+
+    pub fn recorded_at(&self) -> Option<DateTime<Utc>> {
+        self.recorded_at
+    }
+
+    pub fn said_at(&self) -> Option<DateTime<Utc>> {
+        self.origin
+            .as_ref()
+            .map_or(self.recorded_at, |origin| origin.time(self.recorded_at))
     }
 
     fn check_retry(&self, stored: &Self) -> Result<()> {
@@ -103,7 +167,12 @@ impl Entry {
     }
 
     /// Verify a stored entry against its immediate source and persisted digest.
-    pub fn verified(key: Key, text: String, source: Option<String>, digest: String) -> Result<Self> {
+    pub fn verified(
+        key: Key,
+        text: String,
+        source: Option<String>,
+        digest: String,
+    ) -> Result<Self> {
         // Rebuild using the same size, redaction and provenance checks as a write.
         let entry = Self::prepare(key, &text, source)?;
 
@@ -153,6 +222,12 @@ pub trait Archive: Sync {
     fn save(&self, entry: &Entry) -> impl Future<Output = Result<()>> + Send;
     fn load(&self, key: Key) -> impl Future<Output = Result<Entry>> + Send;
     fn next_seq(&self) -> impl Future<Output = Result<u64>> + Send;
+    /// The unit that already holds this harness's turn.
+    fn find_turn(
+        &self,
+        harness: &Slug,
+        turn: &NonEmptyText<256>,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send;
 
     /// Read an exact half-open unit page. Missing units never shorten the result silently.
     fn load_range(

@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use hearth_ids::RoomKey;
+use hearth_ids::{NonEmptyText, RoomKey, Slug};
 
 use super::{Entry, Key, branch_source};
 use crate::Archive;
@@ -44,9 +44,9 @@ impl FileArchive {
 
         let mut content = String::new();
         let limit = crate::MAX_BODY_BYTES + 4096;
-        fs::File::open(&path)?
-            .take(limit as u64 + 1)
-            .read_to_string(&mut content)?;
+        let file = fs::File::open(&path)?;
+        let written = file.metadata()?.modified()?;
+        file.take(limit as u64 + 1).read_to_string(&mut content)?;
 
         if content.len() > limit {
             anyhow::bail!("Orihon file too large");
@@ -60,7 +60,40 @@ impl FileArchive {
         }
         content.drain(..=header.len());
 
-        Entry::verified(key, content, source, digest)
+        let origin = match key {
+            Key::Unit(seq) => vault_origins::load(&self.directory, seq, &digest)?,
+            Key::Node(_) => None,
+        };
+
+        Ok(Entry::verified(key, content, source, digest)?
+            .said_by(origin)
+            .recorded(Some(written.into())))
+    }
+
+    /// A stored page keeps the origin it was stored with, so a retry must not write another one.
+    fn save_origin(&self, entry: &Entry, path: &Path) -> Result<()> {
+        if let Key::Unit(seq) = entry.key
+            && !path.try_exists()?
+        {
+            vault_origins::save(&self.directory, seq, &entry.digest, entry.origin())?;
+        }
+        Ok(())
+    }
+
+    fn find(&self, harness: &Slug, turn: &NonEmptyText<256>) -> Result<Option<u64>> {
+        let Some(seq) = vault_origins::find(&self.directory, harness, turn)? else {
+            return Ok(None);
+        };
+        // A crash can leave the pointer without its page.
+        if !self.path(Key::Unit(seq))?.try_exists()? {
+            return Ok(None);
+        }
+        let stored = self.read_entry(Key::Unit(seq))?.origin;
+        let same = stored.is_some_and(|origin| {
+            origin.harness == *harness && origin.source_turn_id.as_ref() == Some(turn)
+        });
+
+        Ok(same.then_some(seq))
     }
 
     // Verify immediate links only; a parent never needs to expand its entire subtree.
@@ -131,6 +164,7 @@ impl Archive for FileArchive {
             fs::create_dir_all(&archive.directory)?;
             let path = archive.path(entry.key)?;
             archive.check_sources(&entry)?;
+            archive.save_origin(&entry, &path)?;
 
             let mut draft = tempfile::NamedTempFile::new_in(&archive.directory)?;
             serde_json::to_writer(
@@ -165,5 +199,10 @@ impl Archive for FileArchive {
             Ok(entry)
         })
         .await?
+    }
+    async fn find_turn(&self, harness: &Slug, turn: &NonEmptyText<256>) -> Result<Option<u64>> {
+        let (archive, harness, turn) = (self.clone(), harness.clone(), turn.clone());
+
+        tokio::task::spawn_blocking(move || archive.find(&harness, &turn)).await?
     }
 }

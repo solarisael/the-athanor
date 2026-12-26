@@ -45,8 +45,12 @@ impl VaultHouse {
     ) -> F<String> {
         let raw = self.modes.recall_mode().await.map_err(storage)?;
         let profile = dispatch_library::profile_for(dispatch_library::parse_mode(&raw));
+        let opening =
+            dispatch_library::prepare::vault_opening(&self.archive, &self.modes, request, &profile)
+                .await?;
+        let request = &opening.rest;
         let query = &request.query;
-        dispatch_library::prepare::context(
+        let context = dispatch_library::prepare::context(
             &self.identity.room,
             request,
             profile,
@@ -64,7 +68,9 @@ impl VaultHouse {
             },
             |()| dispatch_research::past(&self.archive, query.as_str()),
         )
-        .await
+        .await?;
+
+        Ok(opening.finish(context))
     }
 
     pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {

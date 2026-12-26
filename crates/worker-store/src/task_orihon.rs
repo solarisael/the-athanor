@@ -1,10 +1,12 @@
 //! Ephemeral task archives never write into the parent room's Orihon.
 use anyhow::{Result, bail};
 use hearth::machines::orihon::OrihonMode;
-use hearth_ids::RoomKey;
-use orihon::{Archive, Entry, Key};
-use orihon_fold::{ExtractiveCondenser, FoldView, Record, fold_view, record_unit};
-use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
+use hearth_ids::{NonEmptyText, RoomKey, Slug};
+use orihon::{
+    Archive, Entry, Key, ORIGIN_COLUMNS, READ_ORIGIN, READ_RECORDED_AT, StoredRow, WRITE_ORIGIN,
+};
+use orihon_fold::{ExtractiveCondenser, FoldView, Record, Turn, fold_view, record_unit};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction, types::Json};
 use tokio::sync::Mutex;
 
 pub const DEFAULT_TTL_DAYS: i64 = 14;
@@ -104,16 +106,18 @@ impl<'a> TaskArchive<'a> {
 
     async fn fetch(&self, db: impl PgExecutor<'_>, key: Key) -> Result<Entry> {
         let room = self.room.as_str();
+        let unit = format!(
+            "SELECT body, NULL::text, sha256, {READ_RECORDED_AT}, {READ_ORIGIN}
+             FROM worker_orihon_units WHERE room=$1 AND book_id=$2 AND unit_seq=$3"
+        );
         let select = match key {
-            Key::Unit(seq) => sqlx::query_as(
-                "SELECT body, NULL::text, sha256 FROM worker_orihon_units
-                 WHERE room=$1 AND book_id=$2 AND unit_seq=$3",
-            )
-            .bind(room)
-            .bind(self.book_id)
-            .bind(i64::try_from(seq)?),
+            Key::Unit(seq) => sqlx::query_as(&unit)
+                .bind(room)
+                .bind(self.book_id)
+                .bind(i64::try_from(seq)?),
             Key::Node(span) => sqlx::query_as(
-                "SELECT summary, worker_orihon_source(room,book_id,level,start_seq,end_seq), sha256
+                "SELECT summary, worker_orihon_source(room,book_id,level,start_seq,end_seq), sha256,
+                    created_at, NULL::jsonb
                  FROM worker_orihon_nodes
                  WHERE room=$1 AND book_id=$2 AND level=$3 AND start_seq=$4 AND end_seq=$5",
             )
@@ -123,20 +127,45 @@ impl<'a> TaskArchive<'a> {
             .bind(span.first() as i64)
             .bind(span.last() as i64),
         };
-        let (text, source, digest) = select.fetch_one(db).await?;
-        Entry::verified(key, text, source, digest)
+        let (text, source, digest, at, origin): StoredRow = select.fetch_one(db).await?;
+        Ok(Entry::verified(key, text, source, digest)?
+            .said_by(origin.map(|origin| origin.0))
+            .recorded(at))
+    }
+
+    async fn find(
+        &self,
+        db: impl PgExecutor<'_>,
+        harness: &Slug,
+        turn: &NonEmptyText<256>,
+    ) -> Result<Option<u64>> {
+        let seq: Option<i64> = sqlx::query_scalar(
+            "SELECT unit_seq FROM worker_orihon_units
+             WHERE room=$1 AND book_id=$2 AND harness=$3 AND source_turn_id=$4",
+        )
+        .bind(self.room.as_str())
+        .bind(self.book_id)
+        .bind(harness.as_str())
+        .bind(turn.as_str())
+        .fetch_optional(db)
+        .await?;
+        Ok(seq.map(u64::try_from).transpose()?)
     }
 
     async fn insert(&self, db: &mut PgConnection, entry: &Entry) -> Result<()> {
         let room = self.room.as_str();
+        let unit = format!(
+            "INSERT INTO worker_orihon_units
+                (room, book_id, unit_seq, body, sha256, {ORIGIN_COLUMNS})
+             SELECT $1, $2, $3, $5, $6, {WRITE_ORIGIN} FROM (SELECT $4::jsonb AS doc) origin
+             ON CONFLICT DO NOTHING"
+        );
         let insert = match entry.key() {
-            Key::Unit(seq) => sqlx::query(
-                "INSERT INTO worker_orihon_units (room, book_id, unit_seq, body, sha256)
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-            )
-            .bind(room)
-            .bind(self.book_id)
-            .bind(i64::try_from(seq)?),
+            Key::Unit(seq) => sqlx::query(&unit)
+                .bind(room)
+                .bind(self.book_id)
+                .bind(i64::try_from(seq)?)
+                .bind(entry.origin().map(Json)),
             Key::Node(span) => sqlx::query(
                 "INSERT INTO worker_orihon_nodes
                     (room, book_id, level, start_seq, end_seq, summary, sha256)
@@ -175,6 +204,10 @@ impl Archive for TaskArchive<'_> {
     async fn load(&self, key: Key) -> Result<Entry> {
         self.fetch(self.pool, key).await
     }
+
+    async fn find_turn(&self, harness: &Slug, turn: &NonEmptyText<256>) -> Result<Option<u64>> {
+        self.find(self.pool, harness, turn).await
+    }
 }
 
 impl Archive for Locked<'_> {
@@ -195,6 +228,11 @@ impl Archive for Locked<'_> {
         }
         self.archive.fetch(&mut **self.tx.lock().await, key).await
     }
+
+    async fn find_turn(&self, harness: &Slug, turn: &NonEmptyText<256>) -> Result<Option<u64>> {
+        let mut tx = self.tx.lock().await;
+        self.archive.find(&mut **tx, harness, turn).await
+    }
 }
 
 /// Assign the sequence only after the book upsert has serialized competing writers.
@@ -202,7 +240,7 @@ pub async fn record(
     pool: &PgPool,
     room: &RoomKey,
     book_id: &str,
-    text: &str,
+    turn: Turn<'_>,
     threshold: u64,
     retain: Option<bool>,
 ) -> Result<Record> {
@@ -213,7 +251,7 @@ pub async fn record(
     } else {
         OrihonMode::Log
     };
-    let receipt = record_unit(&book, mode, text, &ExtractiveCondenser).await?;
+    let receipt = record_unit(&book, mode, turn, &ExtractiveCondenser).await?;
     book.tx.into_inner().commit().await?;
     Ok(receipt)
 }

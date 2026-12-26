@@ -119,7 +119,7 @@ impl Room {
     }
 
     async fn mode(&self) -> Result<Mode> {
-        let Reply::OrihonStatus { mode } = self.ask(json!({"action":"orihon_status"})).await?
+        let Reply::OrihonStatus { mode, .. } = self.ask(json!({"action":"orihon_status"})).await?
         else {
             bail!("missing Orihon status");
         };
@@ -140,7 +140,7 @@ impl Room {
         let Reply::OrihonRead { entries, .. } = self.ask(bounds).await? else {
             bail!("missing Orihon page");
         };
-        Ok(entries)
+        undated(entries)
     }
 
     async fn units(&self) -> Result<Vec<OrihonEntry>> {
@@ -153,7 +153,7 @@ impl Room {
             .await?
             .into_iter()
             .map(|entry| match entry {
-                OrihonEntry::Unit { seq, text } => Ok((seq, text)),
+                OrihonEntry::Unit { seq, text, .. } => Ok((seq, text)),
                 fold => bail!("search returned a fold: {fold:?}"),
             })
             .collect()
@@ -192,7 +192,7 @@ impl Room {
         };
         assert_eq!(view_mode, OrihonViewMode::Growing);
         assert_eq!(end, units.len() as u64);
-        assert_eq!(tail, originals(units, usize::try_from(cut)?));
+        assert_eq!(undated(tail)?, originals(units, usize::try_from(cut)?));
         let raw = end - cut;
         assert!(raw <= 2 * TAIL, "{raw} raw turns outgrew two strides");
         assert!(cut == 0 || raw >= TAIL, "only {raw} raw turns remain");
@@ -316,10 +316,22 @@ fn turn(seq: u64, credential: &str) -> String {
     )
 }
 
+/// Every original says when it was stored. The time itself differs in each run.
+fn undated(mut entries: Vec<OrihonEntry>) -> Result<Vec<OrihonEntry>> {
+    for entry in &mut entries {
+        if let OrihonEntry::Unit { recorded_at, .. } = entry {
+            recorded_at.take().context("undated original")?;
+        }
+    }
+    Ok(entries)
+}
+
 fn originals(units: &[String], from: usize) -> Vec<OrihonEntry> {
     let unit = |(seq, text): (usize, &String)| OrihonEntry::Unit {
         seq: seq as u64,
         text: text.clone(),
+        origin: None,
+        recorded_at: None,
     };
     units.iter().enumerate().skip(from).map(unit).collect()
 }
@@ -330,6 +342,7 @@ fn receipt(seq: u64, stored: &str, folded_nodes: u32) -> Result<Reply> {
         seq,
         digest: Sha256Hex::parse(format!("{:x}", Sha256::digest(stored)))?,
         folded_nodes,
+        replayed: false,
     })
 }
 

@@ -93,6 +93,12 @@ try {
     assert(canon.type === 'canon_write');
     assert.equal(scalar("SELECT id FROM named_entities WHERE owner='study' AND term_key='Signal tower'"), String(canon.id));
 
+    await client.request({ type: 'orihon_mode_set', mode: 'log' });
+    const replay = await client.request({ type: 'research', action: 'orihon_record', text: 'Replayed text.',
+        origin: { harness: 'omp', harness_session_id: 'session-03', source_turn_id: 'session-03:page-03' } });
+    assert(replay.type === 'research' && replay.action === 'orihon_record' && replay.replayed && replay.seq === 0);
+    assert.equal(scalar("SELECT count(*) FROM orihon_units WHERE room='study'"), '3');
+
     const previous = BigInt(scalar('SELECT max(id) FROM memories'));
     const write = await client.request({ type: 'remember_write', kind: 'memory',
         title: 'First fresh entry', body: 'Daybreak over the harbour.', scope });

@@ -5,12 +5,13 @@ import { HostClient } from "../core/src/client.ts";
 import { resolveEnv } from "../core/src/env.ts";
 import { orihonMode } from "../core/src/inputs.ts";
 import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/src/mirrors.ts";
+import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
-import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry, type Fold } from "./orihon.ts";
+import { archiveTurn, chooseMode, foldContext, ompSession, refreshFold, turnEntry, type Fold } from "./orihon.ts";
 import { TaskBook } from "./task-book.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
 import { ProjectFinder } from "./project.ts";
-import { contextMessage, finalAnswer, promptQuery, redact, showStatus } from "./transcript.ts";
+import { contextMessage, finalAnswer, promptQuery, showStatus } from "./transcript.ts";
 import { LessonGuard } from "./ttsr.ts";
 
 const tools = catalog.filter(tool => tool.surfaces.omp);
@@ -36,19 +37,34 @@ export default function athanor(pi: ExtensionAPI) {
     }
   }
 
-  pi.on("session_start", (_, ctx) => hook("SessionStart", ctx, async () => {
+  async function select(current: Session, ctx: ExtensionContext, inherited = false) {
+    current.startedAt = new Date().toISOString();
+    current.fold = undefined;
+    current.context = { state: "Idle" };
+    showStatus(ctx, current.context);
+    if (ctx.agent.kind === "sub") {
+      current.task?.close();
+      current.task = new TaskBook(current, ctx, mark => pi.appendEntry(turnEntry, mark));
+      await current.task.start();
+    } else {
+      // A fork can end at a parent's answer, just before its archive mark.
+      if (inherited) pi.appendEntry(turnEntry, { room: current.config.room });
+      // A resumed session also missed what the others said since its own last turn.
+      current.opened = undefined;
+      await current.request("orihon_status", {});
+    }
+  }
+
+  pi.on("session_start", (_, ctx) => hook("SessionStart", ctx, () => {
     session?.task?.close();
     session?.client.close();
     session = undefined;
     session = new Session();
-    showStatus(ctx, session.context);
-    if (ctx.agent.kind === "sub") {
-      session.task = new TaskBook(session, ctx, mark => pi.appendEntry(turnEntry, mark));
-      await session.task.start();
-    } else {
-      await session.request("orihon_status", {});
-    }
+    return select(session, ctx);
   }));
+
+  pi.on("session_switch", ({ reason }, ctx) => hook("SessionStart", ctx, () => select(active(), ctx, reason === "fork")));
+  pi.on("session_branch", (_, ctx) => hook("SessionStart", ctx, () => select(active(), ctx, true)));
 
   pi.on("turn_end", (event, ctx) => {
     if (ctx.agent.kind === "sub") return session?.task?.turn(event);
@@ -58,6 +74,7 @@ export default function athanor(pi: ExtensionAPI) {
     if (!session || ctx.agent.kind === "sub") return;
     return hook("PreInvocation", ctx, async () => {
       const current = active();
+      // A failed refresh keeps the held fold: dropping it would change the start of the prompt.
       current.fold = await refreshFold(current, ctx, current.fold);
     }, "Orihon");
   });
@@ -87,10 +104,14 @@ export default function athanor(pi: ExtensionAPI) {
     current.context = { state: "Loading" };
     showStatus(ctx, current.context);
     try {
-      const reply = await current.prepareContext(query, ctx);
+      const id = ctx.sessionManager.getSessionId();
+      const first = ctx.agent.kind !== "sub" && current.opened !== id;
+      const folded = current.orihon.mode === "fold" && current.fold?.view.end;
+      const reply = await current.prepareContext(query, ctx, first && !folded ? id : undefined);
 
       if (reply.type !== "context_prepared") throw new Error("Unexpected context response");
-
+      if (id !== ctx.sessionManager.getSessionId()) return;
+      if (first) current.opened = id;
       current.context = { state: "Live", value: current.config.room };
 
       if (reply.text) return contextMessage(reply.text);
@@ -120,11 +141,13 @@ export default function athanor(pi: ExtensionAPI) {
 
     // OMP can switch sessions while this run waits in the queue.
     const branch = ctx.sessionManager.getBranch();
+    const id = ctx.sessionManager.getSessionId();
 
     return hook("PostTurn", ctx, async () => {
       const current = active();
-      const mark = await archiveTurn(current, ctx, branch);
-      pi.appendEntry(turnEntry, {
+      const marks = await archiveTurn(current, ctx, branch, id);
+      if (ctx.sessionManager.getSessionId() !== id) return;
+      for (const mark of marks) pi.appendEntry(turnEntry, {
         context: current.context.state,
         calls: current.calls,
         chat: current.chat.current,
@@ -181,9 +204,9 @@ export default function athanor(pi: ExtensionAPI) {
       label: name,
       description,
       parameters: z.toJSONSchema(schema, { target: "draft-7", io: "input" }),
-      execute: (_id, raw, signal) => pipeline.run("ToolCall", async () => {
+      execute: (callId, raw, signal, _update, ctx) => pipeline.run("ToolCall", async () => {
         signal?.throwIfAborted();
-        const details = await active().request(name, raw);
+        const details = await active().tool(name, raw, ctx.sessionManager.getSessionId(), callId);
 
         return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
       }),
@@ -192,7 +215,7 @@ export default function athanor(pi: ExtensionAPI) {
 }
 
 class Session {
-  readonly startedAt = new Date().toISOString();
+  startedAt = new Date().toISOString();
   readonly config = resolveEnv();
   readonly client = new HostClient(this.config);
   readonly guard = new LessonGuard();
@@ -201,18 +224,36 @@ class Session {
   readonly orihon = new OrihonMirror();
   context: PanelState<string> = { state: "Idle" };
   fold?: Fold;
+  opened?: string;
   task?: TaskBook;
   calls = 0;
 
   readonly #projects = new ProjectFinder();
 
-  async prepareContext(query: string, ctx: ExtensionContext) {
+  async prepareContext(query: string, ctx: ExtensionContext, openingId?: string) {
     // Missing identity must never degrade into a request for the main agent's personal Recall.
     const familiar = ctx.agent.kind === "sub" ? ctx.agent.name : undefined;
     if (ctx.agent.kind === "sub" && !familiar) throw new Error("Missing subagent name");
 
     const project = await this.#projects.find(ctx.cwd);
-    return this.request("prepare_context", { query, max_bytes: 8192, familiar, project });
+    const opening = openingId ? ompSession(openingId) : undefined;
+    return this.request("prepare_context", { query, max_bytes: 8192, familiar, project, opening });
+  }
+
+  async tool(name: string, raw: unknown, id: string, callId: string) {
+    if (raw && typeof raw === "object") {
+      if (name === "wake") return this.request(name, { session: ompSession(id), ...raw });
+      if (name === "prepare_context") return this.request(name, { ...raw, opening: undefined });
+      if (name === "orihon_record" && "text" in raw && typeof raw.text === "string") {
+        if (!this.task && !("book_id" in raw && raw.book_id) && await chooseMode(this, "status") === "off") {
+          throw new Error("orihon_off: orihon recording is off");
+        }
+        const text = printable(redact(raw.text, this.config.token));
+        const origin = { ...ompSession(id), source_turn_id: `${id}:call:${callId}` };
+        return this.request(name, { ...raw, text, origin });
+      }
+    }
+    return this.request(name, raw);
   }
 
   async request(name: string, raw: unknown): Promise<ServerResponse> {
@@ -231,6 +272,10 @@ class Session {
       case "hallway_knock_create":
       case "hallway_knock_step":
         this.knock.observe(reply);
+        break;
+      case "library":
+        if ((reply.action === "recall_policy_read" || reply.action === "recall_policy_set") &&
+            reply.policy.requested_mode === "quiet") this.fold = undefined;
         break;
       case "orihon_mode_set":
         this.orihon.observe(reply);

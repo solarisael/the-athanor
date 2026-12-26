@@ -13,7 +13,7 @@ One Rust Host serves rooms on `127.0.0.1:4174` by default. Pulse, the browser in
 
 ## Connect a harness
 
-OMP registers 67 tools. The stdio House MCP server exposes 59 of them. Antigravity hooks use `recall` and `prepare_context`; they are not a third full tool catalog. All three use [the same definitions](adapters/core/src/catalog.ts). Tool availability also depends on the backend.
+OMP registers 67 tools. The stdio House MCP server exposes 59 of them. Antigravity hooks prepare context and record Orihon turns; they are not a third full tool catalog. All three use [the same definitions](adapters/core/src/catalog.ts). Tool availability also depends on the backend.
 
 In PostgreSQL mode, start with `wake`, use `recall` for a specific question, and finish with `sleep`. Use `amend_memory` to attach a correction without rewriting history. For automatic context, choose a Recall policy separately from conversation recording. Orihon starts off; its optional folding uses no model.
 

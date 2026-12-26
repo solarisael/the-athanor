@@ -1,8 +1,8 @@
 import { z } from "zod/v4";
 import {
-    calendarDate, designDocType, designFields, evalScorecard, jsonObjectText, lessonFamily, lessonRule, lessonTag, lessonTrigger, nonnegative,
+    calendarDate, designDocType, designFields, evalScorecard, harnessSession, jsonObjectText, lessonFamily, lessonRule, lessonTag, lessonTrigger, nonnegative,
     nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, toolName,
-    uuid, verdict,
+    turnOrigin, uuid, verdict,
 } from "./inputs.ts";
 import { ompOnly, shared, tool } from "./tool.ts";
 
@@ -42,13 +42,15 @@ const anamnesisWrite = z.strictObject({
 }, "add needs kind, fidelity, activation and ramp, and takes seed_rep instead of rep. append_rep accepts only title, rep and source_paths, all required.");
 
 const orihonRead = z.strictObject({
-    mode: z.enum(["range", "unfold", "view", "search"]),
+    mode: z.enum(["range", "unfold", "view", "search", "recent"]),
     start: nonnegative.optional(),
     limit: nonzeroU16.nullish(),
     level: nonnegative.max(255).optional(),
     first: nonnegative.optional(),
     end: nonnegative.nullish(),
     query: text(512).optional(),
+    harness: slug.optional(),
+    harness_session_id: text(256).optional(),
     book_id: text(128).optional(),
 }).refine(value => {
     switch (value.mode) {
@@ -56,8 +58,9 @@ const orihonRead = z.strictObject({
         case "unfold": return value.level !== undefined && value.first !== undefined && onlyFields(value, ["mode", "level", "first", "book_id"]);
         case "view": return onlyFields(value, ["mode", "start", "end", "book_id"]);
         case "search": return value.query !== undefined && onlyFields(value, ["mode", "query", "limit", "book_id"]);
+        case "recent": return onlyFields(value, ["mode", "limit", "harness", "harness_session_id", "book_id"]);
     }
-}, "range needs start and accepts limit. unfold needs level and first. view accepts start and end. search needs query and accepts limit.");
+}, "range needs start and accepts limit. unfold needs level and first. view accepts start and end. search needs query and accepts limit. recent accepts limit, harness and harness_session_id.");
 
 const lessonSurface = z.discriminatedUnion("surface", [
     z.strictObject({ surface: z.literal("prose"), text: text(65_536) }),
@@ -73,8 +76,8 @@ function onlyFields(value: object, allowed: readonly string[]): boolean {
 }
 
 export const organTools = [
-    tool("wake", "Read the latest paper boat and the memories written after it.", shared,
-        { type: "continuity", action: "wake" }, z.strictObject({})),
+    tool("wake", "Read the latest paper boat, the memories written after it, and excerpts of newer turns from this room's other sessions. session names the calling session and leaves its own turns out.", shared,
+        { type: "continuity", action: "wake" }, z.strictObject({ session: harnessSession.optional() })),
     tool("sleep", "Close the session by writing one paper boat for the next waking self. The body allows 65536 UTF-8 bytes.", shared,
         { type: "continuity", action: "sleep" }, z.strictObject({
             body: text(65_536).refine(body => Buffer.byteLength(body) <= 65_536, "Paper boat exceeds 65536 UTF-8 bytes"),
@@ -219,13 +222,13 @@ export const organTools = [
                 project: slug, slug, title: text(200), body: text(16_384),
             }),
         })),
-    tool("orihon", "Read archived turns by range, search them for excerpts, open one fold, or view the widest folds over a span. Ranges default to 64 entries and searches to 10.", shared,
+    tool("orihon", "Read archived turns by range, search them for excerpts, open one fold, view the widest folds over a span, or list the most recent turns of one harness or session. origin names where a turn was said. Ranges default to 64 entries, and searches and recent to 10.", shared,
         { type: "research", action: "orihon_read" }, orihonRead),
     tool("orihon_status", "Read this room's Orihon capture mode.", ompOnly,
         { type: "research", action: "orihon_status" }, z.strictObject({})),
-    tool("orihon_record", "Archive one finished turn (or task-book turn when book_id is set).", ompOnly,
+    tool("orihon_record", "Archive one finished turn (or task-book turn when book_id is set). A turn whose origin was already archived is not stored again.", ompOnly,
         { type: "research", action: "orihon_record" }, z.strictObject({
-            text: text(65_536), book_id: text(128).optional(), retain: z.boolean().optional(),
+            text: text(65_536), book_id: text(128).optional(), retain: z.boolean().optional(), origin: turnOrigin.optional(),
         })),
     tool("orihon_fold_view", "Read the folded conversation prefix and the original recent turns. Needs Orihon in fold mode.", ompOnly,
         { type: "research", action: "orihon_fold_view" }, z.strictObject({

@@ -57,6 +57,14 @@ export function text(max: number) {
         .meta({ minLength: 1, maxLength: max });
 }
 
+export const timestamp = z.iso.datetime({ offset: true });
+/** One conversation in one harness. Two panes in the same room are two sessions. */
+export const harnessSession = z.strictObject({ harness: slug, harness_session_id: text(256) });
+/** The Host stores one page for each harness and `source_turn_id` in a room, however often it arrives. */
+export const turnOrigin = harnessSession.extend({
+    source_turn_id: text(256).optional(), model: text(160).optional(), said_at: timestamp.optional(),
+});
+
 export const lessonRule = text(240).regex(/^[^\r\n\u2028\u2029]*$/, "A lesson rule must fit on one line");
 
 export const visibilityScope = z.discriminatedUnion("scope", [

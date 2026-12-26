@@ -24,14 +24,22 @@ the exact implementation record.
 - Optional TypeSafe/Jev judge (`#169`), off by default and PostgreSQL only. `ATHANOR_JEV_ENABLED` takes `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`. It picks the mode for `auto` turns, orders Recall and judges GIGA evidence. All of its work in one turn shares one deadline (1.5 s by default).
 - Task archives for long OMP subagent runs (`#166`). After 20 tool turns a subagent folds its older turns into its own book, and can search or reopen them. Shorter runs make no archive calls.
 - Persistent familiar notes and `familiar_propose` (`#167`). Every spelling of a familiar in the spellbook reaches the same notes, and a room's page can turn them off.
+- One conversation across harnesses (`#170`). OMP and Antigravity name the harness and session on saved turns, with source turn, model and time when known. A new session can pick up excerpts from other sessions in the room after a quota wall. `wake` returns them as `recent`, and `orihon` has a `recent` mode.
+- Antigravity records finished and interrupted turns when the room's Orihon mode is on. Before, its hooks only added context.
 
 ### Changed
 - A Jev failure never costs a GIGA event an attempt: the local classifier answers instead. `quiet` rooms send nothing to Jev.
 - Jev cannot remove a Recall result that the prompt names, and an answer with nothing useful keeps the original results.
 - GIGA accepts captured text and memories that contain control characters, such as pasted terminal colours. They used to dead-letter the event.
 - A Vault House refuses every command with a task `book_id`.
+- A turn sent again with the same `source_turn_id` is stored once, in rooms and in task books. OMP now archives a turn that the Host missed as its own page, not joined to the next one.
+- OMP archives a turn that a provider error stopped, with a note that it was interrupted. A turn that you cancel stays out.
+- `orihon_status` returns `since`, the time capture was last switched on, or the last mode change if an older PostgreSQL Host did not save it.
+- OMP does not use the folded room history in a `quiet` room. It used to show other sessions' turns there.
 
 ### Fixed
+- A Host reply that follows a very large one is no longer lost when a caller waits for it synchronously. This works around a Bun WebSocket defect.
+- `athanor-import` keeps usable harness, session, source and time metadata on legacy Orihon pages. Unusable metadata stays in the import snapshot.
 - `athanor-import` recognises the new task archive and familiar tables. `verify_import.sh` now says why it failed.
 
 ## [0.8.0-rc.3] — 2026-12-26

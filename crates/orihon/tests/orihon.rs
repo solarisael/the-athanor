@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, future::poll_fn, task::Poll, time::Duration};
 
-use hearth_ids::RoomKey;
+use hearth_ids::{NonEmptyText, RoomKey, Slug, TurnOrigin};
 use orihon::{Archive, Entry, FileArchive, Gate, Key, PgArchive, Span, View};
 use sqlx::PgPool;
 
@@ -341,7 +341,79 @@ fn missing_parent_keeps_compaction_live_and_cut_excludes_future_evidence() -> an
 fn bare_provider_secrets_are_redacted() {
     let raw = "bare sk-proj-AAAABBBBCCCCDDDDEEEE11112222 and ghp_1234567890abcdefghijklmnopqrstuvwxyz and github_pat_11ABCDEFGH_0123456789abcdef and AKIAIOSFODNN7EXAMPLE and xoxb-1234567890-abcdef12345 and AIzaSyD-1234567890abcdef1234567890abcde";
     let entry = Entry::new(Key::Unit(0), raw).expect("entry");
-    for leak in ["AAAABBBB", "1234567890abcdef", "11ABCDEFGH", "AKIAIOSFODNN7EXAMPLE", "xoxb-", "AIzaSyD"] {
-        assert!(!entry.text().contains(leak), "leaked {leak} in {}", entry.text());
+    for leak in [
+        "AAAABBBB",
+        "1234567890abcdef",
+        "11ABCDEFGH",
+        "AKIAIOSFODNN7EXAMPLE",
+        "xoxb-",
+        "AIzaSyD",
+    ] {
+        assert!(
+            !entry.text().contains(leak),
+            "leaked {leak} in {}",
+            entry.text()
+        );
     }
+}
+
+fn turn_origin(session: &str, turn: &str) -> anyhow::Result<TurnOrigin> {
+    Ok(TurnOrigin {
+        harness: Slug::parse("antigravity")?,
+        harness_session_id: NonEmptyText::parse(session)?,
+        source_turn_id: Some(NonEmptyText::parse(turn)?),
+        model: None,
+        said_at: None,
+    })
+}
+
+#[tokio::test]
+async fn a_crash_between_origin_and_page_neither_blocks_nor_mislabels_the_next_turn()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let archive = FileArchive::new(root.path(), &RoomKey::parse("first-room")?);
+    let page = |seq, text: &str, origin: &TurnOrigin| -> anyhow::Result<Entry> {
+        Ok(Entry::new(Key::Unit(seq), text)?.said_by(Some(origin.clone())))
+    };
+    let (kept, lost, next) = (
+        turn_origin("one", "one:1")?,
+        turn_origin("one", "one:2")?,
+        turn_origin("two", "two:1")?,
+    );
+    let find = |origin: &TurnOrigin| {
+        let (harness, turn) = (origin.harness.clone(), origin.source_turn_id.clone());
+        let archive = &archive;
+        async move { archive.find_turn(&harness, &turn.expect("a turn ID")).await }
+    };
+    archive.save(&page(0, "first", &kept)?).await?;
+    archive.save(&page(1, "lost", &lost)?).await?;
+    let book = root.path().join("first-room");
+    tokio::fs::remove_file(book.join("unit-1")).await?;
+
+    // The Host stopped after it wrote the origin. The turn is not stored, so a retry may store it.
+    assert_eq!(find(&kept).await?, Some(0));
+    assert_eq!(find(&lost).await?, None);
+    assert_eq!(archive.next_seq().await?, 1);
+
+    // Another turn takes the place with the exact same text but no origin of its own.
+    archive.save(&Entry::new(Key::Unit(1), "lost")?).await?;
+    assert_eq!(archive.load(Key::Unit(1)).await?.origin(), None);
+    assert_eq!(find(&lost).await?, None);
+    archive.save(&page(2, "lost", &lost)?).await?;
+    archive.save(&page(3, "next", &next)?).await?;
+    assert_eq!((find(&lost).await?, find(&next).await?), (Some(2), Some(3)));
+
+    // A retry of a stored page cannot give it another speaker.
+    assert!(archive.save(&page(3, "next", &kept)?).await.is_err());
+    assert_eq!(archive.load(Key::Unit(3)).await?.origin(), Some(&next));
+
+    // The page file itself has not changed, so a Host from before provenance still reads the book.
+    let stored = tokio::fs::read_to_string(book.join("unit-3")).await?;
+    let (header, body) = stored.split_once('\n').expect("a header");
+    let (address, _, source): (String, String, Option<String>) = serde_json::from_str(header)?;
+    assert_eq!(
+        (address.as_str(), source, body),
+        ("first-room/unit-3", None, "next")
+    );
+    Ok(())
 }

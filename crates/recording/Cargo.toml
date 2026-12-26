@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+chrono.workspace = true
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 orihon = { path = "../orihon" }

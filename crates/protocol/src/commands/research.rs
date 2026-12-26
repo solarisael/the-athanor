@@ -3,7 +3,9 @@ use hearth::machines::{
     giga::GigaReviewState,
     orihon::{OrihonMode, OrihonViewMode},
 };
-use hearth_ids::{LessonTag, NonEmptyText, PositiveId, Sha256Hex, Slug};
+use hearth_ids::{
+    LessonTag, NonEmptyText, PositiveId, Rfc3339Timestamp, Sha256Hex, Slug, TurnOrigin,
+};
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
 
@@ -39,6 +41,8 @@ pub enum Command {
         book_id: Option<NonEmptyText<128>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retain: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<TurnOrigin>,
     },
     OrihonFoldView {
         budget_bytes: NonZeroU32,
@@ -127,6 +131,17 @@ pub enum OrihonRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         book_id: Option<NonEmptyText<128>>,
     },
+    /// The newest turns, oldest first, optionally from one harness or session only.
+    Recent {
+        #[serde(default)]
+        limit: Option<NonZeroU16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness: Option<Slug>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness_session_id: Option<NonEmptyText<256>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book_id: Option<NonEmptyText<128>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,11 +166,17 @@ pub enum Reply {
     },
     OrihonStatus {
         mode: OrihonMode,
+        /// When capture was last switched on. Turns finished before it were never meant for the archive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Rfc3339Timestamp>,
     },
     OrihonRecord {
         seq: u64,
         digest: Sha256Hex,
         folded_nodes: u32,
+        /// The archive already held this turn. `seq` and `digest` describe the stored page.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replayed: bool,
     },
     OrihonFoldView {
         view_mode: OrihonViewMode,
@@ -213,6 +234,10 @@ pub enum OrihonEntry {
     Unit {
         seq: u64,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<TurnOrigin>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorded_at: Option<Rfc3339Timestamp>,
     },
     Fold {
         level: u8,

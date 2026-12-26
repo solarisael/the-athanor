@@ -1,3 +1,4 @@
+//! Masks common credential formats before Orihon stores text.
 use std::sync::LazyLock;
 
 use anyhow::{Result, anyhow, bail};
@@ -7,7 +8,7 @@ const KEY: &str = r"password|passwd|secret|token|api[_-]?key|authorization|cooki
 const JSON_STRING: &str = r#""(?:\\.|[^"\\])*""#;
 const MASK: &str = "[REDACTED]";
 
-pub(super) fn redact(text: &str) -> Result<String> {
+pub fn redact(text: &str) -> Result<String> {
     redact_layer(text, 0)
 }
 

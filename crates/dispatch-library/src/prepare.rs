@@ -1,11 +1,82 @@
 //! Select the evidence source before doing any personal retrieval.
 use crate::F;
 use dispatch_context::{require_active_spirit, sql, storage};
-use hearth_ids::{RoomKey, Slug};
+use hearth_ids::{HarnessSession, RoomKey, Slug};
 use jev_client::TurnJudge;
+use orihon::Entry;
 use presence::{LessonCard, Mode, PastTurn, PresenceFrame, RecallProfile, recall::Intent};
 use protocol::{RecallHit, commands::PrepareContext};
 use std::{future::Future, num::NonZeroU16};
+
+/// What a starting session picks up, and the request for all other context inside the same budget.
+pub struct Opening {
+    pub rest: PrepareContext,
+    section: String,
+}
+
+impl Opening {
+    fn new(request: &PrepareContext, turns: Vec<Entry>) -> Self {
+        let max_bytes = usize::from(request.max_bytes.get());
+        let mut section = orihon_pickup::section(turns, (max_bytes / 2).saturating_sub(2));
+        if !section.is_empty() {
+            section.insert_str(0, "\n\n");
+        }
+        let left = u16::try_from(max_bytes - section.len()).ok();
+
+        Self {
+            rest: PrepareContext {
+                max_bytes: left.and_then(NonZeroU16::new).unwrap_or(request.max_bytes),
+                ..request.clone()
+            },
+            section,
+        }
+    }
+
+    pub fn finish(self, context: String) -> String {
+        context + &self.section
+    }
+}
+
+/// A worker has no conversation to continue, and a quiet room asked for no automatic context.
+fn caller<'a>(request: &'a PrepareContext, profile: &RecallProfile) -> Option<&'a HarnessSession> {
+    let personal = request.familiar.is_none() && profile.requested != Some(Mode::Quiet);
+
+    request.opening.as_ref().filter(|_| personal)
+}
+
+pub async fn opening(
+    pool: &sqlx::PgPool,
+    actor: &akasha::Actor,
+    request: &PrepareContext,
+    profile: &RecallProfile,
+) -> F<Opening> {
+    let Some(session) = caller(request, profile) else {
+        return Ok(Opening::new(request, Vec::new()));
+    };
+    require_active_spirit(pool, actor, false).await?;
+    let turns = orihon_pickup::postgres(pool, &actor.room, &actor.operator, Some(session))
+        .await
+        .map_err(storage)?;
+
+    Ok(Opening::new(request, turns))
+}
+
+pub async fn vault_opening(
+    archive: &orihon::FileArchive,
+    modes: &recording::ModeLog,
+    request: &PrepareContext,
+    profile: &RecallProfile,
+) -> F<Opening> {
+    let Some(session) = caller(request, profile) else {
+        return Ok(Opening::new(request, Vec::new()));
+    };
+    let mode = modes.lock().await.map_err(storage)?.mode();
+    let turns = orihon_pickup::vault(archive, mode, session)
+        .await
+        .map_err(storage)?;
+
+    Ok(Opening::new(request, turns))
+}
 
 pub async fn context<'a, 'j, FL, FR, FP>(
     room: &RoomKey,

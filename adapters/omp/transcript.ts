@@ -1,17 +1,16 @@
 import type { AgentEndEvent, ExtensionContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import type { PanelState } from "../core/src/mirrors.ts";
+import { printable, redact } from "../core/src/turns.ts";
 
 export type Message = AgentEndEvent["messages"][number];
 
+type Assistant = Extract<Message, { role: "assistant" }>;
+
 /** Prompts and their answers, with the messages that open and close them in OMP's context. */
-export type Exchange = { said: string[]; first: string; last: string; whole: boolean };
-
-const cutMark = "\n[shortened]";
-
-export function redact(text: string, token: string) {
-  return text.replaceAll(token, "[redacted]");
-}
+export type Exchange = {
+  id: string; assistant: Assistant; said: string[]; first: string; last: string; whole: boolean; interrupted: boolean;
+};
 
 export function promptQuery(prompt: string, token: string) {
   const text = printable(redact(prompt, token)).trim();
@@ -44,15 +43,57 @@ export function finalAnswer(messages: readonly Message[]) {
   return last && answer(last);
 }
 
-/** Everything through the last completed answer. A later failure or interruption stays out. */
-export function exchange(entries: readonly SessionEntry[]): Exchange | undefined {
+/** On a provider error, keep narration since the last answer. A retry inside the run can still finish normally. */
+function narrationStart(entries: readonly SessionEntry[], from: number, end: number) {
+  let interrupted = false;
+  for (let i = end - 1; i >= from; i--) {
+    const entry = entries[i];
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    if (!interrupted) {
+      if (entry.message.stopReason !== "error") return end;
+      interrupted = true;
+    } else if (answer(entry.message)) return i + 1;
+  }
+  return interrupted ? from : end;
+}
+
+/** A manual retry continues after a provider error without adding another prompt. */
+function followsError(entries: readonly SessionEntry[], from: number) {
+  for (let i = from - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type === "message" && entry.message.role === "assistant") return entry.message.stopReason === "error";
+  }
+  return false;
+}
+
+export function finishedAt(message: Message) {
+  return message.role === "assistant" ? message.completedAt ?? message.timestamp : message.timestamp;
+}
+
+/** Only an answer ends an exchange. A prompt can precede the switch that enables capture. */
+function captureStart(entries: readonly SessionEntry[], from: number, end: number, since: number) {
+  for (let i = end - 1; i >= from; i--) {
+    const entry = entries[i];
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    const message = entry.message;
+    if (finishedAt(message) <= since && (message.stopReason === "error" || answer(message))) return i + 1;
+  }
+  return from;
+}
+
+/** One page: everything through the last completed answer, or through the provider error that ended the run. */
+export function exchange(entries: readonly SessionEntry[], from: number, end: number, since?: string): Exchange | undefined {
+  if (since) from = captureStart(entries, from, end, Date.parse(since));
+  const narrate = narrationStart(entries, from, end);
   const said: string[] = [];
   let first: string | undefined;
+  let retry: boolean | undefined;
   let whole = true;
   let found: Exchange | undefined;
   let completed = 0;
 
-  for (const entry of entries) {
+  for (let i = from; i < end; i++) {
+    const entry = entries[i];
     const asked = prompt(entry);
 
     if (asked) {
@@ -60,64 +101,29 @@ export function exchange(entries: readonly SessionEntry[]): Exchange | undefined
       said.push(`User: ${asked}`);
       continue;
     }
-    if (!first || entry.type !== "message" || entry.message.role !== "assistant") continue;
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
 
-    const { stopReason, content } = entry.message;
-    const answered = answer(entry.message);
+    const assistant = entry.message;
+    if (!first) {
+      retry ??= followsError(entries, from);
+      if (!retry) continue;
+      first = messageKey(assistant);
+    }
+    const interrupted = i >= narrate && assistant.stopReason === "error";
+    const answered = answer(assistant);
+    const text = answered ?? (i >= narrate && assistant.stopReason !== "aborted" ? spoken(assistant.content) : "");
 
-    if (answered) {
-      said.push(`Assistant: ${answered}`);
+    if (text) said.push(`Assistant: ${text}`);
+    if (answered || (interrupted && said.length)) {
       completed = said.length;
-      found = { said, first, last: messageKey(entry.message), whole };
-    } else if ((stopReason === "error" || stopReason === "aborted") && spoken(content)) {
+      found = { id: entry.id, assistant, said, first, last: messageKey(assistant), whole: whole && !interrupted, interrupted };
+    } else if ((assistant.stopReason === "error" || assistant.stopReason === "aborted") && spoken(assistant.content)) {
       whole = false;
     }
   }
 
   said.length = completed;
   return found;
-}
-
-/**
- * Shares `budget` characters so that short texts stay whole. Only ends are cut: a secret that
- * loses its beginning would also lose the marker that the archive redacts it by.
- */
-export function fit(texts: readonly string[], budget: number, separator = ""): string[] {
-  if (!texts.length || budget <= 0) return [];
-
-  // When even the cut marks would overflow, prefer complete recent messages.
-  let start = 0;
-
-  if (texts.length * (cutMark.length + separator.length) > budget + separator.length) {
-    start = texts.length - 1;
-    let remaining = budget - texts[start].length;
-
-    while (start > 0 && remaining >= texts[start - 1].length + separator.length) {
-      remaining -= texts[--start].length + separator.length;
-    }
-  }
-
-  const fitted = texts.slice(start);
-  const shortestFirst = [...fitted.keys()].sort((a, b) => fitted[a].length - fitted[b].length);
-  let left = budget - (fitted.length - 1) * separator.length;
-
-  for (const [done, index] of shortestFirst.entries()) {
-    const share = Math.floor(left / (fitted.length - done));
-
-    if (fitted[index].length > share) {
-      const marker = share >= cutMark.length ? cutMark : "";
-      fitted[index] = fitted[index].slice(0, share - marker.length).replace(/[\uD800-\uDBFF]$/, "") + marker;
-    }
-
-    left -= fitted[index].length;
-  }
-
-  return fitted;
-}
-
-/** The Host refuses control characters and lone surrogates. */
-export function printable(text: string) {
-  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cs}]/gu, "\ufffd");
 }
 
 /** Text that came with a tool call is narration, not an answer. */

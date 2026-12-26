@@ -4,6 +4,8 @@ import { parseTool } from "../../core/src/catalog.ts";
 import { HostClient } from "../../core/src/client.ts";
 import { resolveEnv } from "../../core/src/env.ts";
 import { slug } from "../../core/src/inputs.ts";
+import type { HarnessSession } from "../../core/src/turns.ts";
+import { record } from "./recorder.ts";
 import { latestPrompt, userRequest } from "./transcript.ts";
 
 const event = z.object({
@@ -12,6 +14,8 @@ const event = z.object({
   rootConversationId: z.string().optional(),
   invocationNum: z.int().nonnegative().default(0),
   transcriptPath: z.string().optional(),
+  terminationReason: z.string().default("NO_TOOL_CALL"),
+  artifactDirectoryPath: z.string().optional(),
   lastUserInput: z.string().optional(),
 });
 
@@ -23,11 +27,11 @@ type Output = {
 
 const contextBytes = 4096;
 
-// Redact before clipping: a clipped bearer or credential URL is still sensitive.
+// Redact before clipping. Short markers keep the Host's pickup inside its byte budget.
 function redact(text: string, token: string): string {
   return text.replaceAll(token, "[REDACTED]")
-    .replace(/(?:postgres(?:ql)?|nats|rediss?):\/\/\S+|https?:\/\/[^/\s]+@\S+/gi, "[REDACTED]")
-    .replace(/\b(?:bearer\s+|(?:[\w-]*(?:token|password|secret|api[_-]?key)|authorization)["']?\s*[:=]\s*)[^\n]*/gi, "[REDACTED]");
+    .replace(/(?:postgres(?:ql)?|nats|rediss?):\/\/\S+|https?:\/\/[^/\s]+@\S+/gi, "[...]")
+    .replace(/\b(?:bearer\s+|(?:[\w-]*(?:token|password|secret|api[_-]?key)|authorization)["']?\s*[:=]\s*)[^\n]*/gi, "[...]");
 }
 
 function bounded(text: string, bytes: number): string {
@@ -41,12 +45,9 @@ function bounded(text: string, bytes: number): string {
 
 async function queryFor(input: Hook): Promise<string> {
   if (input.hookEventName === "SessionStart") return "Session start";
-  if (input.hookEventName === "PreInvocation" && input.lastUserInput?.trim()) {
-    return userRequest(input.lastUserInput);
-  }
-  if (!input.transcriptPath) return "";
+  if (input.lastUserInput?.trim()) return userRequest(input.lastUserInput);
 
-  return latestPrompt(input.transcriptPath, input.hookEventName === "Stop");
+  return input.transcriptPath ? latestPrompt(input.transcriptPath) : "";
 }
 
 export function evidenceOnly(prepared: string): string {
@@ -55,9 +56,13 @@ export function evidenceOnly(prepared: string): string {
   return start >= 0 ? prepared.slice(start) : "";
 }
 
-async function contextFor(host: HostClient, opening: boolean, query: string, token: string): Promise<string> {
+async function contextFor(host: HostClient, input: Hook, opening: HarnessSession | undefined, token: string) {
+  const query = bounded(redact(await queryFor(input), token), 512).trim();
+
+  if (!query) return "";
+
   const project = slug.safeParse(process.env.ATHANOR_PROJECT?.trim()).data;
-  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes, project }));
+  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes, project, opening }));
 
   if (response.type !== "context_prepared") throw new Error("Expected House context");
 
@@ -78,21 +83,27 @@ async function handleHook(raw: unknown): Promise<Output> {
 
     const room = process.argv[2];
     const config = resolveEnv(room ? { ...process.env, ATHANOR_ROOM: room } : process.env);
-    const query = bounded(redact(await queryFor(input), config.token), 512).trim();
-
-    if (!query) return output;
-
-    const host = new HostClient(config);
+    const session = { harness: "antigravity", harness_session_id: input.conversationId };
+    const host = new HostClient(config, stop ? { timeoutMs: 5000 } : undefined);
+    // Catch-up shares one deadline across all writes, including slow Vault syncs.
+    const deadline = stop ? setTimeout(() => host.close(), 20_000) : undefined;
     try {
-      const text = await contextFor(host, input.hookEventName === "SessionStart", query, config.token);
+      if (stop) {
+        await record(host, session, input, config.token);
+        return output;
+      }
+
+      const opening = input.hookEventName === "SessionStart" ? session : undefined;
+      const text = await contextFor(host, input, opening, config.token);
       const systemMessage = bounded(text, contextBytes);
 
       if (systemMessage) output.injectSteps = [{ systemMessage: { systemMessage } }];
     } finally {
+      clearTimeout(deadline);
       host.close();
     }
   } catch {
-    console.error("Antigravity hook degraded: House context unavailable.");
+    console.error(stop ? "Antigravity hook degraded: archive unavailable." : "Antigravity hook degraded: House context unavailable.");
   }
 
   return output;

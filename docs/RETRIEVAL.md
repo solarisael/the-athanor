@@ -69,13 +69,17 @@ If the endpoint fails, Recall falls back to words and `remember` still saves the
 
 The main agent's context holds up to five Recall hits and up to four excerpts from the Orihon archive. OMP searches with the first 512 characters of the prompt. Short replies such as "ok" or "thanks" do not search. Call `recall` yourself when an answer depends on older facts.
 
-`prepare_context` accepts optional `familiar` and `project` fields. With `familiar`, it returns lessons and never personal memories or past turns.
+`prepare_context` accepts optional `familiar`, `project` and `opening` fields. With `familiar`, it returns lessons and never personal memories or past turns.
+
+`opening` names the harness and session that is starting. With room in the budget, the reply ends with `## Picked up from other sessions`. The House looks back up to 256 pages for at most six attributed turns from the last 24 hours, newer than the latest paper boat. It stops at this session's first eligible turn on the way back. A late arrival can appear even if it was said earlier. A large import can put a live turn beyond the scan. The excerpts use at most half of `max_bytes`, with the largest share for the newest turn.
+
+Antigravity sends `opening` when a conversation starts. OMP sends it with the first prompt after a session opens, resumes or switches, unless it already has a folded history to show. Later prompts do not request another pickup. Turning recording `off` stops pickup but not ordinary context requests: the start of the prompt still goes to your House.
 
 ### Recall mode
 
 Read the room's mode with `recall_policy` and change it with `set_recall_policy`. The modes are `auto`, `conversation`, `work`, `mixed` and `quiet`.
 
-Only `quiet` changes what the room receives. It stops automatic Recall, archive excerpts, familiar lessons and OMP lesson checks. The other modes currently change only the label in prepared context. Manual `recall` works the same in every mode.
+Only `quiet` changes what the room receives. It stops automatic Recall, archive excerpts, turns from other sessions, familiar lessons and OMP lesson checks. The other modes currently change only the label in prepared context. Manual `recall` works the same in every mode.
 
 ## Save and correct memories
 
@@ -136,7 +140,7 @@ You can also select by `id` or by `subject`, with an optional name. `canon_read`
 
 ## Search past conversation
 
-Orihon archives OMP conversation when the room turns it on. It works in PostgreSQL and Vault.
+Orihon archives OMP and Antigravity conversation when the room turns it on. It works in PostgreSQL and Vault.
 
 | Command | Effect |
 |---|---|
@@ -155,8 +159,13 @@ The `orihon` tool reads the archive in every mode:
 | `range` | `start`, optional `limit` (default 64) | Original turns, after masking |
 | `view` | Optional `start` and `end` | The widest folds, with originals where no fold exists |
 | `unfold` | `level` and `first` | The two folds or the original turn inside one fold |
+| `recent` | Optional `limit` (default 10), `harness` and `harness_session_id` | The newest turns of the room, one harness or one session, from the newest 256 |
 
-A `range` or `view` page also ends near 512 KiB. When `next` is set, continue with it as `start`. An archived turn shows what was said, not what is true.
+A turn's `origin` names the harness and session and, when known, the source turn, model and time it was said. Short tags show only the last eight ASCII letters or digits of a session ID; they can coincide or be absent. Use the full ID for filtering. Older turns, clients that send no origin and legacy records with unusable metadata can leave a turn unattributed. `recorded_at` is when the House stored the turn, when the date fits years 1 through 9999.
+
+`wake` also returns `recent`: excerpts of the turns that a starting session would pick up.
+
+A `range`, `view` or `recent` page also ends near 512 KiB. When `next` is set, continue with it as `start`. An archived turn shows what was said, not what is true.
 
 ## Consult the Cabinet
 

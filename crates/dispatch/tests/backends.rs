@@ -119,17 +119,16 @@ async fn vault_reads_only_the_bound_archive_not_its_mode_log() -> Result<()> {
     FileArchive::new(dir.path(), &room)
         .save(&Entry::new(Key::Unit(0), "north page")?)
         .await?;
-    assert_eq!(
-        house.execute(&read).await?,
-        R::Research(Reply::OrihonRead {
-            entries: vec![OrihonEntry::Unit {
-                seq: 0,
-                text: "north page".into()
-            }],
-            end: 1,
-            next: None
-        })
-    );
+    let R::Research(Reply::OrihonRead {
+        entries, end: 1, ..
+    }) = house.execute(&read).await?
+    else {
+        bail!("missing page")
+    };
+    assert!(matches!(
+        entries.as_slice(),
+        [OrihonEntry::Unit { seq: 0, text, origin: None, recorded_at: Some(_) }] if text == "north page"
+    ));
     Ok(())
 }
 #[tokio::test]
@@ -433,7 +432,10 @@ async fn amendments_reach_recall_and_bounded_context(pool: PgPool) -> Result<()>
         bail!("missing context")
     };
     assert!(text.len() <= 512);
-    assert!(text.contains("Correction: 灯 now dark until dawn | Correction: Lens replaced"), "{text}");
+    assert!(
+        text.contains("Correction: 灯 now dark until dawn | Correction: Lens replaced"),
+        "{text}"
+    );
     assert!(text.contains("beacon lit"));
     Ok(())
 }

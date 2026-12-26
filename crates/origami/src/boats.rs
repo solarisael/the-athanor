@@ -153,6 +153,19 @@ impl Room<'_> {
         Ok(boat)
     }
 
+    /// When the boat that `wake` returns was written.
+    pub async fn boated_at(&self, operator: &OperatorKey) -> Result<Option<DateTime<Utc>>> {
+        Ok(sqlx::query_scalar(
+            "SELECT memory_created_at FROM active_boats
+             WHERE room=$1 AND (operator_key IS NULL OR scope='company' OR operator_key=$2)
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(self.key.as_str())
+        .bind(operator.as_str())
+        .fetch_optional(self.pool)
+        .await?)
+    }
+
     /// This room's memories the operator may recall that are newer than the boat `wake`
     /// returns. Recall also reaches the House commons; a room's tail does not.
     /// Needs Akasha's `akasha_recallable` in the database; installing Origami does not.

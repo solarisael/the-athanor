@@ -120,6 +120,38 @@ test("only Authorization carries the bearer; early and skipped deltas invalidate
   }
 });
 
+test("a second reply after a multi-read frame survives a nested wait and an immediate close", async () => {
+  const peer = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return Response.json({ type: "health", host_api: 3, schema_version: 1, rooms: 1, mode: "vault" });
+    },
+    websocket: {
+      message(ws, data) {
+        const { meta, command } = clientEnvelope.parse(JSON.parse(data.toString()));
+        const read = command.type === "research" && command.action === "orihon_read";
+        const body = read ? {
+          kind: "response", type: "research", action: "orihon_read", end: 16, next: null,
+          entries: Array.from({ length: 16 }, (_, seq) => ({ kind: "unit", seq, text: "a".repeat(65_536) })),
+        } : { kind: "response", type: "research", action: "orihon_status", mode: "log" };
+        ws.send(JSON.stringify({ version: 1, correlation_id: null, request_id: meta.request_id, body }));
+        if (!read) ws.close();
+      },
+    },
+  });
+  const client = new HostClient({ url: peer.url.href, room: "study", operator: "reader", token: crypto.randomUUID() });
+
+  try {
+    await client.request({ type: "research", action: "orihon_read", mode: "range", start: 0 });
+    // Bun's promise matcher pumps the event loop synchronously.
+    await expect(client.request({ type: "research", action: "orihon_status" })).resolves.toMatchObject({ mode: "log" });
+  } finally {
+    client.close();
+    await peer.stop(true);
+  }
+});
+
 test("sandbox Host: typed HTTP routes, recall snapshot, live delta and unsubscribe", async () => {
   const { SANDBOX_URL, SANDBOX_TOKEN, SANDBOX_MODE } = process.env;
 

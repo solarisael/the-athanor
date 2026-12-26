@@ -1,4 +1,5 @@
 //! Orihon recording settings. Mode history never occupies conversation coordinates.
+use chrono::{DateTime, Utc};
 use hearth::{
     StateAtom, Transition,
     machines::orihon::{OrihonMode as Mode, OrihonModeEvent as Event, step_mode},
@@ -46,18 +47,50 @@ async fn lock_book(db: &mut sqlx::PgConnection, room: &RoomKey) -> Result<(), Er
     Ok(())
 }
 
+const MODE: &str =
+    "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='orihon_mode'";
+
 pub async fn current(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     room: &RoomKey,
 ) -> Result<Mode, Error> {
     lock_book(tx, room).await?;
-    let stored: Option<String> = sqlx::query_scalar(
-        "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='orihon_mode'",
+    let stored: Option<String> = sqlx::query_scalar(MODE)
+        .bind(room.as_str())
+        .fetch_optional(&mut **tx)
+        .await?;
+    parse(stored)
+}
+
+fn parse(stored: Option<String>) -> Result<Mode, Error> {
+    Mode::parse(stored.as_deref().unwrap_or(Mode::Off.as_str())).ok_or(Error::InvalidState)
+}
+
+/// When capture was last switched on, or nothing while it is off. A room switched on by an older
+/// Host reports its last mode change instead.
+pub async fn since(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    room: &RoomKey,
+) -> Result<Option<DateTime<Utc>>, Error> {
+    let stored: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        "SELECT CASE WHEN value_json->>'mode' <> 'off'
+             THEN coalesce((value_json->>'since')::timestamptz, updated_at) END
+         FROM room_settings WHERE room=$1 AND key='orihon_mode'",
     )
     .bind(room.as_str())
     .fetch_optional(&mut **tx)
     .await?;
-    Mode::parse(stored.as_deref().unwrap_or(Mode::Off.as_str())).ok_or(Error::InvalidState)
+
+    Ok(stored.flatten())
+}
+
+/// The mode without the recording lock, for readers that never write the archive.
+pub async fn mode_pg(pool: &sqlx::PgPool, room: &RoomKey) -> Result<Mode, Error> {
+    let stored: Option<String> = sqlx::query_scalar(MODE)
+        .bind(room.as_str())
+        .fetch_optional(pool)
+        .await?;
+    parse(stored)
 }
 
 async fn backfill(mode: Mode, archive: &impl Archive) -> Result<(), Error> {
@@ -82,8 +115,12 @@ pub async fn postgres(
 
     sqlx::query(
         "INSERT INTO room_settings(room,key,value_json)
-         VALUES($1,'orihon_mode',jsonb_build_object('mode',$2::text,'start_seq',$3::bigint))
-         ON CONFLICT (room,key) DO UPDATE SET updated_at=clock_timestamp(), value_json=excluded.value_json",
+         VALUES($1,'orihon_mode',jsonb_build_object(
+             'mode',$2::text,'start_seq',$3::bigint,'since',clock_timestamp()))
+         ON CONFLICT (room,key) DO UPDATE SET updated_at=clock_timestamp(),
+             value_json=excluded.value_json || CASE WHEN room_settings.value_json->>'mode'='off'
+                 THEN '{}' ELSE jsonb_build_object('since', coalesce(
+                     room_settings.value_json->'since', to_jsonb(room_settings.updated_at))) END",
     )
     .bind(room.as_str())
     .bind(mode.as_str())
@@ -113,6 +150,23 @@ pub struct LockedMode<'a> {
 impl LockedMode<'_> {
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+}
+
+impl ModeLog {
+    /// When capture was last switched on, from the time each mode change was stored.
+    pub async fn since(&self, locked: &LockedMode<'_>) -> Result<Option<DateTime<Utc>>, Error> {
+        let mut since = None;
+
+        for seq in (0..locked.next).rev() {
+            let change = self.archive.load(Key::Unit(seq)).await?;
+
+            if change.text() == Mode::Off.as_str() {
+                break;
+            }
+            since = change.recorded_at();
+        }
+        Ok(since)
     }
 }
 

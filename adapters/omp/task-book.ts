@@ -1,8 +1,9 @@
 import type { ExtensionContext, TurnEndEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { text } from "../core/src/inputs.ts";
-import { foldWindow, markOf, maxUnitLength, taskFoldThreshold, taskKey, turnEntry, type Fold, type House, type TurnMark } from "./orihon.ts";
-import { fit, printable, redact, spoken, type Message } from "./transcript.ts";
+import { fit, maxTurnLength, printable, redact } from "../core/src/turns.ts";
+import { foldWindow, markOf, taskFoldThreshold, taskKey, turnEntry, turnOrigin, type Fold, type House, type TurnMark } from "./orihon.ts";
+import { spoken, type Message } from "./transcript.ts";
 
 // OMP reloads the extension's whole module graph per child, not just the factory.
 const claimsKey = Symbol.for("athanor.omp.task-books");
@@ -35,6 +36,7 @@ function* units(branch: readonly SessionEntry[], start: number): Generator<Unit>
       batch = { id: entry.id, assistant: message, results: [], prompt };
     } else if (message.role === "toolResult" && batch && calls.delete(message.toolCallId)) {
       batch.results.push(message);
+      batch.id = entry.id;
     }
     if (batch && !calls.size) {
       yield batch;
@@ -55,7 +57,7 @@ function render({ assistant, results, prompt }: Unit, token: string) {
     lines.push(`Result ${result.toolName} (${result.toolCallId}): ${spoken(result.content)}`);
   }
   const safe = lines.map(line => printable(redact(line, token)));
-  const fitted = fit(safe, maxUnitLength, "\n\n");
+  const fitted = fit(safe, maxTurnLength, "\n\n");
   return {
     text: fitted.join("\n\n"),
     whole: fitted.length === safe.length && fitted.every((line, i) => line === safe[i]),
@@ -167,12 +169,14 @@ export class TaskBook {
             pendingFrom = unit.id;
             const { text, whole } = render(unit, this.house.config.token);
             if (!text) continue;
-            const reply = await this.house.request("orihon_record", { book_id: this.id, text });
+            const last = unit.results.at(-1) ?? unit.assistant;
+            const origin = turnOrigin(this.#sessionId, unit, this.house.config.token, last);
+            const reply = await this.house.request("orihon_record", { book_id: this.id, text, origin });
             if (!this.#live()) return;
             if (reply.type !== "research" || reply.action !== "orihon_record") throw new Error("Unexpected task receipt");
             this.#through = unit.id;
             this.#mark({ archived: {
-              seq: reply.seq, whole, first: taskKey(unit.assistant), last: taskKey(unit.results.at(-1) ?? unit.assistant),
+              seq: reply.seq, whole, first: taskKey(unit.assistant), last: taskKey(last),
             } });
             pendingFrom = undefined;
             refresh = true;

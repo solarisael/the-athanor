@@ -50,6 +50,20 @@ BEGIN
         SELECT FROM orihon_units WHERE room = 'study' AND unit_seq = 2 AND created_at = '2026-04-01 00:03Z'
     ) THEN RAISE EXCEPTION 'Orihon unit order, semantic UTF-8 spans or record timestamp changed'; END IF;
 
+    IF (SELECT array_agg((harness, harness_session_id, source_turn_id, said_at)::text ORDER BY unit_seq)
+        FROM orihon_units WHERE room = 'study')
+        IS DISTINCT FROM (SELECT array_agg(('omp', 'session-03', turn, said::timestamptz)::text ORDER BY turn_no)
+        FROM (VALUES (0, 'session-03:page-03', '2026-04-01 00:00Z'),
+                     (1, 'session-03:tool-03:legacy-1', '2026-04-01 00:02Z'),
+                     (2, 'session-03:tool-03:legacy-2', '2026-04-01 00:02Z')) AS expected(turn_no, turn, said))
+    THEN RAISE EXCEPTION 'Orihon turn lost its harness, session, source or original time'; END IF;
+
+    IF (SELECT array_agg(source_turn_id ORDER BY unit_seq) FROM orihon_units WHERE room = 'garden')
+        IS DISTINCT FROM ARRAY[NULL, NULL, NULL, NULL, 'a:b:c:legacy-4', 'a:b:c:legacy-5', 'a:b', 'a:b:legacy-6:legacy-7']
+        OR EXISTS (SELECT FROM orihon_units WHERE room = 'garden' AND unit_seq < 4
+                   AND num_nonnulls(harness, harness_session_id, said_at) > 0)
+    THEN RAISE EXCEPTION 'Legacy source identities collided or unrepresentable origins entered the archive'; END IF;
+
     IF NOT EXISTS (
         SELECT FROM orihon_nodes WHERE room = 'study' AND level = 1 AND start_seq = 0 AND end_seq = 1
           AND summary = 'Check the tide. Maré' AND created_at = '2026-04-01 00:06Z'

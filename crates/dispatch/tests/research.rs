@@ -53,7 +53,16 @@ fn frame(room: &str, mut command: Value) -> Result<ClientEnvelope> {
 
 async fn run(house: &HouseBackend, room: &str, command: Value) -> Result<Reply> {
     match house.execute(&frame(room, command)?).await? {
-        ServerResponse::Research(reply) => Ok(reply),
+        ServerResponse::Research(mut reply) => {
+            if let Reply::OrihonRead { entries, .. } = &mut reply {
+                for entry in entries {
+                    if let OrihonEntry::Unit { recorded_at, .. } = entry {
+                        recorded_at.take().context("undated original")?;
+                    }
+                }
+            }
+            Ok(reply)
+        }
         other => bail!("unexpected response {other:?}"),
     }
 }
@@ -128,6 +137,8 @@ fn unit(seq: u64, text: &str) -> OrihonEntry {
     OrihonEntry::Unit {
         seq,
         text: text.into(),
+        origin: None,
+        recorded_at: None,
     }
 }
 

@@ -1,7 +1,7 @@
 //! Edge-validated value types: digests, UUIDs, bounded text, timestamps, dates, elevation, and scope.
 
 use crate::DomainError;
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -235,6 +235,11 @@ impl Rfc3339Timestamp {
             return Err(DomainError::InvalidTimestamp);
         }
         Ok(Self(dt))
+    }
+
+    /// PostgreSQL rounds finer timestamps, which can carry the last instant of year 9999 into 10000.
+    pub fn truncate_to_micros(self) -> Self {
+        Self(self.0.trunc_subsecs(6))
     }
 
     pub const fn as_utc(self) -> DateTime<Utc> {

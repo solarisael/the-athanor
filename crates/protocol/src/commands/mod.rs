@@ -14,7 +14,7 @@ pub mod runtime;
 
 use crate::SubscriptionTopic;
 use hearth::machines::{docket::AcceptanceVerdict, spells::VerifierStatus};
-use hearth_ids::{NonEmptyText, PositiveId, Slug};
+use hearth_ids::{HarnessSession, NonEmptyText, PositiveId, Slug};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 
@@ -70,6 +70,9 @@ pub struct PrepareContext {
     pub familiar: Option<NonEmptyText<128>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<Slug>,
+    /// The session that starts with this prompt. It picks up what the room's other sessions said last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<HarnessSession>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

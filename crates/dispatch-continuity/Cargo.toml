@@ -9,9 +9,11 @@ hearth = { path = "../hearth" }
 anamnesis = { path = "../anamnesis" }
 chrono.workspace = true
 dispatch-context = { path = "../dispatch-context" }
+dispatch-library = { path = "../dispatch-library" }
 hearth-ids = { path = "../hearth-ids" }
 memory-threads = { path = "../memory-threads" }
 origami = { path = "../origami" }
+orihon-pickup = { path = "../orihon-pickup" }
 presence = { path = "../presence" }
 protocol = { path = "../protocol" }
 sqlx.workspace = true

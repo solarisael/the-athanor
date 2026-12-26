@@ -1,9 +1,9 @@
 import { dirname } from "node:path";
 import type { ExtensionContext, ToolCallEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { HostFailure } from "../core/src/client.ts";
+import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
 import { absolutePath, commandDirectory, namedPath, ProjectFinder } from "./project.ts";
-import { printable, redact } from "./transcript.ts";
 
 const maxTextLength = 65_536;
 const maxPathLength = 512;

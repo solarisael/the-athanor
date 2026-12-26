@@ -1,13 +1,12 @@
 import { z } from "zod/v4";
 import {
   castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonFamily, lessonTag, lessonTrigger,
-  operator, orihonMode, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, urgency, uuid,
-  verdict,
+  operator, orihonMode, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, timestamp, turnOrigin, urgency,
+  uuid, verdict,
 } from "./inputs.ts";
 
 const integer = z.int();
 const count = integer.nonnegative();
-const timestamp = z.iso.datetime({ offset: true });
 
 const anamnesisEntry = z.strictObject({
   id: positiveId,
@@ -65,7 +64,9 @@ const lesson = z.strictObject({
 
 const orihonSpan = { level: count.max(255), first: count, last: count };
 const orihonEntry = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("unit"), seq: count, text: z.string() }),
+  z.strictObject({
+    kind: z.literal("unit"), seq: count, text: z.string(), origin: turnOrigin.optional(), recorded_at: timestamp.optional(),
+  }),
   z.strictObject({ kind: z.literal("fold"), ...orihonSpan, text: z.string() }),
 ]);
 
@@ -133,7 +134,7 @@ function continuity<Tag extends z.ZodRawShape>(tag: Tag) {
       unboated: z.strictObject({
         id: positiveId, title: z.string(), event_date: calendarDate.nullable(), created_at: timestamp,
       }).array(),
-      unboated_truncated: z.boolean(),
+      unboated_truncated: z.boolean(), recent: orihonEntry.array().default([]),
     }),
     z.strictObject({ ...tag, type, action: z.literal("sleep"), memory_id: positiveId, outbox_id: positiveId, source_path: z.string() }),
   ]);
@@ -230,8 +231,11 @@ function research<Tag extends z.ZodRawShape>(tag: Tag) {
       ...tag, type, action: z.literal("orihon_read"), end: count, next: count.nullable(),
       entries: orihonEntry.array(),
     }),
-    z.strictObject({ ...tag, type, action: z.literal("orihon_status"), mode: orihonMode }),
-    z.strictObject({ ...tag, type, action: z.literal("orihon_record"), seq: count, digest: sha256, folded_nodes: z.uint32() }),
+    z.strictObject({ ...tag, type, action: z.literal("orihon_status"), mode: orihonMode, since: timestamp.optional() }),
+    z.strictObject({
+      ...tag, type, action: z.literal("orihon_record"), seq: count, digest: sha256, folded_nodes: z.uint32(),
+      replayed: z.literal(true).optional(),
+    }),
     z.strictObject({
       ...tag, type, action: z.literal("orihon_fold_view"), view_mode: z.enum(["growing", "compacting"]),
       end: count, cut: count, prefix: z.string(), tail: orihonEntry.array(),

@@ -2,6 +2,8 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
+use hearth_ids::TurnOrigin;
 use orihon::{Archive, Key};
 use vault_documents::text;
 
@@ -38,6 +40,8 @@ pub struct Hit {
     pub excerpt: String,
     /// The share of query words found, from 0 to 1, plus up to 0.2 for recency.
     pub score: f64,
+    pub origin: Option<TurnOrigin>,
+    pub recorded_at: Option<DateTime<Utc>>,
 }
 
 /// The best matches among the newest `SEARCH_WINDOW` turns, best first.
@@ -73,6 +77,8 @@ pub async fn search_through(
                 seq,
                 excerpt: String::new(),
                 score: shared as f64 / terms.len() as f64 + RECENCY * recency,
+                origin: None,
+                recorded_at: None,
             });
         }
     }
@@ -83,6 +89,8 @@ pub async fn search_through(
     for hit in &mut hits {
         let unit = archive.load(Key::Unit(hit.seq)).await?;
         hit.excerpt = text::excerpt(unit.text(), &terms);
+        hit.origin = unit.origin().cloned();
+        hit.recorded_at = unit.recorded_at();
     }
 
     Ok(hits)

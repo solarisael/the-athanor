@@ -6,13 +6,14 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+chrono.workspace = true
 hearth = { path = "../hearth" }
+hearth-ids = { path = "../hearth-ids" }
 orihon = { path = "../orihon" }
 sqlx.workspace = true
 thiserror = "2"
 vault-documents = { path = "../vault-documents" }
 
 [dev-dependencies]
-hearth-ids = { path = "../hearth-ids" }
 tempfile = "3"
 tokio.workspace = true

@@ -8,6 +8,7 @@ pub use book::vault;
 
 use dispatch_context::{Context, storage};
 use familiar_continuity::Error as FamiliarError;
+use orihon_fold::Turn;
 use protocol::{
     Failure,
     commands::research::{Command, OrihonRead, Reply},
@@ -19,7 +20,8 @@ fn read_book_id(read: &OrihonRead) -> Option<&str> {
         OrihonRead::Search { book_id, .. }
         | OrihonRead::Range { book_id, .. }
         | OrihonRead::Unfold { book_id, .. }
-        | OrihonRead::View { book_id, .. } => book_id.as_ref().map(|b| b.as_str()),
+        | OrihonRead::View { book_id, .. }
+        | OrihonRead::Recent { book_id, .. } => book_id.as_ref().map(|b| b.as_str()),
     }
 }
 
@@ -56,7 +58,14 @@ pub async fn execute(
             text,
             book_id: Some(book_id),
             retain,
-        } => book::record_task(ctx.pool, room, book_id.as_str(), text.as_str(), *retain).await,
+            origin,
+        } => {
+            let turn = Turn {
+                text: text.as_str(),
+                origin: origin.as_ref(),
+            };
+            book::record_task(ctx.pool, room, book_id.as_str(), turn, *retain).await
+        }
         Command::OrihonFoldView {
             budget_bytes,
             target_bytes,
@@ -73,12 +82,13 @@ pub async fn execute(
             )
             .await
         }
-        Command::OrihonStatus {}
-        | Command::OrihonRecord { .. }
-        | Command::OrihonFoldView { .. } => {
-            let mode = recording::current(fence, room)
-                .await
-                .map_err(storage)?;
+        Command::OrihonStatus {} => {
+            let mode = recording::current(fence, room).await.map_err(storage)?;
+            let since = recording::since(fence, room).await.map_err(storage)?;
+            book::status(mode, since)
+        }
+        Command::OrihonRecord { .. } | Command::OrihonFoldView { .. } => {
+            let mode = recording::current(fence, room).await.map_err(storage)?;
             book::execute(&orihon::PgArchive::new(ctx.pool, room), room, mode, command).await
         }
         Command::TaskOrihonSweep {} => {

@@ -124,7 +124,15 @@ test("lesson reads and edits require the rule and authority fields even when nul
 
 test("Orihon and lesson evaluation replies refuse unknown states and stray fields", () => {
     const record = { type: "research", action: "orihon_record", seq: 0, digest: "c".repeat(64), folded_nodes: 0 } as const;
-    const status = { type: "research", action: "orihon_status", mode: "fold" } as const;
+    const origin = {
+        harness: "omp", harness_session_id: "s", source_turn_id: "s:1", model: "m", said_at: "2026-12-26T13:55:00+00:00",
+    } as const;
+    const named = { kind: "unit", seq: 2, text: "two", origin, recorded_at: "2026-12-26T13:55:01.25+00:00" } as const;
+    const replayed = { ...record, replayed: true } as const;
+    const status = { type: "research", action: "orihon_status", mode: "fold", since: named.recorded_at } as const;
+    const wake = {
+        type: "continuity", action: "wake", boat: null, unboated: [], unboated_truncated: false, recent: [named],
+    } as const;
     const span = { level: 1, first: 0, last: 1 };
     const view = {
         type: "research", action: "orihon_fold_view", view_mode: "growing", end: 3, cut: 2, prefix: "both\n",
@@ -136,7 +144,7 @@ test("Orihon and lesson evaluation replies refuse unknown states and stray field
     } as const;
     const evaluated = { type: "commons", action: "lessons_evaluate", fired: [fire], ast_unavailable: 0 } as const;
 
-    for (const reply of [record, status, view, evaluated]) {
+    for (const reply of [record, replayed, status, view, evaluated, wake]) {
         expect(serverResponse.parse(reply) as object).toEqual(reply);
         expect(serverEnvelope.parse({ ...correlated, body: { kind: "response", ...reply } }).body as object)
             .toEqual({ kind: "response", ...reply });
@@ -144,7 +152,9 @@ test("Orihon and lesson evaluation replies refuse unknown states and stray field
 
     for (const invalid of [
         { ...record, digest: "C".repeat(64) }, { ...record, seq: -1 }, { ...record, mode: "log" },
-        { ...status, mode: "paused" }, { ...status, type: "orihon_mode_set" },
+        { ...record, replayed: false }, { ...status, mode: "paused" }, { ...status, type: "orihon_mode_set" },
+        ...[{ harness: undefined }, { harness: "OMP] [via" }, { said_at: "yesterday" }, { room: "garden" }]
+            .map(change => ({ ...wake, recent: [{ ...named, origin: { ...origin, ...change } }] })),
         { ...view, view_mode: "folded" }, { ...view, folded_spans: [{ ...span, text: "both" }] },
         { ...view, tail: [{ seq: 2, text: "two" }] },
         { ...evaluated, type: "research" }, { ...evaluated, ast_unavailable: [[4, 0]] },

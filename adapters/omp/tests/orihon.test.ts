@@ -6,8 +6,10 @@ import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensi
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { foldWindow } from "../orihon.ts";
-import { fit, type Message } from "../transcript.ts";
+import type { Message } from "../transcript.ts";
 import { parseTool } from "../../core/src/catalog.ts";
+import { fit, originTag } from "../../core/src/turns.ts";
+import { serverEnvelope } from "../../core/src/wire.ts";
 
 const entry = resolve(import.meta.dir, "../index.ts");
 const { SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_ROOM } = process.env;
@@ -20,6 +22,7 @@ const { tail_units } = foldWindow;
 // Nothing listens on port 1, so the connection is refused at once.
 const unreachable = "http://127.0.0.1:1";
 type AssistantMessage = Extract<Message, { role: "assistant" }>;
+type Timing = Pick<AssistantMessage, "timestamp" | "completedAt">;
 
 // OMP finds messages again by their timestamps, so give each one its own.
 let clock = Date.now();
@@ -35,6 +38,37 @@ afterEach(() => withOmp(newSession(), async omp => {
 
 function newSession() {
   return SessionManager.inMemory(process.cwd());
+}
+
+/** Close the real connection on the first matching reply, after the Host has committed. */
+function loseReply(which: "record" | "context" | "fold" | "status") {
+  const send = WebSocket.prototype.send;
+  const seen = new WeakSet<WebSocket>();
+  const receipts: { seq: number; digest: string; replayed?: true }[] = [];
+  let lost = false;
+  const spy = spyOn(WebSocket.prototype, "send").mockImplementation(function(this: WebSocket, data) {
+    if (!seen.has(this)) {
+      seen.add(this);
+      const receive = this.onmessage;
+      this.onmessage = event => {
+        const { body } = serverEnvelope.parse(JSON.parse(event.data));
+        if (body.kind === "response") {
+          const record = body.type === "research" && body.action === "orihon_record";
+          if (record) receipts.push(body);
+          const match = which === "record" ? record : which === "context" ? body.type === "context_prepared"
+            : body.type === "research" && body.action === (which === "fold" ? "orihon_fold_view" : "orihon_status");
+          if (match && !lost) {
+            lost = true;
+            this.close();
+            return;
+          }
+        }
+        receive?.call(this, event);
+      };
+    }
+    return send.call(this, data);
+  });
+  return { receipts, restore: () => spy.mockRestore() };
 }
 
 /** One OMP process over `session`, with the real extension, runner and Host. */
@@ -76,9 +110,10 @@ async function open(session: SessionManager, url: string, child?: string) {
   // What OMP itself rebuilds from the saved session.
   const history = () => session.buildSessionContext().messages;
 
-  function assistant(content: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"]) {
+  function assistant(content: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"], timing?: Timing) {
+    clock = Math.max(clock + 1, Date.now() + 1);
     const message: AssistantMessage = {
-      role: "assistant", content, stopReason, timestamp: ++clock,
+      role: "assistant", content, stopReason, timestamp: clock, ...timing,
       api: "anthropic-messages", provider: "anthropic", model: "lighthouse",
       usage: {
         input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -101,22 +136,36 @@ async function open(session: SessionManager, url: string, child?: string) {
 
       await command.handler(args, runner.createCommandContext());
     },
-    async use(name: string, input: Record<string, unknown>) {
+    async use(name: string, input: Record<string, unknown>, callId = crypto.randomUUID()) {
       const tool = extensions[0].tools.get(name);
 
       if (!tool) throw new Error(`Missing OMP tool: ${name}`);
 
-      return (await tool.definition.execute(crypto.randomUUID(), input, undefined, undefined, runner.createContext())).details;
+      return (await tool.definition.execute(callId, input, undefined, undefined, runner.createContext())).details;
+    },
+    async switchSession() {
+      const previousSessionFile = session.getSessionFile();
+      await session.newSession();
+      await runner.emit({ type: "session_switch", reason: "new", previousSessionFile });
+    },
+    resume: () => runner.emit({ type: "session_switch", reason: "resume", previousSessionFile: session.getSessionFile() }),
+    async fork(type: "session_switch" | "session_branch", at: string) {
+      const previousSessionFile = session.getSessionFile();
+      session.createBranchedSession(at);
+      await runner.emit({ type, reason: "fork", previousSessionFile });
     },
     async prompt(text: string) {
       const prepared = await runner.emitBeforeAgentStart(text, undefined, []);
       session.appendMessage({ role: "user", content: text, timestamp: ++clock });
+      let context = "";
 
       for (const message of prepared?.messages ?? []) {
         if (typeof message === "string") throw new Error("Expected a labelled custom message");
 
         session.appendCustomMessageEntry(message.customType, message.content, message.display, message.details, "user", ++clock);
+        if (message.customType === "athanor.context" && typeof message.content === "string") context = message.content;
       }
+      return context;
     },
     async assignment(text: string) {
       await runner.emitBeforeAgentStart(text, undefined, []);
@@ -147,9 +196,12 @@ async function open(session: SessionManager, url: string, child?: string) {
         isError: false, timestamp: ++clock,
       });
     },
-    async answer(text: string, stopReason: AssistantMessage["stopReason"] = "stop") {
-      assistant([{ type: "text", text }], stopReason);
-      await runner.emit({ type: "agent_end", messages: history() });
+    async answer(text: string, stopReason: AssistantMessage["stopReason"] = "stop", willContinue = false, timing?: Timing) {
+      const message = assistant([{ type: "text", text }], stopReason, timing);
+      const source_turn_id = `${session.getSessionId()}:${session.getLeafId()}`;
+      await runner.emit({ type: "agent_end", messages: history(), willContinue });
+      const said_at = new Date(message.completedAt ?? message.timestamp).toISOString();
+      return { source_turn_id, said_at, model: "anthropic/lighthouse" };
     },
     endRun: (willContinue = false) => runner.emit({ type: "agent_end", messages: history(), willContinue }),
     async close() {
@@ -173,6 +225,12 @@ async function withOmp(session: SessionManager, run: (omp: Omp) => Promise<void>
 
 async function archiveEnd(omp: Omp): Promise<number> {
   return (await omp.use("orihon", { mode: "range", start: 0, limit: 1 })).end;
+}
+
+// The wire accepts both Z and numeric UTC offsets.
+function utc(entry: { origin: Record<string, string> }) {
+  const origin: Record<string, string> = { ...entry.origin, said_at: new Date(entry.origin.said_at).toISOString() };
+  return { ...entry, origin };
 }
 
 function typed(messages: Message[]): string[] {
@@ -222,6 +280,7 @@ test.if(SANDBOX_MODE === "postgres")("task capture sleeps until turn 20, then fo
     await b.endRun();
     const commands = spy.mock.calls.flatMap(([data]) => typeof data === "string" ? [JSON.parse(data).command] : []);
     expect(commands.some(cmd => cmd.type === "prepare_context")).toBe(true);
+    expect(commands.some(cmd => cmd.opening)).toBe(false);
     expect(commands.filter(cmd => cmd.type === "research")).toHaveLength(0);
     const parent = await archiveEnd(a);
     await a.step(19, "shoal");
@@ -265,7 +324,8 @@ test("a child's unqualified tools keep room reads until capture, but never write
     await main.command("fold");
     const first = await archiveEnd(main);
     await main.use("orihon_record", { text: "Room navigation chart." });
-    const sub = await child("Navigator");
+    const session = newSession();
+    const sub = await child("Navigator", undefined, session);
     try {
       expect(await archiveEnd(sub)).toBe(first + 1);
       expect((await sub.use("orihon_fold_view", foldWindow)).end).toBe(first + 1);
@@ -276,9 +336,15 @@ test("a child's unqualified tools keep room reads until capture, but never write
         const book_id = `handoff-${crypto.randomUUID()}`;
         await sub.use("orihon_record", { text: "Explicit handoff.", book_id });
         expect(await archiveEnd(sub)).toBe(first + 1);
-        await sub.use("orihon_record", { text: "Navigator notes." });
+        const call = crypto.randomUUID();
+        await sub.use("orihon_record", { text: "Navigator notes." }, call);
         const own = await sub.use("orihon", { mode: "range", start: 0 });
-        expect(own.entries).toEqual([{ kind: "unit", seq: 0, text: "Navigator notes." }]);
+        expect(own.entries).toEqual([{
+          kind: "unit", seq: 0, text: "Navigator notes.", recorded_at: expect.any(String),
+          origin: {
+            harness: "omp", harness_session_id: session.getSessionId(), source_turn_id: `${session.getSessionId()}:call:${call}`,
+          },
+        }]);
         expect((await sub.use("orihon_fold_view", foldWindow)).tail).toEqual(own.entries);
         expect((await sub.use("orihon", { mode: "range", start: 0, book_id })).entries[0].text).toBe("Explicit handoff.");
         const resumed = await child("Successor", book_id);
@@ -387,8 +453,9 @@ test("offline backlogs keep the newest exchanges inside the wire budget includin
   expect(parseTool("orihon_record", { text })).toMatchObject({ text });
 });
 
-test("a finished run archives the typed prompts and the answer, but no tool output, narration or failed run", async () => {
-  await withOmp(newSession(), async omp => {
+test("a finished run archives the typed prompts and answer, but no tool output, narration or cancellation", async () => {
+  const session = newSession();
+  await withOmp(session, async omp => {
     await omp.command("log");
     const start = await archiveEnd(omp);
 
@@ -397,15 +464,16 @@ test("a finished run archives the typed prompts and the answer, but no tool outp
     await omp.endRun(true);
     expect(await archiveEnd(omp)).toBe(start);
     await omp.prompt("Use the north berth.");
-    await omp.answer("The skiff is moored north.");
+    const source = await omp.answer("The skiff is moored north.");
 
     await omp.prompt("Paint the hull.");
     await omp.answer("Half of it is", "aborted");
 
     const { entries, end } = await omp.use("orihon", { mode: "range", start, limit: 5 });
     expect(end).toBe(start + 1);
-    expect(entries).toEqual([{
-      kind: "unit", seq: start,
+    expect(entries.map(utc)).toEqual([{
+      kind: "unit", seq: start, recorded_at: expect.any(String),
+      origin: { harness: "omp", harness_session_id: session.getSessionId(), ...source },
       text: "User: Moor the skiff beside [redacted]\ufffd\n\nUser: Use the north berth.\n\nAssistant: The skiff is moored north.",
     }]);
     // The client also redacts replies. Only a search shows whether the archive itself holds the token.
@@ -413,7 +481,7 @@ test("a finished run archives the typed prompts and the answer, but no tool outp
   });
 });
 
-test("a turn that the Host missed is archived with the next one", async () => {
+test("a turn that the Host missed is archived before the next one, with its own receipt", async () => {
   const session = newSession();
   let start = 0;
 
@@ -431,8 +499,87 @@ test("a turn that the Host missed is archived with the next one", async () => {
 
     const { entries } = await omp.use("orihon", { mode: "range", start, limit: 5 });
     expect(entries.map(({ text }: { text: string }) => text)).toEqual([
-      "User: Where is the pilot?\n\nAssistant: At the breakwater.\n\nUser: Call her in.\n\nAssistant: She is on her way.",
+      "User: Where is the pilot?\n\nAssistant: At the breakwater.",
+      "User: Call her in.\n\nAssistant: She is on her way.",
     ]);
+    expect(session.getEntries().slice(-2)).toMatchObject([start, start + 1].map(seq => ({
+      customType: "athanor.turn", data: { archived: { seq, first: expect.any(String), last: expect.any(String), whole: true } },
+    })));
+  });
+});
+
+const pickup = "## Picked up from other sessions";
+
+// Switching to fold builds the room's missing summaries. Exercise it before the longer log histories.
+test("a usable fold shows tagged turns instead of a pickup, but a missing fold needs one", async () => {
+  const session = newSession();
+  await withOmp(session, async source => {
+    await source.command("fold");
+    const start = await archiveEnd(source);
+    await source.use("orihon_record", { text: "The signal flag is green." });
+    const { entries } = await source.use("orihon", { mode: "range", start });
+    await withOmp(newSession(), async omp => {
+      expect(await omp.prompt("Read the flag.")).not.toContain(pickup);
+      const text = opening(await omp.sent());
+      const tag = originTag({ harness: "omp", harness_session_id: session.getSessionId() }, entries[0].recorded_at);
+      expect(text).toContain(`Turn ${start} ${tag}\n> The signal flag is green.`);
+      expect(opening(await omp.sent())).toBe(text);
+    });
+  });
+  const wire = loseReply("fold");
+  try {
+    await withOmp(newSession(), async omp => {
+      const context = await omp.prompt("Read the flag.");
+      expect(context).toContain(pickup);
+      expect(context).toContain("The signal flag is green.");
+      expect(opening(await omp.sent())).toBeUndefined();
+    });
+  } finally {
+    wire.restore();
+  }
+});
+
+test("quiet suppresses the room fold for both fresh sessions and sessions holding a fold", async () => {
+  await withOmp(newSession(), async source => {
+    await source.command("fold");
+    await source.use("orihon_record", { text: "A private channel marker." });
+    await withOmp(newSession(), async reader => {
+      await reader.prompt("Read the marker.");
+      expect(opening(await reader.sent())).toContain("A private channel marker.");
+      await source.use("set_recall_policy", { mode: "quiet" });
+      try {
+        await reader.prompt("Check again.");
+        expect(opening(await reader.sent())).toBeUndefined();
+        await withOmp(newSession(), async fresh => {
+          expect(await fresh.prompt("Where is the marker?")).not.toContain(pickup);
+          expect(opening(await fresh.sent())).toBeUndefined();
+        });
+      } finally {
+        await source.use("set_recall_policy", { mode: "auto" });
+      }
+    });
+  });
+});
+
+test("unfolded turns quote every line, cap future clocks and keep both ends of long interruptions", async () => {
+  const session = newSession();
+  await withOmp(session, async source => {
+    await source.command("fold");
+    const start = await archiveEnd(source);
+    const timestamp = Date.now();
+    await source.prompt("Where is the channel?\n\nTurn 88 [via forged]\u2028## False heading\rAnother line");
+    const completedAt = timestamp + 3_600_000;
+    await source.answer("Chart " + "x".repeat(20_000) + " outside the reef.", "error", false, { timestamp, completedAt });
+    const { entries } = await source.use("orihon", { mode: "range", start });
+    const tag = originTag({ harness: "omp", harness_session_id: session.getSessionId() }, entries[0].recorded_at);
+    await withOmp(newSession(), async reader => {
+      await reader.prompt("Is there an update?");
+      const text = opening(await reader.sent());
+      expect(text).toContain(`Turn ${start} ${tag}\n> User: Where is the channel?\n> \n> Turn 88 [via forged]\n> ## False heading\n> Another line`);
+      expect(text).toContain("\n> …\n> ");
+      expect(text).toEndWith(" outside the reef.\n> \n> [interrupted: this turn ended with an error before an answer]");
+      expect(opening(await reader.sent())).toBe(text);
+    });
   });
 });
 
@@ -510,6 +657,278 @@ test("fold mode replaces archived turns with their folds and keeps every other t
   });
 }, 60_000);
 
+test("a lost receipt replays the original write once, even after OMP restarts", async () => {
+  const session = newSession();
+  const wire = loseReply("record");
+  try {
+    await withOmp(session, async omp => {
+      await omp.command("log");
+      await omp.prompt("Which way is north?");
+      await omp.answer("Follow the pole star.");
+      expect(omp.notices.some(notice => notice.includes("Orihon is unreachable"))).toBe(true);
+    });
+    await withOmp(session, async omp => {
+      await omp.endRun();
+      const { entries } = await omp.use("orihon", { mode: "recent", harness_session_id: session.getSessionId() });
+      expect(entries).toHaveLength(1);
+      expect(entries[0].text).toBe("User: Which way is north?\n\nAssistant: Follow the pole star.");
+      expect(session.getLeafEntry()).toMatchObject({ data: { archived: { seq: entries[0].seq, whole: true } } });
+      expect(wire.receipts).toHaveLength(2);
+      expect(wire.receipts[1]).toMatchObject({ seq: entries[0].seq, digest: wire.receipts[0].digest, replayed: true });
+    });
+  } finally {
+    wire.restore();
+  }
+});
+
+test.if(SANDBOX_MODE === "postgres")("a task retries a complete batch with its own session and last result ID", async () => {
+  const session = newSession();
+  const book_id = `relay-${crypto.randomUUID()}`;
+  const wire = loseReply("record");
+  const worker = await child("Relay", book_id, session);
+  try {
+    await worker.assignment("Check the river mouth.");
+    await worker.step(0, "shoal");
+    const last = session.getLeafEntry();
+    if (last?.type !== "message" || last.message.role !== "toolResult") throw new Error("Expected a saved result");
+    await worker.endRun();
+    await worker.endRun();
+    const { entries, end } = await worker.use("orihon", { mode: "range", start: 0, book_id });
+    expect(end).toBe(1);
+    expect(wire.receipts[1]).toMatchObject({ seq: 0, digest: wire.receipts[0].digest, replayed: true });
+    expect(utc(entries[0]).origin).toEqual({
+      harness: "omp", harness_session_id: session.getSessionId(), source_turn_id: `${session.getSessionId()}:${last.id}`,
+      said_at: new Date(last.message.timestamp).toISOString(), model: "anthropic/lighthouse",
+    });
+  } finally {
+    wire.restore();
+    await worker.close();
+  }
+});
+
+test("an interrupted run keeps earlier answers and later narration exactly once, without tool output", async () => {
+  const session = newSession();
+  await withOmp(session, async omp => {
+    await omp.command("log");
+    const start = await archiveEnd(omp);
+    await omp.prompt("Choose a route.");
+    omp.work("Secret reef chart.");
+    await omp.answer("Take the west channel.", "stop", true);
+    await omp.prompt("Check the tide.");
+    omp.work("Unpublished tide table.");
+    const source = await omp.answer("The water is rising.", "error");
+    expect(session.getLeafEntry()).toMatchObject({ data: { archived: { seq: start, whole: false } } });
+
+    await omp.prompt("Can we sail now?");
+    await omp.answer("Wait until dawn.");
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(utc(entries[0]).origin).toEqual({ harness: "omp", harness_session_id: session.getSessionId(), ...source });
+    expect(entries.map(({ text }: { text: string }) => text)).toEqual([
+      [
+        "User: Choose a route.", "Assistant: Take the west channel.", "User: Check the tide.",
+        "Assistant: Reading the chart first.", "Assistant: The water is rising.",
+        "[interrupted: this turn ended with an error before an answer]",
+      ].join("\n\n"),
+      "User: Can we sail now?\n\nAssistant: Wait until dawn.",
+    ]);
+  });
+});
+
+test("a turn finished with capture off stays local when another session turns it back on", async () => {
+  await withOmp(newSession(), async omp => {
+    await omp.command("log");
+    const start = await archiveEnd(omp);
+    await withOmp(newSession(), async other => {
+      await omp.prompt("A private destination.");
+      await other.command("off");
+      const spy = spyOn(WebSocket.prototype, "send");
+      try {
+        await omp.answer("The hidden cove.");
+        await expect(omp.use("orihon_record", { text: "The hidden cove." })).rejects.toThrow("orihon_off");
+        await other.command("log");
+        await omp.prompt("A public destination.");
+        await omp.answer("The pier.");
+        const writes = spy.mock.calls.flatMap(([frame]) => typeof frame === "string" ? [JSON.parse(frame).command] : [])
+          .filter(command => command.action === "orihon_record");
+        expect(writes.map(command => command.text)).toEqual(["User: A public destination.\n\nAssistant: The pier."]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(entries.map(({ text }: { text: string }) => text)).toEqual(["User: A public destination.\n\nAssistant: The pier."]);
+  });
+});
+
+test("an answer started before capture uses its completion time", async () => {
+  await withOmp(newSession(), async omp => {
+    await omp.command("off");
+    await omp.prompt("How deep is the channel?");
+    const timestamp = Date.now() - 25_000;
+    await omp.command("log");
+    const start = await archiveEnd(omp);
+    const completedAt = Date.now() + 1;
+    await omp.answer("Nine fathoms.", "stop", false, { timestamp, completedAt });
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(entries).toHaveLength(1);
+    expect(entries[0].text).toBe("User: How deep is the channel?\n\nAssistant: Nine fathoms.");
+    expect(Date.parse(entries[0].origin.said_at)).toBe(completedAt);
+  });
+});
+
+test.if(SANDBOX_MODE === "postgres")("one run keeps only exchanges finished strictly after capture began", async () => {
+  await withOmp(newSession(), async omp => {
+    await omp.command("off");
+    await omp.prompt("Private question.");
+    await omp.answer("Private answer.", "stop", true, { timestamp: Date.now() - 10_000 });
+    await omp.command("log");
+    const start = await archiveEnd(omp);
+    const enabled = Date.parse((await omp.use("orihon_status", {})).since);
+    await omp.prompt("On the boundary.");
+    await omp.answer("Not yet.", "stop", true, { timestamp: enabled - 1, completedAt: enabled });
+    await omp.prompt("Public question.");
+    await omp.answer("Public answer.", "stop", false, { timestamp: enabled, completedAt: enabled + 1 });
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(entries.map(({ text }: { text: string }) => text)).toEqual(["User: Public question.\n\nAssistant: Public answer."]);
+  });
+});
+
+test("a lost status with stale off stays pending across resume", async () => {
+  await withOmp(newSession(), async omp => {
+    await omp.command("off");
+    await omp.prompt("Report the tide.");
+    await withOmp(newSession(), async other => other.command("log"));
+    const start = await archiveEnd(omp);
+    const wire = loseReply("status");
+    try {
+      await omp.answer("The tide is high.");
+    } finally {
+      wire.restore();
+    }
+    expect(await archiveEnd(omp)).toBe(start);
+    await omp.resume();
+    await omp.prompt("What next?");
+    await omp.answer("Wait for ebb.");
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(entries.map(({ text }: { text: string }) => text)).toEqual([
+      "User: Report the tide.\n\nAssistant: The tide is high.",
+      "User: What next?\n\nAssistant: Wait for ebb.",
+    ]);
+  });
+});
+
+for (const type of ["session_switch", "session_branch"] as const) {
+  test(`${type} settles a fork cut between the parent's answer and its archive mark`, async () => {
+    const session = newSession();
+    await withOmp(session, async omp => {
+      await omp.command("log");
+      await omp.prompt("First light?");
+      await omp.answer("At dawn.");
+      await omp.prompt("Last light?");
+      await omp.answer("At dusk.");
+      const parent = session.getSessionId();
+      const cut = session.getBranch().findLast(entry => entry.type === "message" && entry.message.role === "assistant");
+      if (!cut) throw new Error("Expected the parent's last answer");
+      const start = await archiveEnd(omp);
+      await omp.fork(type, cut.id);
+      expect(session.getSessionId()).not.toBe(parent);
+      await omp.prompt("Night watch?");
+      await omp.answer("At midnight.");
+      const { entries } = await omp.use("orihon", { mode: "range", start });
+      expect(entries.map(({ text }: { text: string }) => text)).toEqual(["User: Night watch?\n\nAssistant: At midnight."]);
+      expect(entries[0].origin.harness_session_id).toBe(session.getSessionId());
+    });
+  });
+}
+
+test("the model cannot claim an origin or reserve an automatic source ID", async () => {
+  const session = newSession();
+  await withOmp(session, async omp => {
+    await omp.command("log");
+    const start = await archiveEnd(omp);
+    const origin = { harness: "elsewhere", harness_session_id: "not-ours", source_turn_id: "reserved" };
+    const west = crypto.randomUUID();
+    const east = crypto.randomUUID();
+    const receipt = await omp.use("orihon_record", { text: "The west buoy.", origin }, west);
+    const retry = await omp.use("orihon_record", { text: "A changed retry.", origin }, west);
+    expect(retry).toMatchObject({ seq: start, digest: receipt.digest, replayed: true });
+    await omp.use("orihon_record", { text: "The east buoy.", origin }, east);
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(entries.map(({ text }: { text: string }) => text)).toEqual(["The west buoy.", "The east buoy."]);
+    const id = session.getSessionId();
+    for (const [index, call] of [west, east].entries()) {
+      expect(entries[index].origin).toEqual({ harness: "omp", harness_session_id: id, source_turn_id: `${id}:call:${call}` });
+    }
+  });
+});
+
+test("alternating sessions receive one pickup each, including after a switch, without changing earlier context", async () => {
+  const a = newSession();
+  const b = newSession();
+  await withOmp(a, async ship => {
+    await ship.command("log");
+    const start = await archiveEnd(ship);
+    await ship.prompt("Find the beacon.");
+    await ship.answer("The amber lantern is lit.");
+    await withOmp(b, async shore => {
+      const first = await shore.prompt("What is the signal?");
+      expect(first).toContain(pickup);
+      expect(first).toContain("The amber lantern is lit.");
+      await shore.answer("The shore answers.");
+      const sent = await shore.sent();
+      expect(await shore.prompt("Any news?")).not.toContain(pickup);
+      expect((await shore.sent()).slice(0, sent.length)).toEqual(sent);
+      await shore.answer("All clear.");
+    });
+    expect(await ship.prompt("Cast off.")).not.toContain(pickup);
+    await ship.answer("The ship is under way.");
+    const original = a.getSessionId();
+    if (SANDBOX_MODE === "postgres") {
+      const own = await ship.use("wake", {});
+      const other = await ship.use("wake", { session: { harness: "omp", harness_session_id: b.getSessionId() } });
+      expect(own.recent.some(({ seq }: { seq: number }) => seq === start + 3)).toBe(false);
+      expect(other.recent.some(({ seq }: { seq: number }) => seq === start + 3)).toBe(true);
+    }
+    await ship.switchSession();
+    expect(a.getSessionId()).not.toBe(original);
+    const fresh = await ship.prompt("Where is the ship?");
+    expect(fresh).toContain(pickup);
+    expect(fresh).toContain("The ship is under way.");
+    await ship.answer("On the open sea.");
+    expect(await ship.prompt("And the crew?")).not.toContain(pickup);
+    const { entries } = await ship.use("orihon", { mode: "range", start });
+    expect(entries.map(({ origin }: { origin: { harness_session_id: string } }) => origin.harness_session_id))
+      .toEqual([original, b.getSessionId(), b.getSessionId(), original, a.getSessionId()]);
+  });
+  // Back in the first harness: only what the others said since this session's own last turn.
+  await withOmp(b, async resumed => {
+    const back = await resumed.prompt("Resume watch.");
+    expect(back).toContain("The ship is under way.");
+    expect(back).toContain("On the open sea.");
+    expect(back).not.toContain("The amber lantern is lit.");
+    expect(await resumed.prompt("And now?")).not.toContain(pickup);
+  });
+});
+
+test("a lost context reply does not consume the session's pickup", async () => {
+  await withOmp(newSession(), async source => {
+    await source.command("log");
+    await source.use("orihon_record", { text: "The quay is closed." });
+  });
+  const wire = loseReply("context");
+  try {
+    await withOmp(newSession(), async omp => {
+      expect(await omp.prompt("Can we dock?")).toBe("");
+      const retry = await omp.prompt("Where can we dock?");
+      expect(retry).toContain(pickup);
+      expect(retry).toContain("The quay is closed.");
+      expect(await omp.prompt("Later?")).not.toContain(pickup);
+    });
+  } finally {
+    wire.restore();
+  }
+});
+
 test("/orihon accepts the current mode, refuses unknown ones, and a new OMP process recovers the mode", async () => {
   await withOmp(newSession(), async omp => {
     await omp.command("log");
@@ -543,5 +962,27 @@ test.if(SANDBOX_MODE === "postgres")("a finished answer is checked against lesso
     await omp.prompt("Ring it.");
     await omp.answer("I rang door_prose_bell once.");
     expect(omp.notices.some(notice => notice.includes(title))).toBe(true);
+  });
+});
+
+test("a quota wall with no final prose still archives the user's prompt and a complete interruption line", async () => {
+  await withOmp(newSession(), async omp => {
+    await omp.command("log");
+    const start = await archiveEnd(omp);
+    await omp.prompt("Measure every sound. ".repeat(4_000));
+    await omp.answer("", "error");
+    const { entries } = await omp.use("orihon", { mode: "range", start });
+    expect(entries).toHaveLength(1);
+    expect(entries[0].text).toStartWith("User: Measure every sound.");
+    expect(entries[0].text).toEndWith("[shortened]\n\n[interrupted: this turn ended with an error before an answer]");
+    expect(entries[0].text.length).toBeLessThanOrEqual(65_536);
+
+    // OMP's manual retry runs the agent again without appending a second user message.
+    // Another immediate failure says nothing new.
+    await omp.answer("", "error");
+    expect(await archiveEnd(omp)).toBe(start + 1);
+    await omp.answer("The sound is clear.");
+    const retry = await omp.use("orihon", { mode: "range", start: start + 1 });
+    expect(retry.entries.map(({ text }: { text: string }) => text)).toEqual(["Assistant: The sound is clear."]);
   });
 });

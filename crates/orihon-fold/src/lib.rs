@@ -14,6 +14,7 @@ pub use view::{FoldView, MAX_TAIL_BYTES, fold_view};
 
 use anyhow::{Context, Result};
 use hearth::machines::orihon::OrihonMode;
+use hearth_ids::TurnOrigin;
 use orihon::{Archive, Entry, Key};
 
 /// Refusals a caller can answer. Find one with `anyhow::Error::downcast_ref`.
@@ -31,26 +32,39 @@ pub struct Record {
     pub digest: String,
     /// Nodes this call built, including any left over from `Log` mode.
     pub folded_nodes: u32,
+    /// The archive already held this turn. The other fields describe the stored one.
+    pub replayed: bool,
 }
 
-/// Append one redacted turn. `Fold` mode also builds every fold the archive still lacks.
+/// What was said, and where when the caller knows.
+#[derive(Clone, Copy, Debug)]
+pub struct Turn<'a> {
+    pub text: &'a str,
+    pub origin: Option<&'a TurnOrigin>,
+}
+
+/// Append one redacted turn, unless its source turn is already stored: the first copy stays, even
+/// when the text differs. `Fold` mode also builds every fold the archive still lacks.
 ///
-/// The turn is stored before folding starts, so an error that names a recorded turn
-/// must not be retried. The next sync builds the missing folds.
+/// The turn is stored before folding starts, so an error can name a recorded turn. Only a turn with
+/// a `source_turn_id` is safe to send again.
 pub async fn record_unit(
     archive: &impl Archive,
     mode: OrihonMode,
-    text: &str,
+    turn: Turn<'_>,
     condenser: &impl Condenser,
 ) -> Result<Record> {
     if mode == OrihonMode::Off {
         return Err(Refusal::RecordingOff.into());
     }
 
-    let seq = archive.next_seq().await?;
-    let unit = Entry::new(Key::Unit(seq), text)?;
-    archive.save(&unit).await?;
-
+    let stored = find(archive, turn.origin).await?;
+    let replayed = stored.is_some();
+    let unit = match stored {
+        Some(unit) => unit,
+        None => append(archive, turn).await?,
+    };
+    let seq = unit.key().first();
     let folded_nodes = if mode == OrihonMode::Fold {
         folds::fold_through(archive, condenser, seq + 1)
             .await
@@ -63,5 +77,27 @@ pub async fn record_unit(
         seq,
         digest: unit.digest().to_owned(),
         folded_nodes,
+        replayed,
     })
+}
+
+async fn find(archive: &impl Archive, origin: Option<&TurnOrigin>) -> Result<Option<Entry>> {
+    let Some((harness, turn)) =
+        origin.and_then(|origin| Some((&origin.harness, origin.source_turn_id.as_ref()?)))
+    else {
+        return Ok(None);
+    };
+
+    match archive.find_turn(harness, turn).await? {
+        Some(seq) => archive.load(Key::Unit(seq)).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+async fn append(archive: &impl Archive, turn: Turn<'_>) -> Result<Entry> {
+    let seq = archive.next_seq().await?;
+    let unit = Entry::new(Key::Unit(seq), turn.text)?.said_by(turn.origin.cloned());
+    archive.save(&unit).await?;
+
+    Ok(unit)
 }

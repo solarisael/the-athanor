@@ -1,3 +1,20 @@
+-- Where a turn was said. The digest covers only what was said, so folds do not depend on these.
+ALTER TABLE orihon_units
+    ADD COLUMN IF NOT EXISTS harness text
+        CHECK (length(harness) <= 128 AND harness ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'),
+    ADD COLUMN IF NOT EXISTS harness_session_id text
+        CHECK (length(harness_session_id) BETWEEN 1 AND 256),
+    ADD COLUMN IF NOT EXISTS source_turn_id text
+        CHECK (length(source_turn_id) BETWEEN 1 AND 256),
+    ADD COLUMN IF NOT EXISTS model text;
+ALTER TABLE orihon_units ADD COLUMN IF NOT EXISTS said_at timestamptz CHECK (
+    (harness IS NULL) = (harness_session_id IS NULL)
+    AND (harness IS NOT NULL OR num_nonnulls(source_turn_id, model, said_at) = 0)
+);
+-- A replayed hook, a retry and an import of the same turn all land on one page.
+CREATE UNIQUE INDEX IF NOT EXISTS orihon_units_source_turn
+    ON orihon_units (room, harness, source_turn_id) WHERE source_turn_id IS NOT NULL;
+
 -- Orihon's append-only keys let each write check just its immediate predecessors.
 CREATE OR REPLACE FUNCTION orihon_check_unit() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

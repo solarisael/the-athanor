@@ -34,6 +34,23 @@ CREATE TABLE IF NOT EXISTS worker_orihon_units (
     FOREIGN KEY (room, book_id) REFERENCES worker_orihon_books(room, book_id) ON DELETE CASCADE
 );
 
+-- The same columns as orihon_units.
+ALTER TABLE worker_orihon_units
+    ADD COLUMN IF NOT EXISTS harness text
+        CHECK (length(harness) <= 128 AND harness ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'),
+    ADD COLUMN IF NOT EXISTS harness_session_id text
+        CHECK (length(harness_session_id) BETWEEN 1 AND 256),
+    ADD COLUMN IF NOT EXISTS source_turn_id text
+        CHECK (length(source_turn_id) BETWEEN 1 AND 256),
+    ADD COLUMN IF NOT EXISTS model text;
+ALTER TABLE worker_orihon_units ADD COLUMN IF NOT EXISTS said_at timestamptz CHECK (
+    (harness IS NULL) = (harness_session_id IS NULL)
+    AND (harness IS NOT NULL OR num_nonnulls(source_turn_id, model, said_at) = 0)
+);
+-- A replayed hook, a retry and an import of the same turn all land on one page.
+CREATE UNIQUE INDEX IF NOT EXISTS worker_orihon_units_source_turn
+    ON worker_orihon_units (room, book_id, harness, source_turn_id) WHERE source_turn_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS worker_orihon_nodes (
     room        TEXT NOT NULL,
     book_id     TEXT NOT NULL,

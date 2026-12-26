@@ -37,13 +37,14 @@ pub(crate) async fn fold_through(
     let mut frontier: Vec<(Span, Entry)> = Vec::new();
     let mut next = 0;
     let mut built = 0;
+    let mut heard = None;
 
     while next < end {
         let (mut span, mut node) = match widest_fold(archive, next, end).await? {
             Some(stored) => stored,
             None => {
                 built += 1;
-                build_leaf(archive, condenser, next).await?
+                build_leaf(archive, condenser, next, &mut heard).await?
             }
         };
 
@@ -88,16 +89,42 @@ async fn build_leaf(
     archive: &impl Archive,
     condenser: &impl Condenser,
     seq: u64,
+    heard: &mut Option<Entry>,
 ) -> Result<(Span, Entry)> {
     let unit = archive
         .load(Key::Unit(seq))
         .await
         .with_context(|| format!("Orihon turn {seq} cannot be read"))?;
-    let summary = condenser.leaf(unit.text()).await?;
+    let speaker = speaker(archive, &unit, heard.take()).await?;
+    let summary = condenser.leaf(&(speaker + unit.text())).await?;
     let node = bounded(&summary, |line| Entry::leaf(&unit, line))?;
     archive.save(&node).await?;
+    *heard = Some(unit);
 
     Ok((span(seq, 0)?, node))
+}
+
+/// Names the session where it changes, so parallel sessions stay apart in the folded prefix.
+/// `heard` is the last turn the caller loaded, often the one before `unit`.
+async fn speaker(archive: &impl Archive, unit: &Entry, heard: Option<Entry>) -> Result<String> {
+    let before = unit.key().first().checked_sub(1).map(Key::Unit);
+    let previous = match (before, heard) {
+        (Some(key), Some(entry)) if entry.key() == key => Some(entry),
+        (Some(key), _) => Some(archive.load(key).await?),
+        (None, _) => None,
+    };
+    let session = |entry: &Entry| {
+        let origin = entry.origin()?;
+        Some((origin.harness.clone(), origin.harness_session_id.clone()))
+    };
+
+    if session(unit) == previous.as_ref().and_then(session) {
+        return Ok(String::new());
+    }
+    Ok(unit.origin().map_or_else(
+        || "[session not recorded] ".to_owned(),
+        |origin| origin.tag(None) + " ",
+    ))
 }
 
 pub(crate) fn span(first: u64, level: u32) -> Result<Span> {

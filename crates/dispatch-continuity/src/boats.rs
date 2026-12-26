@@ -1,14 +1,24 @@
 use dispatch_context::{Context, inactive_spirit, refuse, sql, storage};
-use hearth_ids::{NonEmptyText, OperatorKey, Rfc3339Timestamp};
+use hearth_ids::{HarnessSession, NonEmptyText, OperatorKey, Rfc3339Timestamp};
 use origami::{Room, boats};
 use protocol::{
     Failure, FailureClass,
-    commands::continuity::{Boat, Reply, UnboatedMemory},
+    commands::{
+        continuity::{Boat, Reply, UnboatedMemory},
+        library::RecallMode,
+        research::OrihonEntry,
+    },
 };
 
 use crate::{date, id};
 
-pub(crate) async fn wake(ctx: &Context<'_>) -> Result<Reply, Failure> {
+/// Bytes of turn text in one `wake` reply.
+const RECENT_BYTES: usize = 8 * 1024;
+
+pub(crate) async fn wake(
+    ctx: &Context<'_>,
+    session: Option<&HarnessSession>,
+) -> Result<Reply, Failure> {
     let room = room(ctx);
     let operator = &ctx.actor.operator;
     let boat = room.wake(operator).await.map_err(storage)?;
@@ -22,7 +32,24 @@ pub(crate) async fn wake(ctx: &Context<'_>) -> Result<Reply, Failure> {
             .map(unboated)
             .collect::<Result<_, _>>()?,
         unboated_truncated: tail.truncated,
+        recent: recent(ctx, session).await?,
     })
+}
+
+/// A quiet room asked for no automatic conversation, and waking is part of a session's start.
+async fn recent(
+    ctx: &Context<'_>,
+    session: Option<&HarnessSession>,
+) -> Result<Vec<OrihonEntry>, Failure> {
+    let actor = ctx.actor;
+    if dispatch_library::recall_mode(ctx.pool, actor).await? == RecallMode::Quiet {
+        return Ok(Vec::new());
+    }
+    let turns = orihon_pickup::postgres(ctx.pool, &actor.room, &actor.operator, session)
+        .await
+        .map_err(storage)?;
+
+    orihon_pickup::excerpts(turns, RECENT_BYTES).map_err(storage)
 }
 
 pub(crate) async fn sleep(

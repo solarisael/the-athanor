@@ -64,7 +64,7 @@ test("a room's Orihon mode decides what is archived, folded and found", async ()
         await expect(ask(garden, "orihon_fold_view")).rejects.toMatchObject({ failure: { class: "precondition_failed" } });
 
         expect((await ask(garden, "orihon", search)).entries).toEqual([
-            { kind: "unit", seq: end, text: expect.stringContaining("tinwhistle") },
+            { kind: "unit", seq: end, text: expect.stringContaining("tinwhistle"), recorded_at: expect.any(String) },
         ]);
         expect((await ask(study, "orihon", search)).entries).toEqual([]);
 

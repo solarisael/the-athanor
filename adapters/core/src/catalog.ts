@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import {
-    cast, commonsOrRoom, evidence, nonzeroU16, orihonMode, positiveId, remember, room, sha256, slug, text, topic, uuid,
+    cast, commonsOrRoom, evidence, harnessSession, nonzeroU16, orihonMode, positiveId, remember, room, sha256, slug, text, topic, uuid,
     verdict, visibilityScope,
 } from "./inputs.ts";
 import { organTools } from "./organs.ts";
@@ -67,9 +67,10 @@ const definitions = [
         })),
     tool("spirit_step", "Retire or reopen the spirit of a specific room.", ompOnly,
         { type: "spirit_step" }, z.strictObject({ target_room: room, event: z.enum(["retire", "reopen"]) })),
-    tool("prepare_context", "Ask the Host for context within a byte budget. Supply project to include its lessons on work turns.", context,
+    tool("prepare_context", "Ask the Host for context within a byte budget. Supply project to include its lessons on work turns, and opening on a session's first prompt to pick up recent turns from the room's other sessions.", context,
         { type: "prepare_context" }, z.strictObject({
             query: text(512), max_bytes: nonzeroU16, familiar: text(128).optional(), project: slug.optional(),
+            opening: harnessSession.optional(),
         })),
     ...organTools,
 ];

@@ -1,8 +1,9 @@
 //! Room continuity: paper boats, the Anamnesis Cabinet, and memory threads.
 
+use crate::commands::research::OrihonEntry;
 use hearth_ids::{
-    CalendarDate, CommonsOrRoomKey, NonEmptyText, OperatorKey, PositiveId, Rfc3339Timestamp,
-    RoomKey,
+    CalendarDate, CommonsOrRoomKey, HarnessSession, NonEmptyText, OperatorKey, PositiveId,
+    Rfc3339Timestamp, RoomKey,
 };
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
@@ -29,7 +30,11 @@ pub enum Command {
         reason: NonEmptyText<500>,
         memory_ids: Vec<PositiveId>,
     },
-    Wake {},
+    Wake {
+        /// The calling session. Its own turns stay out of `recent`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<HarnessSession>,
+    },
     /// The body is also bounded to 65,536 UTF-8 bytes.
     Sleep {
         body: NonEmptyText<65_536>,
@@ -39,7 +44,7 @@ pub enum Command {
 impl Command {
     pub const fn receipt_operation(&self) -> Option<&'static str> {
         match self {
-            Self::AnamnesisRead { .. } | Self::Wake {} => None,
+            Self::AnamnesisRead { .. } | Self::Wake { .. } => None,
             Self::AnamnesisWrite(_) => Some("anamnesis_write"),
             Self::ThreadMemories { .. } => Some("thread_memories"),
             Self::UnthreadMemories { .. } => Some("unthread_memories"),
@@ -162,6 +167,9 @@ pub enum Reply {
         /// Memories written after the boat, newest first.
         unboated: Vec<UnboatedMemory>,
         unboated_truncated: bool,
+        /// Excerpts of turns newer than the boat, oldest first.
+        #[serde(default)]
+        recent: Vec<OrihonEntry>,
     },
     Sleep {
         memory_id: PositiveId,

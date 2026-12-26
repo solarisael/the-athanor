@@ -20,6 +20,8 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.4] — 2026-12-26
+
 ### Added
 - Optional TypeSafe/Jev judge (`#169`), off by default and PostgreSQL only. `ATHANOR_JEV_ENABLED` takes `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`. It picks the mode for `auto` turns, orders Recall and judges GIGA evidence. All of its work in one turn shares one deadline (1.5 s by default).
 - Task archives for long OMP subagent runs (`#166`). After 20 tool turns a subagent folds its older turns into its own book, and can search or reopen them. Shorter runs make no archive calls.

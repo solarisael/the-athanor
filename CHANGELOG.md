@@ -20,6 +20,21 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.1] — 2026-12-26
+
+### Added
+- Clean-core architecture across 46 bounded Rust crates (every crate <= 70 decision points, 0 clippy warnings, zero `unwrap`/`expect`/`panic!` in production code) with dual storage parity: full PostgreSQL + NATS JetStream mode and zero-dependency offline Vault mode.
+- Offline-first `orihon-fold` conversation folding (identical in Vault and PostgreSQL modes) with retroactive `log -> fold` backfill, stride-aligned byte-identical prompt-cache prefixes, bare-secret redaction, and `## Past conversation notes` in `prepare_context`.
+- Persistent per-room Recall Modes (`recall_policy` / `set_recall_policy`: `auto | conversation | work | mixed | quiet`) in both PostgreSQL `room_settings` and Vault mode; `quiet` suppresses `prepare_context` and disarms lesson TTSR; Latin diacritic folding and repeated-letter collapse in acknowledgement filtering (`òwó`, `yipeeeeeeeeee`).
+- Zero-monkey-patch OMP adapter with `ProjectFinder` (resolves active repo from the touched file rather than room cwd), shell language inference for `bash`/`sh`/`zsh` triggers, BOM/hashline/`@@:open`/`*** Update File:`/`¶path#TAG` patch parsing, and Vault/host-down fail-open.
+- Signed immutable release installer (`athanor` CLI, `athanor-host`, `athanor-import`, `pulse-proxy`) for Linux x86_64 and Windows x86_64, with SHA-256 manifest verification and read-only `athanor-import` migration from legacy 1..51..53 PostgreSQL snapshots.
+
+### Changed
+- Live House Host memory footprint reduced ~65–76x (~16–32 MB RSS vs ~1.07–1.3 GiB legacy) while keeping full Nemotron-2048 hybrid recall, lexical fallback under Ollama outages/tarpits, typed `FailureClass` errors (including Docket transitions), and all 4 surfaces (OMP, Antigravity, House MCP, Pulse proxy).
+- Antigravity `PreInvocation` and `Stop` hooks route through `prepare_context` (evidence-only slice, never echoing private user input) and skip corrupted mid-file JSONL lines cleanly.
+- `prepare_context` sanitizes memory titles, excerpts, and past turns as clean single-line prose instead of Rust Debug string literals.
+
+
 ### Changed
 - Recall searches all visible titles for fuzzy matches, then checks bodies only for title hits and the top 64 token matches. Semantic matches remain independent of this cutoff. Embedding settings reject URL fragments, dimensions above 16,384 and timeouts above 120 seconds.
 

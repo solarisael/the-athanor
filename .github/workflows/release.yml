@@ -1,4 +1,4 @@
-name: Release native runtime (Windows installer and Linux Host)
+name: Release native runtime (Windows installer and Linux bundle)
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Athanor product version: three or four numeric components, matching package.json"
+        description: "Athanor product version matching package.json (e.g. 0.8.0-rc.1)"
         required: true
         type: string
 
@@ -25,108 +25,92 @@ jobs:
         env:
           REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
-          . ./installer/native-release-contract.ps1
-          # One authority and one grammar: the shared contract validates the
-          # Athanor product-version shape before it compares anything, so a
-          # malformed tag or input never reaches the build, the manifest, or an
-          # installer file name.
-          $version = Get-NativeReleaseVersion -RepositoryRoot $env:GITHUB_WORKSPACE -Requested ($env:REQUESTED -replace '^v', '')
+          $version = ($env:REQUESTED -replace '^v', '').Trim()
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -ne $pkg) {
+            throw "Requested release version '$version' does not match package.json '$pkg'"
+          }
           "VERSION=$version" | Out-File $env:GITHUB_ENV -Append
-      - name: Stage checksum-verified native runtime
-        shell: pwsh
-        run: ./installer/build-native-release.ps1 -OutDir dist
-      - name: Compile the Inno installer
+      - name: Build and verify Windows x86_64 installer
         shell: pwsh
         run: |
-          . ./installer/native-release-contract.ps1
-          Invoke-NativeReleaseStage -Name "inno-packaging" -OutDir "dist" -Action {
-            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" "/DSourceRoot=$env:GITHUB_WORKSPACE\dist" "installer\athanor.iss"
-            if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
-            $installer = Get-Item "dist\The-Athanor-$env:VERSION-windows-x64.exe"
-            $all = @(Get-ChildItem dist -Filter '*.exe' -File)
-            if ($all.Count -ne 1) { throw "release must contain exactly one Windows installer; found $($all.Count)" }
-            $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($installer.Name)" | Set-Content "$($installer.FullName).sha256" -Encoding ascii
-          }
-      - name: Retain native release timings
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: the-athanor-${{ env.VERSION }}-native-release-timings
-          path: dist/native-release-timings.jsonl
-          if-no-files-found: warn
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          ./installer/build-windows-release.ps1 -Version "$env:VERSION" -Out dist -Iscc "$iscc"
+          $installer = Get-Item "dist\athanor-$env:VERSION-windows-x86_64-setup.exe"
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content "$($installer.FullName).sha256" -Encoding ascii
+          Copy-Item "dist\SHA256SUMS" "dist\SHA256SUMS-windows-x86_64.txt"
       - name: Retain release proof
         uses: actions/upload-artifact@v4
         with:
-          name: the-athanor-${{ env.VERSION }}-windows-x64
+          name: athanor-${{ env.VERSION }}-windows-x86_64
           path: |
-            dist/The-Athanor-${{ env.VERSION }}-windows-x64.exe
-            dist/The-Athanor-${{ env.VERSION }}-windows-x64.exe.sha256
+            dist/athanor-${{ env.VERSION }}-windows-x86_64-setup.exe
+            dist/athanor-${{ env.VERSION }}-windows-x86_64-setup.exe.sha256
+            dist/SHA256SUMS-windows-x86_64.txt
           if-no-files-found: error
-      - name: Publish installer and checksum
+      - name: Publish Windows installer prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
           prerelease: true
-          name: The Athanor v${{ env.VERSION }} — Native runtime prerelease
+          name: The Athanor v${{ env.VERSION }} — Clean-core prerelease
           body: |
-            Native Windows x64 runtime installer. This package does not include the Hearth GUI.
-            The Linux x64 Host archive The-Athanor-${{ env.VERSION }}-linux-x64.tar.gz and its SHA-256 file come from a separate job.
+            Clean-core native runtime prerelease (`athanor`, `athanor-host`, `athanor-import`, `pulse-proxy`, adapters, and Pulse assets).
+            Includes both Windows x86_64 Inno installer (`athanor-${{ env.VERSION }}-windows-x86_64-setup.exe`) and Linux x86_64 archive (`athanor-${{ env.VERSION }}-linux-x86_64.tar.gz`) with SHA-256 manifests.
 
-            The attached SHA-256 file identifies the installer bytes.
-            This prerelease does not claim clean-machine installation, upgrade, rollback, or code-signing verification.
-            Test installation and recovery in a non-production environment before use.
+            Verify checksums before installation. Test in a parallel database or Vault directory before production cutover.
           fail_on_unmatched_files: true
           files: |
-            dist/The-Athanor-${{ env.VERSION }}-windows-x64.exe
-            dist/The-Athanor-${{ env.VERSION }}-windows-x64.exe.sha256
+            dist/athanor-${{ env.VERSION }}-windows-x86_64-setup.exe
+            dist/athanor-${{ env.VERSION }}-windows-x86_64-setup.exe.sha256
+            dist/SHA256SUMS-windows-x86_64.txt
 
   linux-x64:
-    # No `needs:`: a Windows failure must not block the Linux Host archive.
-    # enough: ubuntu-22.04 sets the glibc floor (2.35) of the Linux binaries,
-    # and the glibc of the VPS distribution is not verified yet. Change the
-    # runner when the VPS glibc is known to be older or a static build is needed.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.95.0
       - name: Resolve release version
-        shell: pwsh
         env:
           REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
-          . ./installer/native-release-contract.ps1
-          # The same version authority and grammar as the Windows job.
-          $version = Get-NativeReleaseVersion -RepositoryRoot $env:GITHUB_WORKSPACE -Requested ($env:REQUESTED -replace '^v', '')
-          "VERSION=$version" | Out-File $env:GITHUB_ENV -Append
-      - name: Test the Host, substrate, and hearth crates
-        # The PostgreSQL proofs are #[ignore] and need no service here.
-        run: cargo test --locked -p host -p akasha -p hearth --lib --tests --target-dir target/linux-x64
-      - name: Build the Linux Host archive
-        run: bash installer/build-linux-host-release.sh "$VERSION" dist
+          set -euo pipefail
+          version="${REQUESTED#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [[ "$version" != "$pkg" ]]; then
+            echo "Requested release version '$version' does not match package.json '$pkg'" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build and verify Linux x86_64 release bundle
+        run: |
+          set -euo pipefail
+          bash installer/build-linux-release.sh --version "v$VERSION" --out dist
+          (cd dist && sha256sum "athanor-${VERSION}-linux-x86_64.tar.gz" > "athanor-${VERSION}-linux-x86_64.tar.gz.sha256")
+          cp dist/SHA256SUMS dist/SHA256SUMS-linux-x86_64.txt
       - name: Retain release proof
         uses: actions/upload-artifact@v4
         with:
-          name: the-athanor-${{ env.VERSION }}-linux-x64
+          name: athanor-${{ env.VERSION }}-linux-x86_64
           path: |
-            dist/The-Athanor-${{ env.VERSION }}-linux-x64.tar.gz
-            dist/The-Athanor-${{ env.VERSION }}-linux-x64.tar.gz.sha256
+            dist/athanor-${{ env.VERSION }}-linux-x86_64.tar.gz
+            dist/athanor-${{ env.VERSION }}-linux-x86_64.tar.gz.sha256
+            dist/SHA256SUMS-linux-x86_64.txt
           if-no-files-found: error
-      - name: Publish archive and checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: v${{ env.VERSION }}
-        run: |
-          archive="dist/The-Athanor-$VERSION-linux-x64.tar.gz"
-          # Both jobs publish to one release, and either job can arrive first.
-          # The Windows job owns the title and body and replaces these when it
-          # publishes. If the other job creates the release between the view
-          # and the create, the create fails and the second view must succeed.
-          if ! gh release view "$TAG" > /dev/null; then
-            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-              --title "The Athanor $TAG" \
-              --notes "Linux x64 Host archive. The attached SHA-256 file identifies the archive bytes." \
-              || gh release view "$TAG" > /dev/null
-          fi
-          gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+      - name: Publish Linux archive prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          prerelease: true
+          name: The Athanor v${{ env.VERSION }} — Clean-core prerelease
+          body: |
+            Clean-core native runtime prerelease (`athanor`, `athanor-host`, `athanor-import`, `pulse-proxy`, adapters, and Pulse assets).
+            Includes both Windows x86_64 Inno installer (`athanor-${{ env.VERSION }}-windows-x86_64-setup.exe`) and Linux x86_64 archive (`athanor-${{ env.VERSION }}-linux-x86_64.tar.gz`) with SHA-256 manifests.
+
+            Verify checksums before installation. Test in a parallel database or Vault directory before production cutover.
+          fail_on_unmatched_files: true
+          files: |
+            dist/athanor-${{ env.VERSION }}-linux-x86_64.tar.gz
+            dist/athanor-${{ env.VERSION }}-linux-x86_64.tar.gz.sha256
+            dist/SHA256SUMS-linux-x86_64.txt

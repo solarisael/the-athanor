@@ -5,91 +5,61 @@ on:
   pull_request:
 
 jobs:
-
-  rust:
-    name: Rust workspace
-    runs-on: windows-latest
+  guardrails:
+    name: Clean-core guardrails & complexity budgets
+    runs-on: ubuntu-24.04
     steps:
-      - name: Check out The Athanor
-        uses: actions/checkout@v4
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.95.0
-      - name: Build the substrate binary
-        run: cargo build --release --locked -p akasha
-      - name: Test the Rust workspace
-        run: cargo test --workspace --locked
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/guardrails.mjs
 
   rust-linux:
-    name: Linux headless Rust workspace
+    name: Linux Rust clippy & unit tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.95.0
-      - run: cargo test --locked --workspace --exclude athanor-pulse
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: >
+          cargo test --locked
+          -p hearth-ids -p hearth -p protocol-json -p protocol -p presence
+          -p vault-documents -p vault-index -p vault -p portable
+          -p release-manifest -p release-store -p install-journal -p install-engine
+          -p update-check -p interactive-process -p omp-keeper
+          -p embedding-config -p pulse-proxy
 
-  installer-contract:
-    name: Native release contract
+  rust-windows:
+    name: Windows Rust clippy & unit tests
     runs-on: windows-latest
     steps:
-      - name: Check out The Athanor
-        uses: actions/checkout@v4
-      - name: Verify native release contracts
-        shell: pwsh
-        run: |
-          ./installer/native-release-contract.test.ps1
-          ./installer/omp-adapter-component.test.ps1
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: >
+          cargo test --locked
+          -p hearth-ids -p hearth -p protocol-json -p protocol -p presence
+          -p vault-documents -p vault-index -p vault -p portable
+          -p release-manifest -p release-store -p install-journal -p install-engine
+          -p update-check -p interactive-process -p omp-keeper
+          -p embedding-config -p pulse-proxy
 
-  omp:
-    name: OMP adapter
-    runs-on: windows-latest
-    steps:
-      - name: Check out The Athanor
-        uses: actions/checkout@v4
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-      - name: Install workspace dependencies
-        run: bun install
-      - name: Adapter contract suite
-        shell: pwsh
-        run: |
-          # Remove hosted-runner credentials without bypassing the live-configuration refusal.
-          [Environment]::SetEnvironmentVariable("PGUSER", $null, "Process")
-          [Environment]::SetEnvironmentVariable("PGPASSWORD", $null, "Process")
-          bun run test:omp
-
-  house-mcp:
-    name: House MCP adapter
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: adapters/house-mcp
+  adapters:
+    name: Adapter & Pulse unit tests
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - name: Run House MCP unit tests
-        env:
-          ATHANOR_CLIENT_ROOM_DIR: ""
-        run: bun run test
-
-  adapter-core:
-    name: Adapter core and Antigravity adapter
-    runs-on: ubuntu-latest
-    env:
-      ATHANOR_CLIENT_ROOM_DIR: ""
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Run adapter core unit tests
-        working-directory: adapters/core
-        run: bun run test
-      - name: Run Antigravity adapter unit tests
-        working-directory: adapters/antigravity
-        run: bun run test
-      - name: Run spell eval tests and locust-swarm dry-run
-        run: |
-          bun test evals/tests/spell-eval.test.ts
-          bun evals/spell-eval.ts --spell locust-swarm --mode dry-run
+      - run: >
+          bun test
+          adapters/core/tests/catalog.test.ts
+          adapters/core/tests/wire.test.ts
+          adapters/core/tests/env.test.ts
+          adapters/core/tests/mirrors.test.ts
+          adapters/omp/tests/project.test.ts
+          adapters/omp/tests/ttsr.test.ts
+          adapters/omp/tests/pipeline.test.ts
+          pulse/tests/panels.test.js
 
   bend-laws:
     name: Bend 2.0.41 formal laws

@@ -1,7 +1,6 @@
-use super::{
-    ledger::{Change, Ledger, full},
-    uncertain,
-};
+use super::ledger::{Change, Ledger, full};
+#[cfg(unix)]
+use super::uncertain;
 use hearth_ids::RoomKey;
 use protocol::{Failure, FailureClass};
 use std::{

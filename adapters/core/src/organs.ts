@@ -100,7 +100,7 @@ export const organTools = [
             ]),
             include_history: z.boolean().optional(),
         })),
-    tool("design_doc", "Read a design system's tokens, components, contracts and guidelines. Limit defaults to 12, at most 100.", shared,
+    tool("design_doc", "Read a design system's tokens, components, contracts and guidelines. Limit defaults to 12.", shared,
         { type: "library", action: "design_doc_read" }, z.strictObject({
             system: text(160), doc_type: designDocType.nullish(), name: text(240).nullish(), group: text(160).nullish(),
             query: text(512).nullish(), include_superseded: z.boolean().optional(), limit: nonzeroU16.nullish(),
@@ -132,7 +132,7 @@ export const organTools = [
         { type: "commons", action: "hallway_create" }, z.strictObject({ hallway: slug, allowed_rooms: room.array().min(1).max(32) })),
     tool("hallway_join", "Join a Hallway that allows this room.", shared,
         { type: "commons", action: "hallway_join" }, z.strictObject({ hallway: slug })),
-    tool("hallway_read", "Read unacknowledged Hallway messages, or history after a sequence. Only an unacknowledged read can set acknowledge. Limit defaults to 50, at most 100.", shared,
+    tool("hallway_read", "Read unacknowledged Hallway messages, or history after a sequence. Only an unacknowledged read can set acknowledge. Limit defaults to 50.", shared,
         { type: "commons", action: "hallway_read" }, z.strictObject({
             hallway: slug, thread: text(128).nullish(), after: nonnegative.nullish(),
             limit: nonzeroU16.nullish(), acknowledge: z.boolean().optional(),
@@ -142,7 +142,7 @@ export const organTools = [
     tool("hallway_knock_policy", "Allow or stop knocks from one room to this room.", shared,
         { type: "commons", action: "hallway_knock_policy_set" }, z.strictObject({ from_room: room, allow: z.boolean() })),
 
-    tool("lessons", "Search this room's lessons and the commons in one family. Project lessons need project unless ids are given. Limit defaults to 12, or 50 with ids, and stops at 50.", shared,
+    tool("lessons", "Search this room's lessons and the commons in one family. Project lessons need project unless ids are given. Limit defaults to 12, or all requested ids.", shared,
         { type: "commons", action: "lessons_query" }, z.strictObject({
             family: lessonFamily, project: slug.nullish(), tag: slug.nullish(), stage: slug.nullish(),
             query: text(512).nullish(), ids: positiveId.array().optional(), trigger_only: z.boolean().optional(),
@@ -167,7 +167,7 @@ export const organTools = [
             session_id: text(128), project: slug.nullish(), surfaces: lessonSurface.array().min(1).max(16),
         })),
 
-    tool("giga_candidate_list", "List this room's GIGA candidates, newest first. Limit defaults to 50, at most 100.", shared,
+    tool("giga_candidate_list", "List this room's GIGA candidates, newest first. Limit defaults to 100.", shared,
         { type: "research", action: "giga_candidate_list" }, z.strictObject({
             state: reviewState.nullish(), before: positiveId.nullish(), limit: nonzeroU16.nullish(),
         })),
@@ -198,7 +198,7 @@ export const organTools = [
                 project: slug, slug, title: text(200), body: text(16_384),
             }),
         })),
-    tool("orihon", "Read archived turns by range, search them for excerpts, open one fold, or view the widest folds over a span. A range returns at most 64 entries.", shared,
+    tool("orihon", "Read archived turns by range, search them for excerpts, open one fold, or view the widest folds over a span. Ranges default to 64 entries and searches to 10.", shared,
         { type: "research", action: "orihon_read" }, orihonRead),
     tool("orihon_status", "Read this room's Orihon capture mode.", ompOnly,
         { type: "research", action: "orihon_status" }, z.strictObject({})),
@@ -213,7 +213,7 @@ export const organTools = [
         { type: "quests", action: "quest_board" }, z.strictObject({
             states: questState.array().optional(), after: positiveId.nullish(), limit: nonzeroU16.nullish(),
         })),
-    tool("quest_evidence", "Read one quest's attempts, acceptance items, progress and events. Each list has its own cursor. Limit stops at 100.", shared,
+    tool("quest_evidence", "Read one quest's attempts, acceptance items, progress and events. Each list has its own cursor. Limit defaults to 100.", shared,
         { type: "quests", action: "quest_evidence" }, z.strictObject({
             quest_id: positiveId, attempt_id: positiveId.nullish(), after_attempt: positiveId.nullish(),
             after_item: positiveId.nullish(), after_progress: positiveId.nullish(), after_event: positiveId.nullish(),
@@ -237,7 +237,7 @@ export const organTools = [
         })),
     tool("spell_casts", "List recent spell casts for this room, or for all of the operator's rooms with house scope.", shared,
         { type: "magic", action: "spell_casts_list" }, z.strictObject({
-            ...readScope, spell_id: slug.nullish(), limit: z.int().min(1).max(500).default(50),
+            ...readScope, spell_id: slug.nullish(), limit: nonzeroU16.default(50),
         })),
     tool("spell_tier_chains", "List the model chains bound to spell tiers.", shared,
         { type: "magic", action: "spell_tier_chains_list" }, z.strictObject(readScope)),

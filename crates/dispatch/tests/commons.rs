@@ -143,6 +143,54 @@ async fn hallway_access_needs_an_invitation_and_reading_clears_it(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
+async fn manual_pages_keep_lookahead_and_exact_ids(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    let north = open(&pool, "north", "reader")?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO lessons(scope,family,slug,title,body)
+         SELECT 'north','coding','care-'||i,'Care','Lens' FROM generate_series(1,102) i RETURNING id",
+    ).fetch_all(&pool).await?;
+    sqlx::raw_sql(
+        "INSERT INTO hallway_channels(hallway) VALUES ('bridge');
+         INSERT INTO hallway_members(hallway,room) VALUES ('bridge','north'),('bridge','south');
+         INSERT INTO hallway_messages(hallway,from_room,request_id,body)
+         SELECT 'bridge','south',gen_random_uuid(),'Lens' FROM generate_series(1,102)",
+    )
+    .execute(&pool)
+    .await?;
+    for (limit, count, more) in [
+        (None, 12, true),
+        (Some(101), 101, true),
+        (Some(u16::MAX), 102, false),
+    ] {
+        let query = json!({"action":"lessons_query","family":"coding","limit":limit});
+        let Reply::LessonsQuery {
+            lessons,
+            more: next,
+        } = send(&north, "north", query).await?
+        else {
+            bail!("missing lessons")
+        };
+        assert_eq!((lessons.len(), next), (count, more));
+        let read = json!({"action":"hallway_read","hallway":"bridge","after":0,"limit":limit});
+        let Reply::HallwayRead {
+            messages,
+            more: next,
+        } = send(&north, "north", read).await?
+        else {
+            bail!("missing messages")
+        };
+        assert_eq!((messages.len(), next), (limit.map_or(50, |_| count), more));
+    }
+    let exact = json!({"action":"lessons_query","family":"coding","ids":ids});
+    let Reply::LessonsQuery { lessons, more } = send(&north, "north", exact).await? else {
+        bail!("missing exact lessons")
+    };
+    assert_eq!((lessons.len(), more), (ids.len(), false));
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn rooms_edit_commons_lessons_but_delete_only_their_own(pool: PgPool) -> Result<()> {
     setup(&pool).await?;
     let north = open(&pool, "north", "reader")?;

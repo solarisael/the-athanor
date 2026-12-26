@@ -101,7 +101,7 @@ impl HouseBackend {
 }
 
 fn limit(request: &RecallQuery) -> usize {
-    usize::from(request.limit.map_or(12, |n| n.get().min(100)))
+    request.limit.map_or(12, |n| usize::from(n.get()))
 }
 
 pub(crate) async fn prepare_evidence<FR, FP>(

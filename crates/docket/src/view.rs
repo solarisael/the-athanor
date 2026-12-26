@@ -7,7 +7,7 @@ use protocol::commands::quests::{
 use sqlx::{Row, postgres::PgRow};
 use std::num::NonZeroU16;
 
-const MAX_ROWS: i64 = 100;
+const DEFAULT_ROWS: i64 = 100;
 
 /// Rows with an id above `after`, in id order.
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,8 +22,7 @@ impl Page {
     }
 
     fn rows(self) -> i64 {
-        self.limit
-            .map_or(MAX_ROWS, |n| i64::from(n.get()).min(MAX_ROWS))
+        self.limit.map_or(DEFAULT_ROWS, |n| i64::from(n.get()))
     }
 }
 

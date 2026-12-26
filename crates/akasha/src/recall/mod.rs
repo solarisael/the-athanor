@@ -84,7 +84,7 @@ async fn find(
     profile: RankingProfile,
     semantic: Option<(&str, &[f32], f64)>,
 ) -> Result<Recall, Error> {
-    let limit = i64::from(request.limit.map_or(12, |limit| limit.get().min(100)));
+    let limit = request.limit.map_or(12, |n| i64::from(n.get()));
     let query = request.query.as_str();
     let bias = profile.bias();
     let room = actor.room.as_str();

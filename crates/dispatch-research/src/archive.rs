@@ -6,7 +6,7 @@ use protocol::{
     commands::research::{OrihonEntry, OrihonRead, Reply},
 };
 
-const MAX_ENTRIES: usize = 64;
+const DEFAULT_ENTRIES: usize = 64;
 /// One archived unit can exceed this, so every page admits its first entry.
 const PAGE_BYTES: usize = 512 * 1024;
 
@@ -28,7 +28,7 @@ pub async fn read_archive(archive: &impl Archive, read: &OrihonRead) -> Result<R
 
     let (entries, next) = match *read {
         OrihonRead::Search { ref query, limit } => {
-            let count = limit.map_or(10, |n| usize::from(n.get())).min(MAX_ENTRIES);
+            let count = limit.map_or(10, |n| usize::from(n.get()));
             let hits = orihon_fold::search_through(archive, query.as_str(), count, end)
                 .await
                 .map_err(storage)?;
@@ -42,12 +42,12 @@ pub async fn read_archive(archive: &impl Archive, read: &OrihonRead) -> Result<R
             (entries, None)
         }
         OrihonRead::Range { start, limit } => {
-            let count = limit.map_or(MAX_ENTRIES, |n| usize::from(n.get()));
-            page(archive, start, end, count.min(MAX_ENTRIES), false).await?
+            let count = limit.map_or(DEFAULT_ENTRIES, |n| usize::from(n.get()));
+            page(archive, start, end, count, false).await?
         }
         OrihonRead::View { start, end: cut } => {
             let stop = cut.map_or(end, |cut| cut.min(end));
-            page(archive, start, stop, MAX_ENTRIES, true).await?
+            page(archive, start, stop, DEFAULT_ENTRIES, true).await?
         }
         OrihonRead::Unfold { level, first } => (unfold(archive, level, first).await?, None),
     };

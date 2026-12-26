@@ -68,7 +68,7 @@ pub struct HallwayRead {
     /// Reads history after this sequence. Cannot be acknowledged.
     #[serde(default)]
     pub after: Option<u64>,
-    /// Defaults to 50, at most 100.
+    /// Defaults to 50.
     #[serde(default)]
     pub limit: Option<NonZeroU16>,
     /// Marks the returned messages read for this room.
@@ -107,7 +107,7 @@ pub struct LessonsQuery {
     pub trigger_only: bool,
     #[serde(default)]
     pub offset: u32,
-    /// Defaults to 12, or 50 with `ids`. At most 50.
+    /// Defaults to 12, or all requested IDs with `ids`.
     #[serde(default)]
     pub limit: Option<NonZeroU16>,
 }

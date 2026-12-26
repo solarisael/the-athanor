@@ -268,6 +268,25 @@ async fn a_report_is_leased_then_reviewed_by_another_room(pool: PgPool) -> Resul
 }
 
 #[sqlx::test(migrations = false)]
+async fn board_pages_honor_manual_limits(pool: PgPool) -> Result<()> {
+    let Board { east, .. } = setup(&pool).await?;
+    sqlx::query(
+        "INSERT INTO docket_quests(goal_id,slug,title)
+        SELECT goal_id,'lamp-'||i,'Lamp' FROM docket_goals CROSS JOIN generate_series(1,101) i",
+    )
+    .execute(&pool)
+    .await?;
+    for (limit, count) in [(None, 100), (Some(101), 101)] {
+        let query = json!({"type":"quests","action":"quest_board","states":[],"limit":limit});
+        let Reply::QuestBoard { quests } = ask(&east, &frame("east", query)?).await? else {
+            bail!("missing board")
+        };
+        assert_eq!(quests.len(), count);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn the_board_lists_open_work_and_hides_foreign_drafts(pool: PgPool) -> Result<()> {
     let Board {
         east, west, quest, ..

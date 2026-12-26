@@ -117,8 +117,8 @@ pub async fn list_recent_casts(
     spell: Option<&Slug>,
     limit: i64,
 ) -> Result<Vec<StoredCast>, Error> {
-    if !(1..=500).contains(&limit) {
-        return Err(Error::Invalid("cast limit must be between 1 and 500"));
+    if !(1..=i64::from(u16::MAX)).contains(&limit) {
+        return Err(Error::Invalid("cast limit must be a positive u16"));
     }
 
     Ok(sqlx::query_as(

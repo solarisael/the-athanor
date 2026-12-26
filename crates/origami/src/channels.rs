@@ -145,7 +145,7 @@ pub async fn read(room: &Room<'_>, request: &HallwayRead) -> Result<Page, Error>
     }
 
     let hallway = request.hallway.as_str();
-    let limit = request.limit.map_or(50, |n| usize::from(n.get().min(100)));
+    let limit = request.limit.map_or(50, |n| usize::from(n.get()));
     let mut tx = room.pool.begin().await?;
 
     sqlx::query_scalar::<_, String>(

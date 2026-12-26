@@ -22,10 +22,8 @@ pub async fn search(pool: &PgPool, room: &RoomKey, request: &LessonsQuery) -> Re
         ));
     }
 
-    let default = if ids.is_empty() { 12 } else { 50 };
-    let limit = request
-        .limit
-        .map_or(default, |n| usize::from(n.get().min(50)));
+    let default = if ids.is_empty() { 12 } else { ids.len() };
+    let limit = request.limit.map_or(default, |n| usize::from(n.get()));
 
     let mut lessons: Vec<Lesson> = sqlx::query_as(
         "SELECT l.* FROM lessons l,

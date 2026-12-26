@@ -186,12 +186,10 @@ async fn room_registry_overrides_the_house_without_writing_it(pool: PgPool) -> R
     };
     assert_eq!(chains[0].chain, ["provider/house"]);
 
-    for command in [tier(&[]), json!({"action":"spell_casts_list","limit":501})] {
-        assert_eq!(
-            refused(&north, command).await?.class(),
-            FailureClass::InvalidInput
-        );
-    }
+    assert_eq!(
+        refused(&north, tier(&[])).await?.class(),
+        FailureClass::InvalidInput
+    );
     Ok(())
 }
 
@@ -202,7 +200,7 @@ async fn cast_history_stops_at_the_operator(pool: PgPool) -> Result<()> {
     let sibling = cast(&open(&pool, "east", "reader")?).await?;
     cast(&open(&pool, "south", "rival")?).await?;
 
-    let recent = json!({"action":"spell_casts_list","spell_id":"survey","limit":10});
+    let recent = json!({"action":"spell_casts_list","spell_id":"survey","limit":u16::MAX});
     let Reply::SpellCastsList { casts } = ask(&north, recent.clone()).await? else {
         bail!("missing casts")
     };

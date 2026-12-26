@@ -16,8 +16,7 @@ use protocol::{
 use sqlx::PgConnection;
 use std::num::NonZeroU16;
 
-const MAX_ROWS: NonZeroU16 = NonZeroU16::MIN.saturating_add(99);
-const DEFAULT_ROWS: NonZeroU16 = NonZeroU16::MIN.saturating_add(49);
+const DEFAULT_ROWS: NonZeroU16 = NonZeroU16::MIN.saturating_add(99);
 
 pub(crate) async fn list(
     ctx: &Context<'_>,
@@ -69,7 +68,7 @@ pub(crate) async fn maintain(
     let store = Store::new(ctx.pool.clone());
     let scope = Scope::Room(&ctx.actor.room);
     let eligible = store
-        .list_purgable(scope, limit.unwrap_or(MAX_ROWS).min(MAX_ROWS))
+        .list_purgable(scope, limit.unwrap_or(DEFAULT_ROWS))
         .await
         .map_err(failure)?;
 

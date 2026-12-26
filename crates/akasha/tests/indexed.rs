@@ -24,6 +24,32 @@ async fn schema(pool: &PgPool) -> Result<(), Error> {
     Ok(())
 }
 
+#[sqlx::test(migrations = false)]
+async fn manual_recall_limits_are_independent_of_scoring_depth(pool: PgPool) -> Result<(), Error> {
+    schema(&pool).await?;
+    install(&pool).await?;
+    sqlx::query(
+        "INSERT INTO memories(room,operator_key,title,body)
+        SELECT 'study','reader','Lamp','lantern' FROM generate_series(1,102)",
+    )
+    .execute(&pool)
+    .await?;
+    let reader = Actor {
+        room: RoomKey::parse("study").unwrap(),
+        operator: OperatorKey::parse("reader").unwrap(),
+    };
+    for (limit, count) in [(None, 12), (NonZeroU16::new(101), 101)] {
+        let request = RecallQuery {
+            include_neighbors: false,
+            query: NonEmptyText::parse("lantern").unwrap(),
+            limit,
+        };
+        let hits = search(&pool, &reader, &request, RankingProfile::Flat).await?;
+        assert_eq!(hits.memories.len(), count);
+    }
+    Ok(())
+}
+
 async fn recall(pool: &PgPool, text: &str) -> Result<Vec<MemoryMatch>, Error> {
     let reader = Actor {
         room: RoomKey::parse("study").unwrap(),

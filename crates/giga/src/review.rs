@@ -84,7 +84,7 @@ impl Store {
              WHERE ($1::text IS NULL OR room = $1) AND ($2::bigint IS NULL OR candidate_id < $2)
 AND ($4::text IS NULL OR review_state=$4)
              ORDER BY candidate_id DESC LIMIT $3",
-        ).bind(scope.room()).bind(before.map(PositiveId::get)).bind(i64::from(limit.get().min(100))).bind(state.map(|value|value.as_str()))
+        ).bind(scope.room()).bind(before.map(PositiveId::get)).bind(i64::from(limit.get())).bind(state.map(|value|value.as_str()))
             .fetch_all(&self.pool).await?;
         rows.into_iter().map(decode_candidate).collect()
     }

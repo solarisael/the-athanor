@@ -128,6 +128,17 @@ async fn write_design(backend: &HouseBackend, command: Value) -> Result<i64> {
     Ok(id)
 }
 
+#[sqlx::test(migrations = false)]
+async fn design_pages_honor_manual_limits(pool: PgPool) -> Result<()> {
+    let north = setup(&pool).await?;
+    for i in 0..102 {
+        write_design(&north, draft(&format!("Lamp {i}"), None)).await?;
+    }
+    assert_eq!(designs(&north, json!({})).await?.0.len(), 12);
+    assert_eq!(designs(&north, json!({"limit":101})).await?.0.len(), 101);
+    Ok(())
+}
+
 fn familiar(id: &str, name: &str) -> Value {
     json!({"id":id,"name":name,"lane":"smol-scout","description":"Maps the shore"})
 }

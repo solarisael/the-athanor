@@ -260,6 +260,35 @@ async fn each_promotion_target_is_written_once_for_its_room_and_operator(
 }
 
 #[sqlx::test(migrations = false)]
+async fn manual_giga_pages_honor_limits(pool: PgPool) -> Result<()> {
+    let east = setup(&pool).await?;
+    for i in 0..102 {
+        capture(&pool, &format!("empty-{i}"), &[]).await?;
+    }
+    for i in 0..13 {
+        capture(
+            &pool,
+            &format!("batch-{i}"),
+            &["a", "b", "c", "d", "e", "f", "g", "h"],
+        )
+        .await?;
+    }
+    for (limit, count) in [(None, 100), (Some(101), 101)] {
+        let list = json!({"action":"giga_candidate_list","limit":limit});
+        let Reply::GigaCandidateList { candidates } = run(&east, "east", list).await? else {
+            bail!("missing candidates")
+        };
+        assert_eq!(candidates.len(), count);
+        let check = json!({"action":"giga_queue_maintenance","operation":"check","limit":limit});
+        let Reply::GigaQueueMaintenance { eligible, .. } = run(&east, "east", check).await? else {
+            bail!("missing maintenance preview")
+        };
+        assert_eq!(eligible.len(), count);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn maintenance_deletes_only_this_rooms_finished_events(pool: PgPool) -> Result<()> {
     let east = setup(&pool).await?;
     let west = open(&pool, "west", "reader")?;
@@ -409,6 +438,39 @@ async fn orihon_pages_resume_without_gaps_and_folds_open_to_their_sources(
             next: None
         }
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn manual_archive_pages_honor_limits(pool: PgPool) -> Result<()> {
+    let east = setup(&pool).await?;
+    let room = RoomKey::parse("east")?;
+    let archive = PgArchive::new(&pool, &room);
+    for seq in 0..66 {
+        archive
+            .save(&Entry::new(Key::Unit(seq), "lantern")?)
+            .await?;
+    }
+    for (mut command, default) in [
+        (json!({"action":"orihon_read","mode":"range","start":0}), 64),
+        (
+            json!({"action":"orihon_read","mode":"search","query":"lantern"}),
+            10,
+        ),
+    ] {
+        for count in [default, 65, 66] {
+            let Reply::OrihonRead { entries, .. } = run(&east, "east", command.clone()).await?
+            else {
+                bail!("missing archive page")
+            };
+            assert_eq!(entries.len(), count);
+            command["limit"] = if count == default {
+                json!(65)
+            } else {
+                json!(u16::MAX)
+            };
+        }
+    }
     Ok(())
 }
 

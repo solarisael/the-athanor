@@ -64,7 +64,7 @@ fn entity(row: Entity) -> F<CanonEntity> {
 }
 
 async fn read_designs(ctx: &Context<'_>, request: &DesignDocRead) -> F<Reply> {
-    let limit = request.limit.map_or(12, |limit| limit.get().min(100));
+    let limit = request.limit.map_or(12, |limit| limit.get());
     let rows = designs::read(ctx.pool, ctx.actor, request, limit)
         .await
         .map_err(dispatch_context::akasha)?;

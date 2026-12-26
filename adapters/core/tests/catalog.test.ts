@@ -158,7 +158,7 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["lessons_evaluate", { surfaces: [{ surface: "tool", name: "Edit", text: "tide" }] }],
         ["quest_report", { report: { kind: "progress", body: "Lit", lease_token: digest } }],
         ["spell_upsert", { scope: "house" }],
-        ["spell_casts", { limit: 501 }],
+        ["spell_casts", { limit: 65_536 }],
     ];
 
     for (const [name, change] of refused) {
@@ -361,6 +361,7 @@ test("tools fill the target kind and defaults the wire requires", () => {
         type: "research", action: "giga_promote", candidate_id: 1, target: { kind: "memory", ...target },
     });
     expect(parseTool("spell_casts", {})).toEqual({ type: "magic", action: "spell_casts_list", limit: 50 });
+    expect(parseTool("spell_casts", { limit: 65_535 })).toMatchObject({ limit: 65_535 });
 });
 
 test("raw commands cannot mix actions, scopes, events or numeric widths", () => {

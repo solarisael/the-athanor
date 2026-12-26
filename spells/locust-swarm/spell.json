@@ -68,6 +68,22 @@
   "proofCheckers": ["file-quote"],
   "bounceCap": 1,
   "reportSchema": {
+    "$defs": {
+      "actualModel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "tier", "model", "honesty"],
+        "properties": {
+          "role": { "type": "string", "enum": ["scout", "verifier"] },
+          "tier": { "type": "string", "minLength": 1 },
+          "model": { "type": ["string", "null"] },
+          "honesty": {
+            "type": "string",
+            "enum": ["Primary", "DisclosedFallback", "Unverifiable", "SilentFallback"]
+          }
+        }
+      }
+    },
     "type": "object",
     "additionalProperties": false,
     "required": [
@@ -128,20 +144,7 @@
           },
           "actualModels": {
             "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["role", "tier", "model", "honesty"],
-              "properties": {
-                "role": { "type": "string", "enum": ["scout", "verifier"] },
-                "tier": { "type": "string", "minLength": 1 },
-                "model": { "type": ["string", "null"] },
-                "honesty": {
-                  "type": "string",
-                  "enum": ["Primary", "DisclosedFallback", "Unverifiable", "SilentFallback"]
-                }
-              }
-            }
+            "items": { "$ref": "#/$defs/actualModel" }
           },
           "modelHonesty": {
             "type": "string",
@@ -225,6 +228,5 @@
         }
       }
     }
-  },
-  "evalSuite": "evals/spells/locust-swarm/cases.json"
+  }
 }

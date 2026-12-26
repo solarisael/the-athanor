@@ -20,6 +20,11 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.5] — 2026-12-26
+
+### Added
+- Restored OMP slash commands for manual Recall policy control (`/recall [status|auto|conversation|work|mixed|quiet]` and the RPG shortcuts `/magus`, `/paladin`, `/bard`, `/warlock`, `/rogue`, `/warrior`), Host vitals (`/insula`), and live room switching/detachment (`/spirit [status|off|<room>]`).
+
 ## [0.8.0-rc.4] — 2026-12-26
 
 ### Added

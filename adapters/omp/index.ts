@@ -7,6 +7,7 @@ import { orihonMode } from "../core/src/inputs.ts";
 import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/src/mirrors.ts";
 import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
+import { registerCommands } from "./commands.ts";
 import { archiveTurn, chooseMode, foldContext, ompSession, refreshFold, turnEntry, type Fold } from "./orihon.ts";
 import { TaskBook } from "./task-book.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
@@ -20,11 +21,38 @@ const orihonChoices: readonly string[] = ["status", ...orihonMode.options];
 export default function athanor(pi: ExtensionAPI) {
   const pipeline = new Pipeline();
   let session: Session | undefined;
+  let detached = false;
+  let knownRooms: string[] = [];
 
   function active() {
+    if (detached) throw new Error("Athanor is detached; run /spirit <room> to attach");
     if (!session) throw new Error("Athanor is not configured");
 
     return session;
+  }
+
+  function detach(ctx: ExtensionContext) {
+    session?.task?.close();
+    session?.client.close();
+    session = undefined;
+    detached = true;
+    showStatus(ctx, { state: "Idle" });
+  }
+
+  async function attach(room: string, ctx: ExtensionContext) {
+    const candidate = new Session(room);
+    try {
+      await candidate.request("orihon_status", {});
+    } catch (error) {
+      candidate.client.close();
+      throw error;
+    }
+    session?.task?.close();
+    session?.client.close();
+    session = candidate;
+    detached = false;
+    await select(candidate, ctx);
+    return candidate;
   }
 
   // Ambient hooks must not block an ordinary OMP turn. Explicit tools below
@@ -52,6 +80,7 @@ export default function athanor(pi: ExtensionAPI) {
       // A resumed session also missed what the others said since its own last turn.
       current.opened = undefined;
       await current.request("orihon_status", {});
+      current.client.spirits().then(({ rooms }) => { knownRooms = rooms; }, () => {});
     }
   }
 
@@ -59,12 +88,19 @@ export default function athanor(pi: ExtensionAPI) {
     session?.task?.close();
     session?.client.close();
     session = undefined;
+    detached = false;
     session = new Session();
     return select(session, ctx);
   }));
 
-  pi.on("session_switch", ({ reason }, ctx) => hook("SessionStart", ctx, () => select(active(), ctx, reason === "fork")));
-  pi.on("session_branch", (_, ctx) => hook("SessionStart", ctx, () => select(active(), ctx, true)));
+  pi.on("session_switch", ({ reason }, ctx) => {
+    if (detached) return;
+    return hook("SessionStart", ctx, () => select(active(), ctx, reason === "fork"));
+  });
+  pi.on("session_branch", (_, ctx) => {
+    if (detached) return;
+    return hook("SessionStart", ctx, () => select(active(), ctx, true));
+  });
 
   pi.on("turn_end", (event, ctx) => {
     if (ctx.agent.kind === "sub") return session?.task?.turn(event);
@@ -90,7 +126,9 @@ export default function athanor(pi: ExtensionAPI) {
     return { messages: foldContext(messages, ctx.sessionManager.getBranch(), session.config.room, fold) };
   });
 
-  pi.on("before_agent_start", (event, ctx) => hook("PreInvocation", ctx, async () => {
+  pi.on("before_agent_start", (event, ctx) => {
+    if (detached) return;
+    return hook("PreInvocation", ctx, async () => {
     const current = active();
     const query = promptQuery(event.prompt, current.config.token);
     current.calls = 0;
@@ -121,7 +159,8 @@ export default function athanor(pi: ExtensionAPI) {
     } finally {
       showStatus(ctx, current.context);
     }
-  }));
+  });
+  });
 
   pi.on("tool_call", async (event, ctx) => {
     if (tools.some(tool => tool.name === event.toolName)) {
@@ -136,7 +175,7 @@ export default function athanor(pi: ExtensionAPI) {
   });
 
   pi.on("agent_end", (event, ctx) => {
-    if (event.willContinue) return;
+    if (event.willContinue || detached) return;
     if (ctx.agent.kind === "sub") return session?.task?.finish();
 
     // OMP can switch sessions while this run waits in the queue.
@@ -198,6 +237,15 @@ export default function athanor(pi: ExtensionAPI) {
     },
   });
 
+  registerCommands(pi, {
+    pipeline,
+    current: () => session,
+    active,
+    rooms: () => knownRooms,
+    attach,
+    detach,
+  });
+
   for (const { name, description, schema } of tools) {
     pi.registerTool({
       name,
@@ -216,8 +264,13 @@ export default function athanor(pi: ExtensionAPI) {
 
 class Session {
   startedAt = new Date().toISOString();
-  readonly config = resolveEnv();
-  readonly client = new HostClient(this.config);
+  readonly config: ReturnType<typeof resolveEnv>;
+  readonly client: HostClient;
+
+  constructor(roomOverride?: string) {
+    this.config = resolveEnv(roomOverride ? { ...process.env, ATHANOR_ROOM: roomOverride } : process.env);
+    this.client = new HostClient(this.config);
+  }
   readonly guard = new LessonGuard();
   readonly chat = new ChatMirror();
   readonly knock = new KnockMirror();

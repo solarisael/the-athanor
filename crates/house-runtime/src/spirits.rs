@@ -5,6 +5,7 @@ use akasha::{EmbedClient, spirits::active_spirits};
 use anyhow::{Context, Result, bail};
 use dispatch::{HouseBackend, PgHouse, RoomIdentity};
 use hearth_ids::{OperatorKey, RoomKey, Slug};
+use jev_client::JevClient;
 use sqlx::{PgPool, postgres::PgListener};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_util::task::TaskTracker;
@@ -16,6 +17,7 @@ struct Supervisor {
     house_id: Slug,
     secret: [u8; 32],
     embed_client: Option<Arc<EmbedClient>>,
+    jev_client: Option<Arc<JevClient>>,
     background: Background,
     draining: BTreeMap<RoomKey, TaskTracker>,
 }
@@ -27,6 +29,7 @@ pub(super) async fn start(
     secret: [u8; 32],
     source: RoomSource,
     embed_client: Option<Arc<EmbedClient>>,
+    jev_client: Option<Arc<JevClient>>,
 ) -> Result<()> {
     let house_id = dispatch::postgres_house_id(&runtime.state_dir)?;
     // Listen before taking the first snapshot: a commit during startup cannot be missed.
@@ -38,6 +41,7 @@ pub(super) async fn start(
         secret,
         runtime.cancel.clone(),
         &runtime.tasks,
+        jev_client.clone(),
     )
     .await?;
     let mut supervisor = Supervisor {
@@ -47,6 +51,7 @@ pub(super) async fn start(
         house_id,
         secret,
         embed_client,
+        jev_client,
         background,
         draining: BTreeMap::new(),
     };
@@ -208,6 +213,7 @@ impl Supervisor {
         if let Some(client) = &self.embed_client {
             pg = pg.with_embed_client(client.clone());
         }
+        pg = pg.with_jev_client(self.jev_client.clone());
         pg.provision().await?;
         let room = self.runtime.prepare(HouseBackend::Postgres(pg)).await?;
         self.background.open(&room).await?;

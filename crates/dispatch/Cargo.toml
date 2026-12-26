@@ -22,6 +22,7 @@ hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 hmac = "0.12"
 insula = { path = "../insula" }
+jev-client = { path = "../jev-client" }
 lessons = { path = "../lessons" }
 origami = { path = "../origami" }
 orihon = { path = "../orihon" }

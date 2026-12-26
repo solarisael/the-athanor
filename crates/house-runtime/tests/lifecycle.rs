@@ -106,6 +106,7 @@ async fn retiring_room_fences_its_replacement_without_blocking_its_sibling(
             nats_url: std::env::var("NATS_URL")?,
             source: RoomSource::Spirits,
             embed_client: None,
+            jev_client: None,
         },
     })
     .await?;

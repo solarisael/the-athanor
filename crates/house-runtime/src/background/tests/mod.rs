@@ -112,6 +112,7 @@ async fn workers_exclude_known_and_assistant_lines_and_release_the_retired_curso
             nats_url,
             source: RoomSource::Spirits,
             embed_client: Some(Arc::new(embed_client)),
+            jev_client: None,
         },
     })
     .await?;

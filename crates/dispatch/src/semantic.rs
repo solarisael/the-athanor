@@ -2,6 +2,7 @@
 use std::sync::Arc;
 
 use akasha::{Actor, EmbedClient, recall};
+use jev_client::JevClient;
 use hearth_ids::{NonEmptyText, UnitFraction};
 use protocol::commands::memory::RecallQuery;
 
@@ -13,6 +14,12 @@ impl PgHouse {
     /// Share one connection pool across rooms. Without it, recall stays lexical.
     pub fn with_embed_client(mut self, client: Arc<EmbedClient>) -> Self {
         self.embed_client = Some(client);
+        self
+    }
+
+    /// Share one optional TypeSafe/Jev client across rooms. Without it, turns stay local.
+    pub fn with_jev_client(mut self, client: Option<Arc<JevClient>>) -> Self {
+        self.jev_client = client;
         self
     }
 

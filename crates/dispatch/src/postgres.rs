@@ -4,6 +4,7 @@ use akasha::{Actor, EmbedClient, canon, recall::QueryVector, remember, spirits};
 use dispatch_context::{Context, require_active_spirit};
 use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
 use hearth_ids::{CommonsOrRoomKey, Slug};
+use jev_client::JevClient;
 use protocol::{
     ClientCommand as C, ClientEnvelope, FailureClass, RecallHit, ServerResponse as R,
     commands::memory::{RecallQuery, RememberWrite},
@@ -41,6 +42,7 @@ pub struct PgHouse {
     pub(crate) claims: planes::Claims,
     insula: insula::Insula,
     pub(crate) embed_client: Option<Arc<EmbedClient>>,
+    pub(crate) jev_client: Option<Arc<JevClient>>,
 }
 
 impl PgHouse {
@@ -61,6 +63,7 @@ impl PgHouse {
             claims: planes::Claims::default(),
             insula,
             embed_client: None,
+            jev_client: None,
         }
     }
 
@@ -205,10 +208,12 @@ impl PgHouse {
         let actor = self.actor()?;
         let profile = dispatch_library::recall_profile(&self.pool, &actor).await?;
         let query = &request.query;
+        let jev = self.jev_client.as_deref();
         dispatch_library::prepare::context(
             &actor.room,
             request,
             profile,
+            jev,
             |name| dispatch_library::prepare::lessons(&self.pool, &actor, name, request),
             |bound, mode| async move {
                 let vector = QueryVector::optional(self.embed_client.as_deref(), query).await;
@@ -230,6 +235,10 @@ impl PgHouse {
                     vector.as_ref(),
                 )
                 .await?;
+                let (hits, cards) = tokio::join!(
+                    jev_client::refine_hits(jev, query.as_str(), hits),
+                    jev_client::refine_cards(jev, query.as_str(), cards),
+                );
                 Ok((hits, cards))
             },
             |()| self.past(query.as_str()),

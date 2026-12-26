@@ -7,6 +7,7 @@ use akasha::EmbedClient;
 use anyhow::{Result, bail};
 use dispatch::{HouseBackend, RoomIdentity, VaultHouse};
 use hearth_ids::RoomKey;
+use jev_client::JevClient;
 use protocol::HouseMode;
 use sessions::Sessions;
 use sqlx::PgPool;
@@ -31,6 +32,8 @@ pub enum Mode {
         source: RoomSource,
         /// Shared by every room. Without it, recall is lexical only.
         embed_client: Option<Arc<EmbedClient>>,
+        /// Optional TypeSafe/Jev judge shared across GIGA and turn seams.
+        jev_client: Option<Arc<JevClient>>,
     },
 }
 
@@ -84,6 +87,7 @@ impl House {
                 nats_url,
                 source,
                 embed_client,
+                jev_client,
             } => {
                 let pool = PgPool::connect(&database_url).await?;
                 house.pool = Some(pool.clone());
@@ -94,6 +98,7 @@ impl House {
                     config.secret,
                     source,
                     embed_client,
+                    jev_client,
                 )
                 .await
             }

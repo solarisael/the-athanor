@@ -50,6 +50,7 @@ impl VaultHouse {
             &self.identity.room,
             request,
             profile,
+            None,
             |_| async { Ok(String::new()) },
             |bound, _| async move {
                 let hits = self

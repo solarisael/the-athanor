@@ -1,7 +1,7 @@
 //! PostgreSQL rooms own both workers; the House drains their shared connection last.
 mod extraction;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow};
 use async_nats::{Client, jetstream};
@@ -11,6 +11,7 @@ use giga::{RoomWorker, RunOutcome, Store};
 use hearth::machines::{Transition, giga::GigaWorkerEvent};
 use hearth_ids::{RoomKey, Slug};
 use insula::Insula;
+use jev_client::{GigaJudge, JevClient};
 use origami::cranes::Broker;
 use sqlx::PgPool;
 use tokio::{
@@ -53,6 +54,7 @@ pub(crate) struct Background {
     client: Client,
     secret: [u8; 32],
     insula: Insula,
+    jev_client: Option<Arc<JevClient>>,
     shutdown: CancellationToken,
     consumers: TaskTracker,
 }
@@ -65,12 +67,14 @@ impl Background {
         secret: [u8; 32],
         cancel: CancellationToken,
         tasks: &TaskTracker,
+        jev_client: Option<Arc<JevClient>>,
     ) -> Result<Self> {
         let client = timeout(IO_LIMIT, connect(nats_url))
             .await?
             .map_err(|_| anyhow!("House NATS connection failed"))?;
         let background = Self {
             insula: Insula::new(pool.clone(), house_id),
+            jev_client,
             pool,
             client: client.clone(),
             secret,
@@ -170,12 +174,14 @@ impl Background {
     }
 
     async fn giga(&self, identity: &RoomIdentity, cancel: &CancellationToken) {
-        let mut worker = RoomWorker::new(identity.room.clone(), IO_LIMIT);
+        let deadline = jev_client::worker_deadline(self.jev_client.as_deref(), IO_LIMIT);
+        let mut worker = RoomWorker::new(identity.room.clone(), deadline);
         let store = Store::new(self.pool.clone());
         let local = Local {
             pool: &self.pool,
             operator: identity.operator.as_ref(),
         };
+        let classifier = GigaJudge::new(self.jev_client.as_deref(), &local);
         let mut ticks = interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.worker_edge(&mut worker, GigaWorkerEvent::Enable).await;
@@ -183,7 +189,7 @@ impl Background {
         // Let an admitted capture settle. RoomWorker bounds the claim and commit
         // independently, and an interrupted lease is reclaimed by PostgreSQL.
         while cancel.run_until_cancelled(ticks.tick()).await.is_some() {
-            let changes = match worker.run_once(&store, &local, &local).await {
+            let changes = match worker.run_once(&store, &local, &classifier).await {
                 Ok(RunOutcome::NoClaim(changes)) => changes,
                 Ok(RunOutcome::Settled {
                     transitions,

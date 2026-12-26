@@ -14,6 +14,7 @@ giga = { path = "../giga" }
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 insula = { path = "../insula" }
+jev-client = { path = "../jev-client" }
 origami = { path = "../origami" }
 protocol = { path = "../protocol" }
 sessions = { path = "../sessions" }

@@ -3,6 +3,7 @@ use std::{io::Write, net::SocketAddr, path::PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use embedding_config::EmbeddingArgs;
+use jev_config::JevArgs;
 use hearth_ids::RoomKey;
 use house_runtime::{Config, House, Mode, RoomSource};
 use std::{fs, io::ErrorKind, path::Path};
@@ -47,6 +48,9 @@ struct Args {
     // Optional in Postgres mode. Vault never reads these values.
     #[command(flatten)]
     embedding: EmbeddingArgs,
+    // Optional opt-in TypeSafe/Jev judge. Vault and disabled runs ignore these values.
+    #[command(flatten)]
+    jev: JevArgs,
 }
 
 fn parse_room(raw: &str) -> Result<RoomKey, String> {
@@ -82,6 +86,7 @@ impl Args {
                 database_url: self.database_url.context("missing --database-url")?,
                 nats_url: self.nats_url.context("missing --nats-url")?,
                 embed_client: self.embedding.client()?,
+                jev_client: self.jev.client()?,
                 source: if self.rooms.is_empty() {
                     RoomSource::Spirits
                 } else {

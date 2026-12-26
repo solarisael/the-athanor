@@ -2,6 +2,7 @@
 use crate::F;
 use dispatch_context::{require_active_spirit, sql, storage};
 use hearth_ids::{RoomKey, Slug};
+use jev_client::JevClient;
 use presence::{LessonCard, Mode, PastTurn, PresenceFrame, RecallProfile, recall::Intent};
 use protocol::{RecallHit, commands::PrepareContext};
 use std::{future::Future, num::NonZeroU16};
@@ -10,6 +11,7 @@ pub async fn context<'a, FL, FR, FP>(
     room: &RoomKey,
     request: &'a PrepareContext,
     mut profile: RecallProfile,
+    jev: Option<&JevClient>,
     familiar: impl FnOnce(&'a str) -> FL,
     recall: impl FnOnce(NonZeroU16, Mode) -> FR,
     past: impl FnOnce(()) -> FP,
@@ -30,6 +32,7 @@ where
     if profile.requested.is_none() && task_request(query) {
         profile.intent = Intent::TechnicalProject;
     }
+    jev_client::apply_mode(jev, &mut profile, query).await;
     let plan = profile.plan(query);
     let bound = u16::try_from(plan.limit()).map_err(storage)?;
     let ((hits, cards), turns) = match NonZeroU16::new(bound) {

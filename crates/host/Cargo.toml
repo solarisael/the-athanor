@@ -14,6 +14,7 @@ axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 dispatch = { path = "../dispatch" }
 embedding-config = { path = "../embedding-config" }
+jev-config = { path = "../jev-config" }
 getrandom = { version = "0.3", features = ["std"] }
 hearth-ids = { path = "../hearth-ids" }
 house-runtime = { path = "../house-runtime" }

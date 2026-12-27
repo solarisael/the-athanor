@@ -110,7 +110,7 @@ Vault accepts only private memories in the current room, without `event_date` or
 When a fact changes:
 
 - **Replace it.** Pass the old ID as `supersedes` in a new memory. Recall then returns only the new one. For a commons memory, also set `"room": "house"`.
-- **Add a correction.** `amend_memory` takes `target_id` and `changed` and keeps the original active. It works on your own active memories in this room and on your company memories in the commons.
+- **Add a correction.** `amend_memory` takes `target_id` and `changed` and keeps the original active. You can correct your own active memories in this room or in the commons, regardless of scope. You cannot correct paper boats.
 
 On an amended memory, `recall` returns `amendments` as an array of correction strings in append order. An unamended hit omits the field. Pulse shows the original excerpt followed by its corrections. `prepare_context` puts the newest correction first, flattens line breaks and clips the row to its share of the byte budget. Read the hit directly for the complete corrections.
 

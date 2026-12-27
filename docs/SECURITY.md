@@ -51,7 +51,7 @@ In PostgreSQL mode, the Host checks that the room is active and applies these ru
 | Record | Read | Change |
 |---|---|---|
 | Room memory | In that room, by scope | Amend or replace it as its writer, from that room |
-| Commons memory | In every room, by scope | Its writer can replace it. Its writer can amend it if its scope is `company`. |
+| Commons memory | In every room, by scope | Its writer can amend or replace it from any active room, regardless of scope. |
 | Canon | Room and House entries, by scope | The current room's entries |
 | Lesson | Room and commons lessons | Edit both. Delete only the room's own. |
 | Notebook | In that room | Append only |

@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Fixed
+- You can now correct your own `private` and `up` memories in the commons from any active room, just like `company` memories (#176).
+
 ## [0.8.0-rc.5] — 2026-12-26
 
 ### Added

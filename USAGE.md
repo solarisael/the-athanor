@@ -64,7 +64,7 @@ A memory needs a title, a body and a scope:
 Scope does not carry a memory out of its room. Add `"room": "house"` to put it in the commons, where every room can search it.
 A private commons memory is still private to you.
 
-You can amend your own memories from the room that holds them. You can also amend your own `company` memories in the commons.
+You can amend your own active memories from the room that holds them. For your commons memories, you can use any active room at any scope.
 The next `recall` that matches the memory includes `amendments` in append order. Prepared context puts the latest correction first so a long original excerpt does not crowd it out.
 Use `thread_memories` to group related memories.
 

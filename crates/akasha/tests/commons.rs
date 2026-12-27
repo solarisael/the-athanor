@@ -159,36 +159,37 @@ async fn amendments_require_an_active_room_and_matching_commons_author(
         .await?;
     let east = actor("east", "ann");
     let company = VisibilityScope::Company {};
-    let shared = write(&pool, &north, &note("shared", Some("house"), company)).await?;
     let change = |id| AmendMemory {
         target_id: PositiveId::parse(id).unwrap(),
         changed: NonEmptyText::parse("corrected").unwrap(),
     };
-    let amendment = remember::amend(&pool, &east, &change(shared)).await?;
-    let imported = sqlx::query_scalar("SELECT id FROM memories WHERE title='imported'")
-        .fetch_one(&pool)
-        .await?;
-    let private = VisibilityScope::Private {};
     let up = VisibilityScope::Up {
         min_elevation: Elevation::parse(4).unwrap(),
     };
-    for (room, scope) in [
-        (None, private),
-        (None, up),
-        (None, company),
-        (Some("house"), private),
-        (Some("house"), up),
-    ] {
-        let id = write(&pool, &north, &note("restricted", room, scope)).await?;
-        assert!(matches!(
-            remember::amend(&pool, &east, &change(id)).await,
-            Err(Error::Sql(sqlx::Error::RowNotFound))
-        ));
+    let mut expected = Vec::new();
+    for scope in [VisibilityScope::Private {}, up, company] {
+        let local = write(&pool, &north, &note("local", None, scope)).await?;
+        let shared = write(&pool, &north, &note("shared", Some("house"), scope)).await?;
+        for caller in [&north, &east] {
+            let amendment = remember::amend(&pool, caller, &change(shared)).await?;
+            expected.push((amendment, shared, "corrected".to_owned()));
+        }
+        for (caller, id) in [(&east, local), (&south, shared)] {
+            assert!(matches!(
+                remember::amend(&pool, caller, &change(id)).await,
+                Err(Error::Sql(sqlx::Error::RowNotFound))
+            ));
+        }
     }
+
+    let imported = sqlx::query_scalar("SELECT id FROM memories WHERE title='imported'")
+        .fetch_one(&pool)
+        .await?;
+    let shared = write(&pool, &north, &note("prior", Some("house"), company)).await?;
     sqlx::query("UPDATE spirits SET status='retired',retired_at=now() WHERE room='north'")
         .execute(&pool)
         .await?;
-    for (caller, id) in [(&south, shared), (&north, shared), (&east, imported)] {
+    for (caller, id) in [(&north, shared), (&east, imported)] {
         assert!(matches!(
             remember::amend(&pool, caller, &change(id)).await,
             Err(Error::Sql(sqlx::Error::RowNotFound))
@@ -200,10 +201,42 @@ async fn amendments_require_an_active_room_and_matching_commons_author(
         Err(Error::Sql(sqlx::Error::RowNotFound))
     ));
     let rows: Vec<(i64, i64, String)> =
-        sqlx::query_as("SELECT id,memory_id,changed FROM memory_amendments")
+        sqlx::query_as("SELECT id,memory_id,changed FROM memory_amendments ORDER BY id")
             .fetch_all(&pool)
             .await?;
-    assert_eq!(rows, [(amendment, shared, "corrected".into())]);
+    assert_eq!(rows, expected);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn even_the_author_cannot_amend_boats_or_archived_notes(pool: PgPool) -> Result<(), Error> {
+    let (north, _) = setup(&pool).await?;
+    for target in [None, Some("house")] {
+        let note = note("old", target, VisibilityScope::Private {});
+        let archived = write(&pool, &north, &note).await?;
+        let boat = sqlx::query_scalar(
+            "INSERT INTO memories(room,operator_key,kind,title,body)
+             SELECT room,operator_key,'paper-boat','handoff','lantern' FROM memories WHERE id=$1
+             RETURNING id",
+        )
+        .bind(archived)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE memories SET authority_state='archived',archived_at=now() WHERE id=$1")
+            .bind(archived)
+            .execute(&pool)
+            .await?;
+        for id in [boat, archived] {
+            let change = AmendMemory {
+                target_id: PositiveId::parse(id).unwrap(),
+                changed: NonEmptyText::parse("denied").unwrap(),
+            };
+            assert!(matches!(
+                remember::amend(&pool, &north, &change).await,
+                Err(Error::Sql(sqlx::Error::RowNotFound))
+            ));
+        }
+    }
     Ok(())
 }
 

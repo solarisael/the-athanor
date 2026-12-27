@@ -34,7 +34,8 @@ A canon reader never sees a hidden successor.
 ## Amendments
 
 An amendment adds text to an active memory. It does not move the memory's authority.
-The author can amend a memory in the current room, or a company-scoped commons memory other than a paper boat.
+The author can amend a memory in the current room or the commons, regardless of scope.
+Paper boats do not accept amendments.
 Amendments are append-only.
 The memory stays active. Recall returns the correction strings in append order; prepared context prioritizes the newest within its row budget.
 

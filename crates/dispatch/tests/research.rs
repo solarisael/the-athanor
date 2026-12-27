@@ -1,8 +1,12 @@
+mod embedding;
+
 use anyhow::{Context, Result, bail};
-use dispatch::{HouseBackend, PgHouse, RoomIdentity};
+use chrono::Utc;
+use dispatch::{Embeddings, HouseBackend, PgHouse, RoomIdentity};
+use embedding::{MODEL, PendingEmbedding, client};
 use giga::{CandidateDraft, Capture, Settlement, Source, SourceRole, Store};
 use hearth::machines::giga::GigaReviewState;
-use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Sha256Hex, Slug};
+use hearth_ids::{NonEmptyText, OperatorKey, Rfc3339Timestamp, RoomKey, Sha256Hex, Slug};
 use orihon::{Archive, Entry, Key, PgArchive};
 use protocol::{
     ClientEnvelope, FailureClass, ServerResponse,
@@ -10,6 +14,9 @@ use protocol::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::time::Duration;
+use tokio::{net::TcpListener, time::timeout};
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 fn open(pool: &PgPool, room: &str, operator: &str) -> Result<HouseBackend> {
@@ -267,6 +274,68 @@ async fn each_promotion_target_is_written_once_for_its_room_and_operator(
         east.status().await?,
         ServerResponse::Insula { transitions: 3 }
     );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn giga_lesson_receipt_precedes_slow_embedding_and_the_vector_lands(
+    pool: PgPool,
+) -> Result<()> {
+    let HouseBackend::Postgres(pg) = setup(&pool).await? else {
+        bail!("expected a PostgreSQL room")
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let provider = client(listener.local_addr()?, MODEL, Duration::from_secs(45))?;
+    let tasks = TaskTracker::new();
+    let embeddings = Embeddings::new(&pool, provider, tasks.clone());
+    let east = HouseBackend::Postgres(pg.with_embeddings(embeddings));
+    capture(&pool, "one", &["check bounds"]).await?;
+    let list = json!({"action":"giga_candidate_list","state":"pending"});
+    let Reply::GigaCandidateList { candidates } = run(&east, "east", list).await? else {
+        bail!("missing candidates")
+    };
+    let candidate = candidates.first().context("missing candidate")?;
+    let command = json!({"action":"giga_promote","candidate_id":candidate.candidate_id,
+        "target":{"kind":"coding_lesson","slug":"bounds","title":"Bounds","body":"Check them","tags":["loops"]}});
+    let mut promotion = frame("east", command)?;
+    promotion.meta.expires_at = Some(Rfc3339Timestamp::from_utc(
+        Utc::now() + Duration::from_secs(1),
+    )?);
+
+    // The listener cannot answer until the caller has its receipt and sees the committed row.
+    let receipt = timeout(Duration::from_millis(900), east.execute(&promotion))
+        .await
+        .context("promotion waited for Ollama")??;
+    let ServerResponse::Research(Reply::GigaPromote {
+        candidate_id,
+        record: PromotedRecord::Lesson { id },
+    }) = receipt
+    else {
+        bail!("missing lesson receipt")
+    };
+    assert_eq!(candidate_id.get(), candidate.candidate_id);
+    let saved: (String, Option<Vec<f32>>) = sqlx::query_as(
+        "SELECT l.body, e.embedding FROM lessons l LEFT JOIN lesson_embeddings e
+         ON e.lesson_id=l.id WHERE l.id=$1 AND l.scope='east'",
+    )
+    .bind(id.get())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(saved, ("Check them".into(), None));
+
+    let pending = timeout(Duration::from_secs(3), async {
+        let (stream, _) = listener.accept().await?;
+        PendingEmbedding::receive(stream, tasks, "Bounds\n\nCheck them").await
+    })
+    .await??;
+    pending.release([3.0, 4.0]).await?;
+    let vector: Vec<f32> = sqlx::query_scalar(
+        "SELECT embedding FROM lesson_embeddings WHERE lesson_id=$1 AND model='test:latest'",
+    )
+    .bind(id.get())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(vector, [3.0, 4.0]);
     Ok(())
 }
 

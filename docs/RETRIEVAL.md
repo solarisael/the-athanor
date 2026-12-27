@@ -54,7 +54,9 @@ PostgreSQL Recall uses words only until you configure an Ollama-compatible embed
 | `ATHANOR_EMBED_DIMENSIONS` | Vector length, 1 to 16,384. Default 2,048 |
 | `ATHANOR_EMBED_TIMEOUT_SECS` | 1 to 120. Default 10 |
 
-> **Warning:** The endpoint receives every Recall query and the body of every new memory, including private ones.
+> **Warning:** The endpoint receives Recall queries, memory bodies (including private ones) and lesson text.
+
+A successful write confirms that PostgreSQL saved the record, not that the vector is ready. The Host waits up to two seconds for the vector, less near the request deadline. A slow request continues in the background. Until it finishes, search by words. If all eight write slots are busy, the Host skips the new vector and logs the record ID.
 
 If the endpoint fails, Recall falls back to words and `remember` still saves the memory. Only the Host log reports it. Recall compares only vectors from the configured model with the configured length. A model change does not embed older memories again. When you import a House, pass the model that made its vectors with `athanor-import --embedding-model`.
 

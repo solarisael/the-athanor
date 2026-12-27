@@ -1,14 +1,17 @@
 //! Semantic recall through PostgreSQL and a real loopback HTTP endpoint.
+mod embedding;
+
 use std::{
     net::SocketAddr,
-    num::NonZeroUsize,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use akasha::EmbedClient;
 use anyhow::{Context, Result, bail};
-use dispatch::{HouseBackend, PgHouse, RoomIdentity};
+use chrono::{DateTime, Utc};
+use dispatch::{Embeddings, HouseBackend, PgHouse, RoomIdentity};
+use embedding::{MODEL, PendingEmbedding, client, read_request, send_reply};
 use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Slug};
 use protocol::{
     ClientEnvelope, Failure, FailureClass, RecallHit, ServerResponse as R,
@@ -17,12 +20,12 @@ use protocol::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
+    time::timeout,
 };
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-const MODEL: &str = "test:latest";
 const FRUIT: &str = "Fruit grows on trees";
 const LESSON_BODY: &str = "Fruit forms on last year's growth";
 /// Shares no word and no trigram neighborhood with the stored memories.
@@ -62,24 +65,7 @@ impl Ollama {
 }
 
 async fn answer(stream: TcpStream, fault: &Fault) -> Result<()> {
-    let mut wire = BufReader::new(stream);
-    let mut length = 0;
-
-    loop {
-        let mut line = String::new();
-        wire.read_line(&mut line).await?;
-
-        if line.trim().is_empty() {
-            break;
-        }
-        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse()?;
-        }
-    }
-
-    let mut request = vec![0; length];
-    wire.read_exact(&mut request).await?;
-    let request: Value = serde_json::from_slice(&request)?;
+    let (stream, request) = read_request(stream).await?;
     let input = request["input"].as_str().context("missing input")?;
 
     // A lesson passage may also include its title and rule. Everything else is orthogonal.
@@ -98,22 +84,7 @@ async fn answer(stream: TcpStream, fault: &Fault) -> Result<()> {
         Some((status, body)) => (status, body.to_owned()),
         None => (200, healthy),
     };
-
-    let reply = format!(
-        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    wire.get_mut().write_all(reply.as_bytes()).await?;
-    Ok(())
-}
-
-fn client(address: SocketAddr, model: &str, timeout: Duration) -> Result<Arc<EmbedClient>> {
-    Ok(Arc::new(EmbedClient::new(
-        format!("http://{address}/api/embed").parse()?,
-        NonEmptyText::parse(model)?,
-        NonZeroUsize::new(2).context("dimensions")?,
-        timeout,
-    )?))
+    send_reply(stream, status, &body).await
 }
 
 fn patient(address: SocketAddr) -> Result<Arc<EmbedClient>> {
@@ -137,21 +108,35 @@ async fn install(pool: &PgPool) -> Result<()> {
 }
 
 fn house(pool: &PgPool, embed: Option<Arc<EmbedClient>>) -> Result<HouseBackend> {
+    let embeddings = embed.map(|client| Embeddings::new(pool, client, TaskTracker::new()));
+    house_with_embeddings(pool, embeddings)
+}
+
+fn house_with_embeddings(pool: &PgPool, embeddings: Option<Embeddings>) -> Result<HouseBackend> {
     let identity = RoomIdentity {
         room: RoomKey::parse("north")?,
         operator: Some(OperatorKey::parse("reader")?),
     };
     let house = PgHouse::new(pool.clone(), identity, Slug::parse("orchard")?, [7; 32]);
 
-    Ok(HouseBackend::Postgres(match embed {
-        Some(client) => house.with_embed_client(client),
+    Ok(HouseBackend::Postgres(match embeddings {
+        Some(embeddings) => house.with_embeddings(embeddings),
         None => house,
     }))
 }
 
 async fn ask(house: &HouseBackend, command: Value) -> Result<R> {
+    ask_until(house, command, None).await
+}
+
+async fn ask_until(
+    house: &HouseBackend,
+    command: Value,
+    expires_at: Option<DateTime<Utc>>,
+) -> Result<R> {
     let frame: ClientEnvelope = serde_json::from_value(json!({
-        "meta": {"room": "north", "request_id": Uuid::new_v4()}, "command": command
+        "meta": {"room": "north", "request_id": Uuid::new_v4(), "expires_at": expires_at},
+        "command": command
     }))?;
     Ok(house.execute(&frame).await?)
 }
@@ -197,14 +182,144 @@ async fn embeddings(pool: &PgPool) -> Result<i64> {
     Ok(count)
 }
 
+async fn blocked_write(
+    pool: &PgPool,
+    command: Value,
+    passage: &str,
+    lifetime: Duration,
+    receipt_limit: Duration,
+) -> Result<(R, PendingEmbedding)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = client(listener.local_addr()?, MODEL, Duration::from_secs(45))?;
+    let tasks = TaskTracker::new();
+    let embeddings = Embeddings::new(pool, client, tasks.clone());
+    let house = house_with_embeddings(pool, Some(embeddings))?;
+
+    let incoming = async {
+        let (stream, _) = listener.accept().await?;
+        PendingEmbedding::receive(stream, tasks, passage).await
+    };
+    let receipt = ask_until(&house, command, Some(Utc::now() + lifetime));
+    let exchange = async { tokio::try_join!(receipt, incoming) };
+    timeout(receipt_limit, exchange)
+        .await
+        .context("expected a write receipt and an unanswered embedding request")?
+}
+
+#[sqlx::test(migrations = false)]
+async fn slow_embedding_does_not_hold_a_private_house_memory_receipt(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let body = "orchard ".repeat(521) + "bud";
+    assert_eq!(body.len(), 4171);
+
+    for (lifetime, limit) in [
+        (Duration::from_secs(15), Duration::from_secs(3)),
+        // A one-second frame must leave room for delivery, not spend a full second waiting.
+        (Duration::from_secs(1), Duration::from_millis(800)),
+    ] {
+        let command = json!({
+            "type": "remember_write", "kind": "memory", "room": "house",
+            "scope": {"scope": "private"}, "title": "Orchard", "body": body
+        });
+        let (reply, pending) = blocked_write(&pool, command, &body, lifetime, limit).await?;
+        if lifetime == Duration::from_secs(1) {
+            // Keep the HTTP request in flight beyond the original RPC expiry.
+            tokio::time::sleep(lifetime).await;
+        }
+        let R::RememberWrite { id } = reply else {
+            bail!("missing memory receipt")
+        };
+        let id: i64 = id.parse()?;
+        let stored: String = sqlx::query_scalar(
+            "SELECT m.body FROM memories m JOIN akasha_commons_rooms c USING(room)
+             WHERE m.id=$1 AND m.operator_key='reader' AND m.scope='private'
+               AND NOT EXISTS (SELECT FROM akasha_embeddings WHERE memory_id=m.id)",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored, body);
+
+        pending.release([3.0, 4.0]).await?;
+        let vector: Vec<f32> = sqlx::query_scalar(
+            "SELECT embedding FROM akasha_embeddings WHERE memory_id=$1 AND model=$2",
+        )
+        .bind(id)
+        .bind(MODEL)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(vector, [3.0, 4.0]);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn saturation_skips_vectors_not_writes_and_drain_finishes_admitted_jobs(
+    pool: PgPool,
+) -> Result<()> {
+    install(&pool).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tasks = TaskTracker::new();
+    let provider = client(listener.local_addr()?, MODEL, Duration::from_secs(45))?;
+    let shared = Embeddings::new(&pool, provider, tasks.clone());
+    let first = house_with_embeddings(&pool, Some(shared.clone()))?;
+    let second = house_with_embeddings(&pool, Some(shared))?;
+
+    // No inline budget. Leave all eight responses pending across two backends.
+    let mut admitted = Vec::new();
+    for index in 0..8 {
+        let command = json!({"type":"remember_write","kind":"memory","title":"Admitted",
+            "scope":{"scope":"private"},"body":format!("body {index}")});
+        let deadline = Utc::now() + Duration::from_millis(500);
+        let R::RememberWrite { id } = ask_until(&first, command, Some(deadline)).await? else {
+            bail!("missing write receipt")
+        };
+        admitted.push(id.parse::<i64>()?);
+    }
+    let overflow = timeout(Duration::from_secs(1), remember(&second, "Overflow", FRUIT)).await??;
+    assert_eq!(tasks.len(), 8);
+    let body: String = sqlx::query_scalar("SELECT body FROM memories WHERE id=$1")
+        .bind(overflow.parse::<i64>()?)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(body, FRUIT);
+
+    tasks.close();
+    timeout(Duration::from_secs(5), async {
+        for _ in &admitted {
+            let (stream, _) = listener.accept().await?;
+            answer(stream, &Fault::default()).await?;
+        }
+        tasks.wait().await;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let stored: Vec<i64> =
+        sqlx::query_scalar("SELECT memory_id FROM akasha_embeddings ORDER BY memory_id")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(stored, admitted);
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_new_memory_is_found_by_meaning_alone(pool: PgPool) -> Result<()> {
     install(&pool).await?;
     let ollama = Ollama::start().await?;
-    let semantic = house(&pool, Some(patient(ollama.address)?))?;
+    let tasks = TaskTracker::new();
+    let provider = Embeddings::new(&pool, patient(ollama.address)?, tasks.clone());
+    let semantic = house_with_embeddings(&pool, Some(provider))?;
     let lexical = house(&pool, None)?;
 
-    let fruit = remember(&semantic, "Orchard", FRUIT).await?;
+    let command = json!({"type":"remember_write", "kind":"memory",
+        "scope":{"scope":"private"}, "title":"Orchard", "body":FRUIT});
+    let deadline = Utc::now() + Duration::from_secs(15);
+    let R::RememberWrite { id: fruit } = ask_until(&semantic, command, Some(deadline)).await?
+    else {
+        bail!("missing warm write receipt")
+    };
+    assert!(tasks.is_empty(), "warm embedding outlived its receipt");
+    assert_eq!(embeddings(&pool).await?, 1);
     remember(&semantic, "Harbour", "Boats sleep at low tide").await?;
     assert_eq!(embeddings(&pool).await?, 2);
 
@@ -387,6 +502,101 @@ fn cards(text: &str) -> Vec<&str> {
         .collect()
 }
 
+async fn assert_lesson_vector(
+    pool: &PgPool,
+    id: i64,
+    body: &str,
+    expected: Option<&[f32]>,
+) -> Result<()> {
+    let (stored, model, vector): (String, Option<String>, Option<Vec<f32>>) = sqlx::query_as(
+        "SELECT l.body,e.model,e.embedding FROM lessons l
+         LEFT JOIN lesson_embeddings e ON e.lesson_id=l.id WHERE l.id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(stored, body);
+    assert_eq!(model.as_deref(), expected.map(|_| MODEL));
+    assert_eq!(vector.as_deref(), expected);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn slow_embeddings_do_not_hold_lesson_write_or_update_receipts(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let command = json!({
+        "type": "remember_write", "kind": "lesson", "family": "coding",
+        "slug": "prune", "title": "Pruning", "rule": "Cut above a bud", "body": LESSON_BODY
+    });
+    let (reply, pending) = blocked_write(
+        &pool,
+        command,
+        &format!("Pruning\nCut above a bud\n{LESSON_BODY}"),
+        Duration::from_secs(15),
+        Duration::from_secs(3),
+    )
+    .await?;
+    let R::RememberWrite { id } = reply else {
+        bail!("missing lesson receipt")
+    };
+    let id: i64 = id.parse()?;
+    assert_lesson_vector(&pool, id, LESSON_BODY, None).await?;
+    pending.release([3.0, 4.0]).await?;
+    assert_lesson_vector(&pool, id, LESSON_BODY, Some(&[3.0, 4.0])).await?;
+
+    let body = "Remove crossing branches";
+    let command = json!({
+        "type": "commons", "action": "lesson_update",
+        "target": {"family": "coding", "id": id, "expected_title": "Pruning"},
+        "patch": {"body": body}
+    });
+    let (reply, pending) = blocked_write(
+        &pool,
+        command,
+        &format!("Pruning\nCut above a bud\n{body}"),
+        Duration::from_secs(1),
+        Duration::from_millis(800),
+    )
+    .await?;
+    let R::Commons(Reply::LessonUpdate { lesson }) = reply else {
+        bail!("missing lesson update receipt")
+    };
+    assert_eq!(lesson.id.get(), id);
+    assert_eq!(lesson.body.as_str(), body);
+    assert_lesson_vector(&pool, id, body, None).await?;
+    pending.release([4.0, -3.0]).await?;
+    assert_lesson_vector(&pool, id, body, Some(&[4.0, -3.0])).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_locked_lesson_cannot_pin_embedding_shutdown(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let command = json!({"type":"remember_write","kind":"lesson","family":"coding",
+        "slug":"prune","title":"Pruning","body":LESSON_BODY});
+    let (reply, pending) = blocked_write(
+        &pool,
+        command,
+        &format!("Pruning\n\n{LESSON_BODY}"),
+        Duration::from_secs(1),
+        Duration::from_millis(800),
+    )
+    .await?;
+    let R::RememberWrite { id } = reply else {
+        bail!("missing lesson receipt")
+    };
+    let id: i64 = id.parse()?;
+    let mut lock = pool.begin().await?;
+    sqlx::query("SELECT id FROM lessons WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *lock)
+        .await?;
+    pending.release([3.0, 4.0]).await?;
+    lock.rollback().await?;
+    assert_lesson_vector(&pool, id, LESSON_BODY, None).await?;
+    Ok(())
+}
+
 #[sqlx::test(migrations = false)]
 async fn lesson_vectors_follow_edits_and_never_outlive_a_failed_refresh(
     pool: PgPool,
@@ -399,6 +609,7 @@ async fn lesson_vectors_follow_edits_and_never_outlive_a_failed_refresh(
     let seed =
         json!({"slug":"prune","title":"Pruning","rule":"Cut above a bud","body":LESSON_BODY});
     let id = lesson(&semantic, seed).await?;
+    assert_lesson_vector(&pool, id, LESSON_BODY, Some(&[3.0, 4.0])).await?;
     let distant = json!({"query":DISTANT});
     assert!(search(&lexical, distant.clone()).await?.is_empty());
     assert!(
@@ -412,6 +623,7 @@ async fn lesson_vectors_follow_edits_and_never_outlive_a_failed_refresh(
             // Only a successful update may restore the semantic match.
             let patch = json!({"body":LESSON_BODY,"rule":"Cut above a bud"});
             update(&semantic, id, "Pruning", patch).await?;
+            assert_lesson_vector(&pool, id, LESSON_BODY, Some(&[3.0, 4.0])).await?;
         }
         let found = search(&semantic, distant.clone()).await?;
         assert_eq!(found.len(), 1);

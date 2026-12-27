@@ -1,5 +1,8 @@
 //! Shared authority and receipt boundary for PostgreSQL organ calls.
+mod embeddings;
+
 use chrono::Utc;
+pub use embeddings::Embeddings;
 use hearth::Transition;
 use hearth_ids::{OperatorKey, RoomKey};
 use protocol::{ClientEnvelope, Failure, FailureClass};

@@ -8,7 +8,7 @@ mod vault_room;
 pub use postgres::{PgHouse, postgres_house_id};
 pub use vault_room::VaultHouse;
 
-pub use dispatch_context::{RoomIdentity, validate};
+pub use dispatch_context::{Embeddings, RoomIdentity, validate};
 use failure_map::refuse;
 use hearth::Transition;
 use protocol::{
@@ -94,4 +94,3 @@ impl HouseBackend {
 fn limit(request: &RecallQuery) -> usize {
     request.limit.map_or(12, |n| usize::from(n.get()))
 }
-

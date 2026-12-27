@@ -8,6 +8,8 @@ Type=exec
 EnvironmentFile=%h/.config/athanor/house.env
 ExecStart=%h/.local/bin/athanor run --root %h/.local/share/athanor host
 KillSignal=SIGINT
+# Allow a 120-second embedding request and its bounded database work to finish.
+TimeoutStopSec=150s
 Restart=on-failure
 RestartSec=5s
 UMask=0077

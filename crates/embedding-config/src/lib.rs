@@ -15,7 +15,7 @@ use hearth_ids::NonEmptyText;
 use url::Url;
 
 const MAX_EMBED_DIMENSIONS: usize = 16_384;
-// Memory writes and House shutdown wait for a request in flight.
+// House shutdown drains in-flight requests even after write receipts return.
 const MAX_EMBED_TIMEOUT_SECS: u64 = 120;
 
 // Values stay raw so that Vault can ignore even malformed ones.

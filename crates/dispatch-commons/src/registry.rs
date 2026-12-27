@@ -2,13 +2,16 @@
 
 use crate::F;
 use akasha::{EmbedClient, recall::QueryVector};
-use dispatch_context::{Context, refuse, sql, storage};
-use hearth_ids::{CommonsOrRoomKey, PositiveId};
+use dispatch_context::{Context, Embeddings, refuse, sql, storage};
+use hearth_ids::{CommonsOrRoomKey, PositiveId, Rfc3339Timestamp};
 use lessons::store::{self, Lesson};
 use protocol::{
-    Failure, FailureClass,
-    commands::commons::{
-        LessonGuard, LessonTrigger, LessonUpdate, LessonView, LessonsQuery, Reply,
+    ClientCommand, Failure, FailureClass, ServerResponse,
+    commands::{
+        commons::{
+            Command, LessonGuard, LessonTrigger, LessonUpdate, LessonView, LessonsQuery, Reply,
+        },
+        research,
     },
 };
 
@@ -32,28 +35,75 @@ pub async fn query(
     })
 }
 
-/// The lesson is already durable. An offline provider must not invite a retry.
-pub async fn embed_lesson(pool: &sqlx::PgPool, client: Option<&EmbedClient>, lesson: &Lesson) {
-    if let Some(client) = client
-        && let Err(error) = store::embed(pool, client, lesson).await
-    {
-        eprintln!("Lesson {} saved without an embedding: {error}", lesson.id);
+/// `remember` already has the exact committed row.
+pub async fn embed_lesson(
+    embeddings: Option<&Embeddings>,
+    row: Lesson,
+    expires_at: Option<Rfc3339Timestamp>,
+) {
+    if let Some(embeddings) = embeddings {
+        embeddings
+            .submit("Lesson", row.id, expires_at, |pool, client| async move {
+                store::embed(&pool, &client, &row).await.map(|_| ())
+            })
+            .await;
     }
 }
 
-pub async fn update(
+/// Edits and GIGA promotions return scoped identities. Refresh only after the
+/// caller releases the spirit fence, including the read of the current text.
+pub async fn refresh_lesson(
     ctx: &Context<'_>,
-    request: &LessonUpdate,
-    client: Option<&EmbedClient>,
-) -> F<Reply> {
+    embeddings: Option<&Embeddings>,
+    reply: &ServerResponse,
+) {
+    let Some(embeddings) = embeddings else {
+        return;
+    };
+    let (scope, id) = match (&ctx.frame.command, reply) {
+        (
+            ClientCommand::Commons(Command::LessonUpdate(request)),
+            ServerResponse::Commons(Reply::LessonUpdate { lesson }),
+        ) => {
+            let patch = &request.patch;
+            if patch.archive
+                || (patch.title.is_none() && patch.rule.is_none() && patch.body.is_none())
+            {
+                return;
+            }
+            (lesson.scope.clone(), lesson.id)
+        }
+        (
+            _,
+            ServerResponse::Research(research::Reply::GigaPromote {
+                record: research::PromotedRecord::Lesson { id },
+                ..
+            }),
+        ) => (own_scope(ctx), *id),
+        _ => return,
+    };
+    embeddings
+        .submit(
+            "Lesson",
+            id.get(),
+            ctx.frame.meta.expires_at,
+            |pool, client| async move {
+                if let Some(row) = store::get(&pool, &scope, id).await?
+                    && row.authority_state == "active"
+                {
+                    store::embed(&pool, &client, &row).await?;
+                }
+                Ok(())
+            },
+        )
+        .await;
+}
+
+pub async fn update(ctx: &Context<'_>, request: &LessonUpdate) -> F<Reply> {
     let lesson = store::update(ctx.pool, &own_scope(ctx), request)
         .await
         .map_err(failure)?
         .ok_or_else(no_match)?;
-    let patch = &request.patch;
-    if !patch.archive && (patch.title.is_some() || patch.rule.is_some() || patch.body.is_some()) {
-        embed_lesson(ctx.pool, client, &lesson).await;
-    }
     Ok(Reply::LessonUpdate {
         lesson: Box::new(view(lesson)?),
     })

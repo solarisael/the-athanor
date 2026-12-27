@@ -1,9 +1,9 @@
 use std::{path::Path, sync::Arc};
 
-use akasha::{Actor, EmbedClient, canon, recall::QueryVector, remember, spirits};
+use akasha::{Actor, canon, recall::QueryVector, remember, spirits};
 use dispatch_context::{Context, require_active_spirit};
 use hearth::{StateAtom, Transition, machines::spirits::SpiritLifecycle};
-use hearth_ids::{CommonsOrRoomKey, Slug};
+use hearth_ids::{CommonsOrRoomKey, Rfc3339Timestamp, Slug};
 use jev_client::JevClient;
 use protocol::{
     ClientCommand as C, ClientEnvelope, FailureClass, RecallHit, ServerResponse as R,
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::{
-    F, RoomIdentity,
+    Embeddings, F, RoomIdentity,
     failure_map::{self, refuse, sql, storage},
     planes,
 };
@@ -41,7 +41,7 @@ pub struct PgHouse {
     pub(crate) secret: [u8; 32],
     pub(crate) claims: planes::Claims,
     insula: insula::Insula,
-    pub(crate) embed_client: Option<Arc<EmbedClient>>,
+    pub(crate) embeddings: Option<Embeddings>,
     pub(crate) jev_client: Option<Arc<JevClient>>,
 }
 
@@ -62,7 +62,7 @@ impl PgHouse {
             secret,
             claims: planes::Claims::default(),
             insula,
-            embed_client: None,
+            embeddings: None,
             jev_client: None,
         }
     }
@@ -86,7 +86,7 @@ impl PgHouse {
         let actor = self.actor()?;
 
         match &frame.command {
-            C::RememberWrite(write) => self.remember(&actor, write).await,
+            C::RememberWrite(write) => self.remember(&actor, write, frame.meta.expires_at).await,
             C::AmendMemory(request) => {
                 let id = remember::amend(&self.pool, &actor, request)
                     .await
@@ -166,11 +166,9 @@ impl PgHouse {
             frame,
         };
         let result = match &frame.command {
-            C::Commons(command) => {
-                dispatch_commons::execute(&ctx, command, self.embed_client.as_deref())
-                    .await
-                    .map(R::Commons)
-            }
+            C::Commons(command) => dispatch_commons::execute(&ctx, command, self.embed_client())
+                .await
+                .map(R::Commons),
             C::Continuity(command) => dispatch_continuity::execute(&ctx, command)
                 .await
                 .map(R::Continuity),
@@ -184,7 +182,9 @@ impl PgHouse {
             _ => planes::quests(self, &ctx).await,
         };
         drop(fence);
-        result
+        let reply = result?;
+        dispatch_commons::refresh_lesson(&ctx, self.embeddings.as_ref(), &reply).await;
+        Ok(reply)
     }
 
     /// Lock the active operator binding for writes whose stores only take a room key.
@@ -219,7 +219,7 @@ impl PgHouse {
             jev,
             |name| dispatch_library::prepare::lessons(&self.pool, &actor, name, request),
             |bound, mode, jev| async move {
-                let vector = QueryVector::optional(self.embed_client.as_deref(), query).await;
+                let vector = QueryVector::optional(self.embed_client(), query).await;
                 let hits = self
                     .recall_prepared(
                         &RecallQuery {
@@ -257,7 +257,12 @@ impl PgHouse {
         dispatch_research::past(&orihon::PgArchive::new(&self.pool, &actor.room), query).await
     }
 
-    async fn remember(&self, actor: &Actor, write: &RememberWrite) -> F<R> {
+    async fn remember(
+        &self,
+        actor: &Actor,
+        write: &RememberWrite,
+        expires_at: Option<Rfc3339Timestamp>,
+    ) -> F<R> {
         let mut tx = self.begin(actor).await?;
         let mut saved = None;
         let (id, change) = match write {
@@ -279,10 +284,10 @@ impl PgHouse {
         let recorded = self.record(change.as_slice()).await;
 
         if let RememberWrite::Memory { body, .. } = write {
-            self.embed_memory(id, body).await;
+            self.embed_memory(id, body, expires_at).await;
         }
         if let Some(row) = saved {
-            dispatch_commons::embed_lesson(&self.pool, self.embed_client.as_deref(), &row).await;
+            dispatch_commons::embed_lesson(self.embeddings.as_ref(), row, expires_at).await;
         }
         recorded?;
 
@@ -290,7 +295,7 @@ impl PgHouse {
     }
 
     pub(crate) async fn recall(&self, request: &RecallQuery) -> F<Vec<RecallHit>> {
-        let vector = QueryVector::optional(self.embed_client.as_deref(), &request.query).await;
+        let vector = QueryVector::optional(self.embed_client(), &request.query).await;
         self.recall_prepared(request, vector.as_ref()).await
     }
 

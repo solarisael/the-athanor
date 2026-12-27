@@ -12,3 +12,5 @@ hearth-ids = { path = "../hearth-ids" }
 insula = { path = "../insula" }
 protocol = { path = "../protocol" }
 sqlx.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }

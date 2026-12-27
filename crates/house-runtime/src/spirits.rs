@@ -3,7 +3,7 @@
 use crate::{RoomSource, Runtime, background::Background};
 use akasha::{EmbedClient, spirits::active_spirits};
 use anyhow::{Context, Result, bail};
-use dispatch::{HouseBackend, PgHouse, RoomIdentity};
+use dispatch::{Embeddings, HouseBackend, PgHouse, RoomIdentity};
 use hearth_ids::{OperatorKey, RoomKey, Slug};
 use jev_client::JevClient;
 use sqlx::{PgPool, postgres::PgListener};
@@ -16,7 +16,7 @@ struct Supervisor {
     source: RoomSource,
     house_id: Slug,
     secret: [u8; 32],
-    embed_client: Option<Arc<EmbedClient>>,
+    embeddings: Option<Embeddings>,
     jev_client: Option<Arc<JevClient>>,
     background: Background,
     draining: BTreeMap<RoomKey, TaskTracker>,
@@ -46,11 +46,12 @@ pub(super) async fn start(
     .await?;
     let mut supervisor = Supervisor {
         runtime: runtime.clone(),
+        embeddings: embed_client
+            .map(|client| Embeddings::new(&pool, client, runtime.tasks.clone())),
         pool,
         source,
         house_id,
         secret,
-        embed_client,
         jev_client,
         background,
         draining: BTreeMap::new(),
@@ -210,8 +211,8 @@ impl Supervisor {
             self.house_id.clone(),
             self.secret,
         );
-        if let Some(client) = &self.embed_client {
-            pg = pg.with_embed_client(client.clone());
+        if let Some(embeddings) = &self.embeddings {
+            pg = pg.with_embeddings(embeddings.clone());
         }
         pg = pg.with_jev_client(self.jev_client.clone());
         pg.provision().await?;

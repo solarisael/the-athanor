@@ -22,6 +22,7 @@ the exact implementation record.
 
 ### Fixed
 - You can now correct your own `private` and `up` memories in the commons from any active room, just like `company` memories (#176).
+- Slow embeddings no longer hold memory or lesson receipts until the provider answers. Semantic search can find the record after the vector arrives. This also applies to lesson edits and GIGA lesson promotions (#177).
 
 ## [0.8.0-rc.5] — 2026-12-26
 

@@ -12,7 +12,7 @@ use protocol::{
 
 type F<T> = Result<T, Failure>;
 
-pub use registry::embed_lesson;
+pub use registry::{embed_lesson, refresh_lesson};
 
 /// The caller holds the active operator binding until this returns.
 pub async fn execute(
@@ -34,7 +34,7 @@ pub async fn execute(
             halls::set_knock_policy(&room, from_room, *allow).await
         }
         Command::LessonsQuery(request) => registry::query(ctx, request, client).await,
-        Command::LessonUpdate(request) => registry::update(ctx, request, client).await,
+        Command::LessonUpdate(request) => registry::update(ctx, request).await,
         Command::LessonDelete(target) => registry::delete(ctx, target).await,
         Command::LessonsEvaluate {
             session_id,

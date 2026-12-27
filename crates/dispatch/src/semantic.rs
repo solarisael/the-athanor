@@ -2,8 +2,9 @@
 use std::sync::Arc;
 
 use akasha::{Actor, EmbedClient, recall};
+use dispatch_context::Embeddings;
+use hearth_ids::{NonEmptyText, Rfc3339Timestamp, UnitFraction};
 use jev_client::JevClient;
-use hearth_ids::{NonEmptyText, UnitFraction};
 use protocol::commands::memory::RecallQuery;
 
 use crate::{F, PgHouse, failure_map};
@@ -11,10 +12,13 @@ use crate::{F, PgHouse, failure_map};
 const MINIMUM_SIMILARITY: f64 = 0.35;
 
 impl PgHouse {
-    /// Share one connection pool across rooms. Without it, recall stays lexical.
-    pub fn with_embed_client(mut self, client: Arc<EmbedClient>) -> Self {
-        self.embed_client = Some(client);
+    pub fn with_embeddings(mut self, embeddings: Embeddings) -> Self {
+        self.embeddings = Some(embeddings);
         self
+    }
+
+    pub(crate) fn embed_client(&self) -> Option<&EmbedClient> {
+        self.embeddings.as_ref().map(Embeddings::client)
     }
 
     /// Share one optional TypeSafe/Jev client across rooms. Without it, turns stay local.
@@ -41,19 +45,19 @@ impl PgHouse {
         .map_err(failure_map::akasha)
     }
 
-    /// Call after commit. The memory is already durable, so a failure here must not
-    /// reach the caller: a retried `remember` would store it twice.
-    pub(crate) async fn embed_memory(&self, id: i64, body: &NonEmptyText<65_536>) {
-        let Some(client) = self.embed_client.as_deref() else {
-            return;
-        };
-        let stored = async {
-            let passage = client.passage(body.clone()).await?;
-            passage.upsert(&self.pool, id).await
-        };
-
-        if let Err(error) = stored.await {
-            eprintln!("Memory {id} saved without an embedding: {error}");
+    pub(crate) async fn embed_memory(
+        &self,
+        id: i64,
+        body: &NonEmptyText<65_536>,
+        expires_at: Option<Rfc3339Timestamp>,
+    ) {
+        if let Some(embeddings) = &self.embeddings {
+            embeddings
+                .submit("Memory", id, expires_at, |pool, client| {
+                    let body = body.clone();
+                    async move { client.passage(body).await?.upsert(&pool, id).await }
+                })
+                .await;
         }
     }
 }

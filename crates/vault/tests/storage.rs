@@ -170,8 +170,21 @@ fn damaged_or_foreign_journals_never_become_an_empty_swarm() -> Result {
         ..bind
     };
     study.worker_step(&bind)?;
-    garden.worker_step(&bind)?;
 
+    // The journal belongs to this room and can advance as soon as the alias is gone.
+    let bound = fs::read(&path)?;
+    let alias = root.path().join("alias.jsonl");
+    fs::hard_link(&path, &alias)?;
+    assert!(matches!(
+        study.worker_step(&begin),
+        Err(Error::InvalidJournal)
+    ));
+    assert_eq!(fs::read(&path)?, bound);
+    assert_eq!(fs::read(&alias)?, bound);
+    fs::remove_file(&alias)?;
+    assert_eq!(study.worker_step(&begin)?.0, InstancePhase::Working);
+
+    garden.worker_step(&bind)?;
     let foreign = root.path().join(format!("garden/.internal/{ID}.jsonl"));
     fs::copy(&foreign, &path)?;
     assert!(matches!(
@@ -185,6 +198,13 @@ fn damaged_or_foreign_journals_never_become_an_empty_swarm() -> Result {
     ));
     assert_eq!(fs::read_to_string(&path)?, "{\"event\":");
 
+    fs::write(&path, "{\"event\":\n")?;
+    assert!(matches!(
+        study.worker_step(&bind),
+        Err(Error::JournalJson(_))
+    ));
+    assert_eq!(fs::read_to_string(&path)?, "{\"event\":\n");
+
     fs::remove_file(&path)?;
     #[cfg(unix)]
     {
@@ -193,12 +213,6 @@ fn damaged_or_foreign_journals_never_become_an_empty_swarm() -> Result {
         fs::remove_file(&path)?;
     }
 
-    fs::hard_link(&foreign, &path)?;
-    assert!(matches!(
-        study.worker_step(&begin),
-        Err(Error::InvalidJournal)
-    ));
-    fs::remove_file(&path)?;
     assert_eq!(garden.worker_step(&begin)?.0, InstancePhase::Working);
 
     Ok(())

@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use dispatch::{HouseBackend, PgHouse, RoomIdentity};
-use hearth_ids::{CommonsOrRoomKey, OperatorKey, RoomKey, Slug};
+use hearth_ids::{CommonsOrRoomKey, OperatorKey, PositiveId, RoomKey, Slug};
 use protocol::{
     ClientEnvelope, Failure, FailureClass as Class, ServerResponse, commands::commons::Reply,
 };
@@ -99,16 +99,22 @@ async fn hallway_access_needs_an_invitation_and_reading_clears_it(pool: PgPool) 
     north.execute(&frame("north", post)?).await?;
     let knock =
         json!({"type":"hallway_knock_create","target_room":"south","prompt":"open","ttl_secs":60});
-    assert!(
-        north
-            .execute(&frame("north", knock.clone())?)
-            .await
-            .is_err()
-    );
+    let denied = north
+        .execute(&frame("north", knock.clone())?)
+        .await
+        .unwrap_err();
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM hallway_knocks")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(queued, 0);
     let policy =
         |allow| json!({"action":"hallway_knock_policy_set","from_room":"north","allow":allow});
     send(&south, "south", policy(true)).await?;
-    north.execute(&frame("north", knock.clone())?).await?;
+    let ServerResponse::HallwayKnockCreate { knock_id } =
+        north.execute(&frame("north", knock.clone())?).await?
+    else {
+        bail!("missing knock receipt");
+    };
 
     let inbox = json!({"action":"hallway_inbox"});
     let Reply::HallwayInbox { hallways, knocks } = send(&south, "south", inbox.clone()).await?
@@ -116,6 +122,8 @@ async fn hallway_access_needs_an_invitation_and_reading_clears_it(pool: PgPool) 
         bail!("missing inbox")
     };
     assert_eq!((hallways[0].joined, hallways[0].unread), (true, 1));
+    assert_eq!(knocks.len(), 1);
+    assert_eq!(knocks[0].knock_id, knock_id);
     assert_eq!(knocks[0].from_room.as_str(), "north");
 
     let mut history = read.clone();
@@ -134,7 +142,12 @@ async fn hallway_access_needs_an_invitation_and_reading_clears_it(pool: PgPool) 
     assert!(messages.is_empty());
 
     send(&south, "south", policy(false)).await?;
-    assert!(north.execute(&frame("north", knock)?).await.is_err());
+    let revoked = north.execute(&frame("north", knock)?).await.unwrap_err();
+    assert_eq!(revoked.code(), denied.code());
+    let queued: Vec<Uuid> = sqlx::query_scalar("SELECT knock_id FROM hallway_knocks")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(queued, [knock_id.into_inner()]);
     let Reply::HallwayInbox { hallways, knocks } = send(&south, "south", inbox).await? else {
         bail!("missing inbox")
     };
@@ -146,24 +159,33 @@ async fn hallway_access_needs_an_invitation_and_reading_clears_it(pool: PgPool) 
 async fn manual_pages_keep_lookahead_and_exact_ids(pool: PgPool) -> Result<()> {
     setup(&pool).await?;
     let north = open(&pool, "north", "reader")?;
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let mut ids: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO lessons(scope,family,slug,title,body)
          SELECT 'north','coding','care-'||i,'Care','Lens' FROM generate_series(1,102) i RETURNING id",
     ).fetch_all(&pool).await?;
+    ids.sort_unstable();
     sqlx::raw_sql(
         "INSERT INTO hallway_channels(hallway) VALUES ('bridge');
-         INSERT INTO hallway_members(hallway,room) VALUES ('bridge','north'),('bridge','south');
-         INSERT INTO hallway_messages(hallway,from_room,request_id,body)
-         SELECT 'bridge','south',gen_random_uuid(),'Lens' FROM generate_series(1,102)",
+         INSERT INTO hallway_members(hallway,room) VALUES ('bridge','north'),('bridge','south')",
     )
     .execute(&pool)
     .await?;
-    for (limit, count, more) in [
-        (None, 12, true),
-        (Some(101), 101, true),
-        (Some(u16::MAX), 102, false),
+    let mut sequences: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO hallway_messages(hallway,from_room,request_id,body)
+         SELECT 'bridge','south',gen_random_uuid(),'Lens' FROM generate_series(1,102)
+         RETURNING sequence",
+    )
+    .fetch_all(&pool)
+    .await?;
+    sequences.sort_unstable();
+    for (limit, offset, lesson_end, message_end, more) in [
+        (None, 0, 12, 50, true),
+        (Some(101), 0, 101, 101, true),
+        (Some(101), 101, 102, 102, false),
+        (Some(u16::MAX), 0, 102, 102, false),
     ] {
-        let query = json!({"action":"lessons_query","family":"coding","limit":limit});
+        let query =
+            json!({"action":"lessons_query","family":"coding","limit":limit,"offset":offset});
         let Reply::LessonsQuery {
             lessons,
             more: next,
@@ -171,8 +193,13 @@ async fn manual_pages_keep_lookahead_and_exact_ids(pool: PgPool) -> Result<()> {
         else {
             bail!("missing lessons")
         };
-        assert_eq!((lessons.len(), next), (count, more));
-        let read = json!({"action":"hallway_read","hallway":"bridge","after":0,"limit":limit});
+        assert_eq!(next, more);
+        assert_eq!(
+            lessons.iter().map(|l| l.id.get()).collect::<Vec<_>>(),
+            &ids[offset..lesson_end]
+        );
+        let after = sequences[..offset].last().copied().unwrap_or(0);
+        let read = json!({"action":"hallway_read","hallway":"bridge","after":after,"limit":limit});
         let Reply::HallwayRead {
             messages,
             more: next,
@@ -180,13 +207,22 @@ async fn manual_pages_keep_lookahead_and_exact_ids(pool: PgPool) -> Result<()> {
         else {
             bail!("missing messages")
         };
-        assert_eq!((messages.len(), next), (limit.map_or(50, |_| count), more));
+        assert_eq!(next, more);
+        assert_eq!(
+            messages.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+            &sequences[offset..message_end]
+        );
     }
-    let exact = json!({"action":"lessons_query","family":"coding","ids":ids});
+    let selected: Vec<_> = ids.into_iter().skip(1).step_by(2).collect();
+    let exact = json!({"action":"lessons_query","family":"coding","ids":selected});
     let Reply::LessonsQuery { lessons, more } = send(&north, "north", exact).await? else {
         bail!("missing exact lessons")
     };
-    assert_eq!((lessons.len(), more), (ids.len(), false));
+    assert!(!more);
+    assert_eq!(
+        lessons.iter().map(|l| l.id.get()).collect::<Vec<_>>(),
+        selected
+    );
     Ok(())
 }
 
@@ -298,10 +334,18 @@ async fn rooms_edit_commons_lessons_but_delete_only_their_own(pool: PgPool) -> R
         .fetch_one(&pool)
         .await?;
     send(&north, "north", delete(spare, "Care")).await?;
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM lessons")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(left, 3);
+    let left: Vec<(String, String)> =
+        sqlx::query_as("SELECT scope,body FROM lessons ORDER BY scope")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        left,
+        [
+            ("house".into(), "new care".into()),
+            ("north".into(), "polish both lenses".into()),
+            ("south".into(), "never leak this lens".into()),
+        ]
+    );
     Ok(())
 }
 
@@ -313,9 +357,14 @@ async fn every_action_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) 
     let shared = serde_json::from_value(
         json!({"family":"coding","slug":"own","title":"Care","body":"coil the rope"}),
     )?;
+    let trigger = serde_json::from_value(json!({"condition":["danger"]}))?;
+    let mut protected = Vec::new();
     for room in ["north", "east"] {
         let scope = CommonsOrRoomKey::parse(room)?;
-        lessons::store::write(&pool, &scope, &shared).await?;
+        let lesson = lessons::store::write(&pool, &scope, &shared).await?;
+        lessons::store::set_trigger(&pool, &scope, PositiveId::parse(lesson.id)?, Some(&trigger))
+            .await?;
+        protected.push((lesson.id, room.to_owned(), lesson.title));
     }
     // Both rooms are inside, so only the authority check can refuse them.
     sqlx::raw_sql(
@@ -326,11 +375,9 @@ async fn every_action_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) 
     .execute(&pool)
     .await?;
 
-    for (backend, room) in [(&impostor, "north"), (&retired, "east")] {
-        let id: i64 = sqlx::query_scalar("SELECT id FROM lessons WHERE scope=$1")
-            .bind(room)
-            .fetch_one(&pool)
-            .await?;
+    let evaluate = json!({"action":"lessons_evaluate","session_id":"watch",
+        "surfaces":[{"surface":"prose","text":"danger"}]});
+    for (backend, (id, room, _)) in [&impostor, &retired].into_iter().zip(&protected) {
         let target = json!({"family":"coding","id":id,"expected_title":"Care"});
         for command in [
             json!({"action":"hallway_create","hallway":"attic","allowed_rooms":["south"]}),
@@ -339,7 +386,7 @@ async fn every_action_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) 
             json!({"action":"hallway_inbox"}),
             json!({"action":"hallway_knock_policy_set","from_room":"south","allow":true}),
             json!({"action":"lessons_query","family":"coding"}),
-            json!({"action":"lessons_evaluate","session_id":"watch","surfaces":[{"surface":"prose","text":"danger"}]}),
+            evaluate.clone(),
             json!({"action":"lesson_update","target":target,"patch":{"title":"Taken"}}),
             json!({"action":"lesson_delete","family":"coding","id":id,"expected_title":"Care"}),
         ] {
@@ -348,13 +395,28 @@ async fn every_action_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) 
         }
     }
 
-    let untouched: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM lessons WHERE title='Care')
-              + (SELECT count(*) FROM hallway_channels)
-              + (SELECT count(*) FROM hallway_knock_admission)",
+    let lessons: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id,scope,title FROM lessons ORDER BY id")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(lessons, protected);
+    let channels: Vec<String> = sqlx::query_scalar("SELECT hallway FROM hallway_channels")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(channels, ["bridge"]);
+    let (grants, fires): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM hallway_knock_admission),
+                (SELECT count(*) FROM lesson_trigger_events)",
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!(untouched, 3);
+    assert_eq!((grants, fires), (0, 0));
+
+    let north = open(&pool, "north", "reader")?;
+    let Reply::LessonsEvaluate { fired, .. } = send(&north, "north", evaluate).await? else {
+        bail!("missing evaluation");
+    };
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].lesson_id.get(), protected[0].0);
     Ok(())
 }

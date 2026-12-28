@@ -53,12 +53,30 @@ pub async fn read_request(stream: TcpStream) -> Result<(TcpStream, Value)> {
     let mut wire = BufReader::new(stream);
     let mut length = None;
     let mut line = String::new();
+    wire.read_line(&mut line).await?;
+    anyhow::ensure!(
+        line.starts_with("POST /api/embed "),
+        "unexpected embedding request: {line}"
+    );
+    line.clear();
+    let mut json = false;
     while wire.read_line(&mut line).await? != 0 && !line.trim().is_empty() {
+        if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case("content-type")
+        {
+            json = value
+                .trim()
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json"));
+        }
         if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             length = Some(value.trim().parse::<usize>()?);
         }
         line.clear();
     }
+
+    anyhow::ensure!(json, "missing JSON content type");
     let mut body = vec![0; length.context("missing embedding request length")?];
     wire.read_exact(&mut body).await?;
     Ok((wire.into_inner(), serde_json::from_slice(&body)?))

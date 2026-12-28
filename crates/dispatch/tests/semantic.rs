@@ -359,8 +359,11 @@ async fn provider_failures_leave_lexical_recall_and_durable_writes(pool: PgPool)
     let served = house(&pool, Some(patient(ollama.address)?))?;
 
     for (case, status, body) in [
-        ("server error", 500, "{}"),
-        ("redirect", 302, "{}"),
+        (
+            "server error",
+            500,
+            r#"{"model":"test:latest","embeddings":[[3,4]]}"#,
+        ),
         ("not json", 200, "<html>"),
         (
             "wrong model",
@@ -391,6 +394,49 @@ async fn provider_failures_leave_lexical_recall_and_durable_writes(pool: PgPool)
         ollama.fail_with(status, body);
         assert_lexical_only(&pool, &served, case).await?;
     }
+
+    // The initial provider must be contacted, but its redirect target must not be.
+    let redirect = TcpListener::bind("127.0.0.1:0").await?;
+    let target = std::net::TcpListener::bind("127.0.0.1:0")?;
+    target.set_nonblocking(true)?;
+    let redirected = house(
+        &pool,
+        Some(client(
+            redirect.local_addr()?,
+            MODEL,
+            Duration::from_secs(1),
+        )?),
+    )?;
+    let respond = async {
+        use tokio::io::AsyncWriteExt;
+        let (stream, _) = redirect.accept().await?;
+        let (mut stream, request) = read_request(stream).await?;
+        assert_eq!(request["input"], "passage: lantern at the pier");
+        let address = target.local_addr()?;
+        let response = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(response.as_bytes()).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (saved, ()) = timeout(Duration::from_secs(3), async {
+        tokio::try_join!(
+            remember(&redirected, "dock", "lantern at the pier"),
+            respond
+        )
+    })
+    .await??;
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(embeddings(&pool).await?, 0);
+    assert!(
+        recall(&house(&pool, None)?, "pier")
+            .await?
+            .iter()
+            .any(|hit| hit.id == saved)
+    );
 
     let closed = TcpListener::bind("127.0.0.1:0").await?;
     let address = closed.local_addr()?;
@@ -528,7 +574,7 @@ async fn slow_embeddings_do_not_hold_lesson_write_or_update_receipts(pool: PgPoo
         "type": "remember_write", "kind": "lesson", "family": "coding",
         "slug": "prune", "title": "Pruning", "rule": "Cut above a bud", "body": LESSON_BODY
     });
-    let (reply, pending) = blocked_write(
+    let (reply, original) = blocked_write(
         &pool,
         command,
         &format!("Pruning\nCut above a bud\n{LESSON_BODY}"),
@@ -541,8 +587,6 @@ async fn slow_embeddings_do_not_hold_lesson_write_or_update_receipts(pool: PgPoo
     };
     let id: i64 = id.parse()?;
     assert_lesson_vector(&pool, id, LESSON_BODY, None).await?;
-    pending.release([3.0, 4.0]).await?;
-    assert_lesson_vector(&pool, id, LESSON_BODY, Some(&[3.0, 4.0])).await?;
 
     let body = "Remove crossing branches";
     let command = json!({
@@ -565,6 +609,10 @@ async fn slow_embeddings_do_not_hold_lesson_write_or_update_receipts(pool: PgPoo
     assert_eq!(lesson.body.as_str(), body);
     assert_lesson_vector(&pool, id, body, None).await?;
     pending.release([4.0, -3.0]).await?;
+    assert_lesson_vector(&pool, id, body, Some(&[4.0, -3.0])).await?;
+
+    // A late answer to the initial write must not overwrite the edited lesson's vector.
+    original.release([3.0, 4.0]).await?;
     assert_lesson_vector(&pool, id, body, Some(&[4.0, -3.0])).await?;
     Ok(())
 }

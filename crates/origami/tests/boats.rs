@@ -291,6 +291,25 @@ fn route_and_part_boundaries() {
     );
 }
 
+async fn age_lease(pool: &PgPool) -> Result<()> {
+    // The state guard normally stamps every update with the current time.
+    sqlx::raw_sql(
+        "ALTER TABLE crane_outbox DISABLE TRIGGER crane_outbox_state_guard;
+         UPDATE crane_outbox SET updated_at=now()-interval '1 minute' WHERE state='leased';
+         ALTER TABLE crane_outbox ENABLE TRIGGER crane_outbox_state_guard",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn outbox_state(pool: &PgPool, id: i64) -> sqlx::Result<(String, i32)> {
+    sqlx::query_as("SELECT state,attempts FROM crane_outbox WHERE outbox_id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
 #[sqlx::test(migrations = false)]
 async fn expired_lease_is_fenced(pool: PgPool) -> Result<()> {
     setup(&pool).await?;
@@ -298,17 +317,22 @@ async fn expired_lease_is_fenced(pool: PgPool) -> Result<()> {
         pool: &pool,
         key: &RoomKey::parse("north")?,
     };
-    room.sleep("first", None).await?;
+    let first = room.sleep("first", None).await?;
     let mut changes = Vec::new();
     let LeaseOutcome::Ready(late) = room.lease(&mut changes).await? else {
         anyhow::bail!("missing lease")
     };
-    sqlx::raw_sql("ALTER TABLE crane_outbox DISABLE TRIGGER crane_outbox_state_guard; UPDATE crane_outbox SET updated_at=now()-interval '1 minute'; ALTER TABLE crane_outbox ENABLE TRIGGER crane_outbox_state_guard").execute(&pool).await?;
+    age_lease(&pool).await?;
+    // No recovery has run yet: only the deadline can fence this publisher.
+    assert!(late.settle(&room, Event::Publish).await.is_err());
+    assert_eq!(
+        outbox_state(&pool, first.outbox_id).await?,
+        ("leased".into(), 1)
+    );
     assert!(matches!(
         room.lease(&mut changes).await?,
         LeaseOutcome::Deferred
     ));
-    assert!(late.settle(&room, Event::Publish).await.is_err());
     sqlx::query("UPDATE crane_outbox SET available_at=now(),attempts=$1")
         .bind(MAX_ATTEMPTS)
         .execute(&pool)
@@ -326,7 +350,7 @@ async fn expired_lease_is_fenced(pool: PgPool) -> Result<()> {
         room.lease(&mut changes).await?,
         LeaseOutcome::Ready(_)
     ));
-    sqlx::raw_sql("ALTER TABLE crane_outbox DISABLE TRIGGER crane_outbox_state_guard; UPDATE crane_outbox SET updated_at=now()-interval '1 minute' WHERE state='leased'; ALTER TABLE crane_outbox ENABLE TRIGGER crane_outbox_state_guard").execute(&pool).await?;
+    age_lease(&pool).await?;
     assert!(matches!(
         room.lease(&mut changes).await?,
         LeaseOutcome::Exhausted
@@ -346,6 +370,34 @@ async fn expired_lease_is_fenced(pool: PgPool) -> Result<()> {
         room.lease(&mut changes).await?,
         LeaseOutcome::Idle
     ));
+
+    // Once the same row is leased again, only the attempt distinguishes the publishers.
+    let retry = room.sleep("retry", None).await?;
+    let LeaseOutcome::Ready(stale) = room.lease(&mut changes).await? else {
+        anyhow::bail!("missing initial lease")
+    };
+    age_lease(&pool).await?;
+    assert!(matches!(
+        room.lease(&mut changes).await?,
+        LeaseOutcome::Deferred
+    ));
+    sqlx::query("UPDATE crane_outbox SET available_at=now() WHERE outbox_id=$1")
+        .bind(retry.outbox_id)
+        .execute(&pool)
+        .await?;
+    let LeaseOutcome::Ready(current) = room.lease(&mut changes).await? else {
+        anyhow::bail!("missing replacement lease")
+    };
+    assert!(stale.settle(&room, Event::Publish).await.is_err());
+    assert_eq!(
+        outbox_state(&pool, retry.outbox_id).await?,
+        ("leased".into(), 2)
+    );
+    current.settle(&room, Event::Publish).await?;
+    assert_eq!(
+        outbox_state(&pool, retry.outbox_id).await?,
+        ("published".into(), 2)
+    );
     Ok(())
 }
 

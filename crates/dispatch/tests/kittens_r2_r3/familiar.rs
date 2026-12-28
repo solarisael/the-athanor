@@ -4,14 +4,15 @@ use dispatch::HouseBackend;
 use hearth_ids::RoomKey;
 use protocol::{ClientCommand, FailureClass};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::sync::Arc;
 use tokio::{sync::Barrier, task::JoinSet};
 
-const KEYS: [&str; 4] = ["cisma", "cisma-kitten", "Cisma", "Census"];
+const KEYS: [&str; 5] = ["cisma", "Cisma", "cisma-kitten", "Archivist", "Census"];
 
 fn familiar() -> Value {
-    json!({"id":"cisma","name":"Cisma","aliases":["census"],"ompAgent":"cisma-kitten",
+    json!({"id":"cisma","name":"Archivist","aliases":["census"],"ompAgent":"cisma-kitten",
         "modelRole":"@cisma","description":"Census.","lane":"smol-scout","persistent":true})
 }
 
@@ -110,6 +111,15 @@ async fn room_opt_out_replaces_the_house_entry(pool: PgPool) -> Result<()> {
             > 0
     );
     // Stored (rather than request-time) corruption must not resurrect the House opt-in.
+    run(&h, page(json!({}))).await?;
+    let private = "Rotate the seed trays at dusk.";
+    let receipt = run(&h, note("cisma", private)).await?;
+    run(&h,json!({"type":"remember_write","kind":"lesson","family":"project","project":"garden","slug":"caretaking","title":"Keep seedlings warm","body":"Water in the morning"})).await?;
+    let mut w = wake("cisma");
+    w["project"] = json!("garden");
+    let before = run(&h, w.clone()).await?;
+    assert!(before["text"].as_str().unwrap().contains(private));
+
     sqlx::query("UPDATE spellbook_pages SET body_json=$1 WHERE scope_key='alpha'")
         .bind(json!({"familiars":null}))
         .execute(&pool)
@@ -125,13 +135,15 @@ async fn room_opt_out_replaces_the_house_entry(pool: PgPool) -> Result<()> {
             "room_spellbook_invalid"
         );
     }
-    run(&h,json!({"type":"remember_write","kind":"lesson","family":"project","project":"garden","slug":"caretaking","title":"Keep seedlings warm","body":"Water in the morning"})).await?;
-    let mut w = wake("cisma");
-    w["project"] = json!("garden");
     let rendered = run(&h, w).await?;
     let text = rendered["text"].as_str().unwrap();
     assert!(text.contains("Keep seedlings warm"));
-    assert!(!text.contains("Familiar continuity"));
+    assert!(!text.contains(private));
+
+    run(&h, page(json!({}))).await?;
+    let restored = run(&h, read("cisma")).await?;
+    assert_eq!(restored["notes"][0]["id"], receipt["id"]);
+    assert_eq!(restored["notes"][0]["body"], private);
     Ok(())
 }
 
@@ -175,7 +187,9 @@ async fn spellings_share_one_notebook_and_proposal_identity(pool: PgPool) -> Res
 
 #[sqlx::test(migrations = false)]
 async fn identity_precedence_and_ties_do_not_depend_on_order(pool: PgPool) -> Result<()> {
-    let h = setup(&pool).await?;
+    // A House entry would keep its original slot when overridden by the room.
+    install(&pool).await?;
+    let h = backend(&pool, "alpha", "op_a")?;
     let mut first = familiar();
     first["ompAgent"] = json!("other");
     first["persistent"] = json!(false);
@@ -186,17 +200,22 @@ async fn identity_precedence_and_ties_do_not_depend_on_order(pool: PgPool) -> Re
     let mut third = second.clone();
     third["id"] = json!("third");
     third["name"] = json!("Third");
-    let doc = json!({"version":1,"collective":"kittens","familiars":[first,second,third]});
-    run(&h, page(doc)).await?;
-    assert_eq!(run(&h, read("other")).await?["persistent"], true);
-    assert_eq!(run(&h, read("cisma")).await?["persistent"], false);
-    for cmd in [
-        read("CISMA-KITTEN"),
-        note("cisma-kitten", "ambiguous"),
-        prune("cisma-kitten"),
-        propose("cisma-kitten", "book"),
-    ] {
-        assert_eq!(ask_err(&h, "alpha", cmd).await.code(), "ambiguous_familiar");
+    for entries in [[&first, &second, &third], [&third, &second, &first]] {
+        run(
+            &h,
+            page(json!({"version":1,"collective":"kittens","familiars":entries})),
+        )
+        .await?;
+        assert_eq!(run(&h, read("other")).await?["persistent"], true);
+        assert_eq!(run(&h, read("cisma")).await?["persistent"], false);
+        for cmd in [
+            read("CISMA-KITTEN"),
+            note("cisma-kitten", "ambiguous"),
+            prune("cisma-kitten"),
+            propose("cisma-kitten", "book"),
+        ] {
+            assert_eq!(ask_err(&h, "alpha", cmd).await.code(), "ambiguous_familiar");
+        }
     }
     Ok(())
 }
@@ -318,14 +337,34 @@ async fn longest_proposal_preserves_summary_and_decodes_as_giga(pool: PgPool) ->
     p["summary"] = json!(summary);
     p["project"] = json!(project);
     let mut proofs = Vec::new();
-    for _ in 0..2 {
-        let id = run(&h, p.clone()).await?["candidate_id"].as_i64().unwrap();
-        let (owner,b,pr,payload,draft):(String,String,String,Value,Value)=sqlx::query_as("SELECT f.familiar_id,f.book_id,f.project,e.payload,jsonb_build_object('proof_ids',c.proof_ids,'summary',c.summary) FROM familiar_proposals f JOIN giga_candidates c USING(candidate_id,room) JOIN giga_events e USING(event_id,room) WHERE candidate_id=$1").bind(id).fetch_one(&pool).await?;
+    for evidence in [None, None, Some("Observed at turn 7: 灯")] {
+        let mut request = p.clone();
+        if let Some(text) = evidence {
+            request["evidence"] = json!(text);
+        }
+        let id = run(&h, request).await?["candidate_id"].as_i64().unwrap();
+        let (owner, b, pr, payload, draft): (String, String, String, Value, Value) =
+            sqlx::query_as(
+                "SELECT f.familiar_id,f.book_id,f.project,e.payload,
+                    jsonb_build_object('proof_ids',c.proof_ids,'summary',c.summary)
+             FROM familiar_proposals f JOIN giga_candidates c USING(candidate_id,room)
+             JOIN giga_events e USING(event_id,room) WHERE candidate_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
         assert_eq!((&owner, &b, &pr), (&key, &book, &project));
         let sources: Vec<giga::Source> = serde_json::from_value(payload)?;
         let draft: giga::CandidateDraft = serde_json::from_value(draft)?;
         assert!(draft.summary.as_str().ends_with(&summary));
         assert_eq!(sources.len(), 1);
+        let expected = evidence.unwrap_or(&summary);
+        assert!(matches!(sources[0].role, giga::SourceRole::Assistant));
+        assert_eq!(sources[0].text, expected);
+        assert_eq!(
+            sources[0].sha256.as_str(),
+            format!("{:x}", Sha256::digest(expected))
+        );
         assert_eq!(draft.proof_ids, [sources[0].id.clone()]);
         let proof = sources[0].id.as_str();
         assert!(proof.len() <= 256);
@@ -337,7 +376,13 @@ async fn longest_proposal_preserves_summary_and_decodes_as_giga(pool: PgPool) ->
 
 #[sqlx::test(migrations = false)]
 async fn fifty_competing_aliases_cannot_exceed_one_book_cap(pool: PgPool) -> Result<()> {
-    let _house = setup(&pool).await?;
+    let h = setup(&pool).await?;
+    run(
+        &h,
+        page(chapter(json!({"id":"scribe","name":"Scribe",
+        "lane":"smol-scout","description":"Records decisions."}))),
+    )
+    .await?;
     let db = PgPoolOptions::new()
         .max_connections(8)
         .after_connect(|conn, _| {
@@ -389,5 +434,15 @@ async fn fifty_competing_aliases_cannot_exceed_one_book_cap(pool: PgPool) -> Res
         .await?;
     assert_eq!(owners, ["cisma", "cisma", "cisma"]);
     db.close().await;
+    assert_eq!(
+        ask_err(&h, "alpha", propose("scribe", "same-book"))
+            .await
+            .class(),
+        FailureClass::PreconditionFailed
+    );
+    assert_eq!(
+        run(&h, propose("scribe", "new-book")).await?["remaining_for_book"],
+        2
+    );
     Ok(())
 }

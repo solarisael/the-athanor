@@ -10,7 +10,10 @@ use std::{
 
 use anyhow::{Result, bail};
 use dispatch::{HouseBackend, PgHouse, RoomIdentity};
-use giga::{Capture, Classifier, ClassifierFailure, RecallReader, RoomWorker, RunOutcome, Source, SourceRole, Store};
+use giga::{
+    Capture, Classifier, ClassifierFailure, RecallReader, RoomWorker, RunOutcome, Source,
+    SourceRole, Store,
+};
 use hearth::machines::giga::{GigaQueueState, GigaWorkerEvent};
 use hearth_ids::{NonEmptyText, OperatorKey, RoomKey, Sha256Hex, Slug};
 use jev_client::{GigaJudge, JevClient};
@@ -21,6 +24,7 @@ use sqlx::PgPool;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
+    sync::mpsc,
 };
 use uuid::Uuid;
 
@@ -35,6 +39,7 @@ enum ModeFault {
 struct MockJev {
     address: SocketAddr,
     fault: Arc<Mutex<ModeFault>>,
+    received: mpsc::UnboundedReceiver<Value>,
 }
 
 impl MockJev {
@@ -43,19 +48,69 @@ impl MockJev {
         let address = listener.local_addr()?;
         let fault = Arc::new(Mutex::new(ModeFault::Healthy));
         let shared = fault.clone();
+        let (send, received) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let state = shared.clone();
+                let send = send.clone();
                 tokio::spawn(async move {
-                    let _ = handle(stream, state).await;
+                    let _ = handle(stream, state, send).await;
                 });
             }
         });
-        Ok(Self { address, fault })
+        Ok(Self {
+            address,
+            fault,
+            received,
+        })
     }
 
     fn set(&self, next: ModeFault) {
         *self.fault.lock().unwrap() = next;
+    }
+
+    fn take(&mut self, schema: &str) -> Value {
+        let request = self
+            .received
+            .try_recv()
+            .expect("missing authenticated Jev POST");
+        assert_eq!(request["model"], "jev-latest");
+        assert_eq!(request["state"]["schemaVersion"], schema);
+        request
+    }
+
+    fn expect_mode(&mut self, query: &str) {
+        let request = self.take("jev-mode.v1");
+        assert_eq!(request["state"]["query"], query);
+        assert_eq!(request["questions"]["mode"]["type"], "choice");
+    }
+
+    fn expect_rerank(&mut self, query: &str, memories: &[(&str, &str)]) {
+        let request = self.take("jev-recall.v2");
+        assert_eq!(request["state"]["query"], query);
+        let cards = request["state"]["cards"].as_array().unwrap();
+        assert_eq!(cards.len(), memories.len());
+        for &(title, excerpt) in memories {
+            let card = cards
+                .iter()
+                .find(|card| card["label"] == title)
+                .unwrap_or_else(|| panic!("missing {title} in {cards:?}"));
+            assert_eq!(card["text"], excerpt);
+            let token = card["token"].as_str().unwrap();
+            assert_eq!(request["questions"][token]["type"], "noul");
+        }
+        assert!(self.received.is_empty());
+    }
+
+    fn expect_giga(&mut self, text: &str) {
+        let request = self.take("jev-giga.v1");
+        assert_eq!(request["state"]["sources"].as_array().unwrap().len(), 1);
+        assert_eq!(request["state"]["sources"][0]["text"], text);
+        let questions = &request["questions"];
+        assert_eq!(questions["kind_0"]["type"], "choice");
+        assert_eq!(questions["priority_0"]["type"], "score");
+        assert_eq!(questions["durability_0"]["type"], "score");
+        assert!(self.received.is_empty());
     }
 
     fn client(&self, turn_ms: u64, giga_ms: u64) -> Result<Arc<JevClient>> {
@@ -72,20 +127,34 @@ impl MockJev {
     }
 }
 
-async fn handle(mut stream: TcpStream, fault: Arc<Mutex<ModeFault>>) -> Result<()> {
+async fn handle(
+    mut stream: TcpStream,
+    fault: Arc<Mutex<ModeFault>>,
+    send: mpsc::UnboundedSender<Value>,
+) -> Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut content_len = 0usize;
+    let mut authorized = false;
     let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    if !line.starts_with("POST /v1/systemone HTTP/") {
+        bail!("unexpected Jev route");
+    }
     loop {
         line.clear();
         if reader.read_line(&mut line).await? == 0 || line == "\r\n" {
             break;
         }
-        if let Some((name, val)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_len = val.trim().parse().unwrap_or(0);
+        if let Some((name, val)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_len = val.trim().parse()?;
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authorized = val.trim() == "Bearer sk-pg-trial-token";
+            }
         }
+    }
+    if !authorized {
+        bail!("missing Jev authorization");
     }
     let mut body = vec![0u8; content_len];
     reader.read_exact(&mut body).await?;
@@ -93,14 +162,16 @@ async fn handle(mut stream: TcpStream, fault: Arc<Mutex<ModeFault>>) -> Result<(
 
     let mode = *fault.lock().unwrap();
     let reply = match mode {
-        ModeFault::Slow => {
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            "{}".to_owned()
+        ModeFault::Malformed => {
+            json!({ "model": "jev-latest", "answers": { "bad": 1 } }).to_string()
         }
-        ModeFault::Malformed => json!({ "model": "jev-latest", "answers": { "bad": 1 } }).to_string(),
         ModeFault::Unauthorized => String::new(),
-        ModeFault::Healthy => respond(&parsed),
+        ModeFault::Healthy | ModeFault::Slow => respond(&parsed),
     };
+    send.send(parsed)?;
+    if matches!(mode, ModeFault::Slow) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 
     let status = match mode {
         ModeFault::Unauthorized => "401 Unauthorized",
@@ -140,25 +211,20 @@ fn respond(req: &Value) -> String {
             }
         }
         "jev-giga.v1" => {
-            let count = req["state"]["sources"].as_array().map_or(0, Vec::len);
-            for i in 0..count {
-                let mut probs = Map::new();
-                for k in ["none", "memory", "coding_lesson", "project_lesson", "correction", "supersession"] {
-                    probs.insert(k.into(), json!(if k == "coding_lesson" { 0.9 } else { 0.02 }));
+            return json!({
+                "model": "jev-latest",
+                "answers": {
+                    "kind_0": {
+                        "type": "choice", "choice": "coding_lesson", "confidence": 0.9,
+                        "probabilities": {
+                            "none": 0.02, "memory": 0.02, "coding_lesson": 0.9,
+                            "project_lesson": 0.02, "correction": 0.02, "supersession": 0.02
+                        }
+                    },
+                    "priority_0": { "type": "score", "score": 0.85, "confidence": 0.9, "probabilities": { "0": 0.15, "1": 0.85 } },
+                    "durability_0": { "type": "score", "score": 0.9, "confidence": 0.9, "probabilities": { "0": 0.1, "1": 0.9 } }
                 }
-                answers.insert(
-                    format!("kind_{i}"),
-                    json!({ "type": "choice", "choice": "coding_lesson", "confidence": 0.9, "probabilities": probs }),
-                );
-                answers.insert(
-                    format!("priority_{i}"),
-                    json!({ "type": "score", "score": 0.85, "confidence": 0.9, "probabilities": { "0": 0.15, "1": 0.85 } }),
-                );
-                answers.insert(
-                    format!("durability_{i}"),
-                    json!({ "type": "score", "score": 0.9, "confidence": 0.9, "probabilities": { "0": 0.1, "1": 0.9 } }),
-                );
-            }
+            }).to_string();
         }
         _ => {}
     }
@@ -217,19 +283,27 @@ impl Classifier for Fallback {
 #[sqlx::test(migrations = false)]
 async fn jev_prepare_context_reranks_and_falls_back_on_timeout(pool: PgPool) -> Result<()> {
     install(&pool).await?;
-    let mock = MockJev::start().await?;
+    let mut mock = MockJev::start().await?;
     let identity = RoomIdentity {
         room: RoomKey::parse("north")?,
         operator: Some(OperatorKey::parse("reader")?),
     };
     let pg = PgHouse::new(pool.clone(), identity, Slug::parse("orchard")?, [9; 32])
-        .with_jev_client(Some(mock.client(150, 1500)?));
+        .with_jev_client(Some(mock.client(300, 1500)?));
     let house = HouseBackend::Postgres(pg);
 
-    for (title, body) in [
-        ("Lighthouse Noise", "lighthouse unrelated chatter about nothing"),
-        ("Lighthouse Signal", "lighthouse invariant: never drop pre-retrieval fence"),
-    ] {
+    let memories = [
+        (
+            "Lighthouse Noise",
+            "lighthouse unrelated chatter about nothing",
+        ),
+        (
+            "Lighthouse Signal",
+            "lighthouse invariant: never drop pre-retrieval fence",
+        ),
+        ("Lighthouse Static", "lighthouse old radio schedule"),
+    ];
+    for (title, body) in memories {
         let R::RememberWrite { .. } = ask(
             &house,
             json!({
@@ -255,11 +329,23 @@ async fn jev_prepare_context_reranks_and_falls_back_on_timeout(pool: PgPool) -> 
     else {
         bail!("prepare_context failed");
     };
-    assert!(text.contains("Turn (Work):"), "expected Jev-judged Work mode, got:\n{text}");
-    assert!(text.contains("Lighthouse Signal"), "expected Signal kept, got:\n{text}");
-    assert!(!text.contains("Lighthouse Noise"), "expected Noise filtered out by Jev, got:\n{text}");
+    mock.expect_mode("lighthouse");
+    mock.expect_rerank("lighthouse", &memories);
+    assert!(
+        text.contains("Turn (Work):"),
+        "expected Jev-judged Work mode, got:\n{text}"
+    );
+    assert!(
+        text.contains("Lighthouse Signal"),
+        "expected Signal kept, got:\n{text}"
+    );
+    assert!(
+        !text.contains("Lighthouse Noise"),
+        "expected Noise filtered out by Jev, got:\n{text}"
+    );
+    assert!(!text.contains("Lighthouse Static"), "{text}");
 
-    // 2. Timeout injection: Jev exceeds 150ms -> transparent fallback to local baseline (both hits survive).
+    // A late valid mode answer leaves no budget to rerank the local baseline.
     mock.set(ModeFault::Slow);
     let R::ContextPrepared { text: fallback } = ask(
         &house,
@@ -269,93 +355,122 @@ async fn jev_prepare_context_reranks_and_falls_back_on_timeout(pool: PgPool) -> 
     else {
         bail!("prepare_context fallback failed");
     };
-    assert!(fallback.contains("Turn (Conversation):"), "expected deterministic Auto fallback, got:\n{fallback}");
-    assert!(fallback.contains("Lighthouse Signal"));
-    assert!(fallback.contains("Lighthouse Noise"));
+    mock.expect_mode("lighthouse");
+    assert!(
+        mock.received.is_empty(),
+        "reranked after exhausting the turn"
+    );
+    assert!(
+        fallback.contains("Turn (Conversation):"),
+        "expected deterministic Auto fallback, got:\n{fallback}"
+    );
+    for (title, _) in memories {
+        assert!(fallback.contains(title), "{fallback}");
+    }
 
-    // 3. Jev scores "Noise" at 0.15, but a query that names it still gets it.
+    // Only the named low-scoring hit survives alongside Signal.
     mock.set(ModeFault::Healthy);
+    let query = "what was lighthouse noise about";
     let R::ContextPrepared { text: named } = ask(
         &house,
-        json!({ "type": "prepare_context", "query": "what was lighthouse noise about", "max_bytes": 2048 }),
+        json!({ "type": "prepare_context", "query": query, "max_bytes": 2048 }),
     )
     .await?
     else {
         bail!("prepare_context failed");
     };
+    mock.expect_mode(query);
+    mock.expect_rerank(query, &memories);
+    assert!(named.contains("Lighthouse Signal"), "{named}");
     assert!(named.contains("Lighthouse Noise"), "{named}");
+    assert!(!named.contains("Lighthouse Static"), "{named}");
     Ok(())
 }
 
 #[sqlx::test(migrations = false)]
-async fn jev_giga_worker_grounds_candidates_and_never_loses_an_event_to_the_provider(pool: PgPool) -> Result<()> {
+async fn jev_giga_worker_grounds_candidates_and_never_loses_an_event_to_the_provider(
+    pool: PgPool,
+) -> Result<()> {
     install(&pool).await?;
-    let mock = MockJev::start().await?;
-    let client = mock.client(500, 1500)?;
+    let mut mock = MockJev::start().await?;
+    let client = mock.client(500, 300)?;
     let store = Store::new(pool.clone());
     let room = RoomKey::parse("north")?;
-
-    let ok_text = "Always keep pre-retrieval SQL fences ahead of scoring.";
-    let src_ok = Source {
-        id: NonEmptyText::parse("turn-1")?,
-        role: SourceRole::User,
-        sha256: Sha256Hex::parse(format!("{:x}", Sha256::digest(ok_text.as_bytes())))?,
-        text: ok_text.to_owned(),
-    };
-    store
-        .capture(
-            &room,
-            &Capture {
-                session: NonEmptyText::parse("sess-1")?,
-                key: NonEmptyText::parse("ev-1")?,
-                sources: vec![src_ok],
-            },
-        )
-        .await?;
-
     let mut worker = RoomWorker::new(room.clone(), Duration::from_secs(5));
     worker.transition(GigaWorkerEvent::Enable)?;
     let judge = GigaJudge::new(Some(client.as_ref()), &Fallback);
-    let outcome = worker.run_once(&store, &EmptyRecall, &judge).await?;
-    assert!(matches!(
-        outcome,
-        RunOutcome::Settled {
-            state: GigaQueueState::Done,
-            failure: None,
-            ..
-        }
-    ));
-    let candidates = store.candidates(giga::Scope::Room(&room), None, None, NonZeroU16::new(10).unwrap()).await?;
-    assert_eq!(candidates.len(), 1);
-    assert!(candidates[0].summary.starts_with("[coding_lesson] "));
 
-    // 2. Each provider failure settles the event locally on its first attempt.
-    let faults = [ModeFault::Malformed, ModeFault::Unauthorized, ModeFault::Slow];
-    let impatient = mock.client(100, 100)?;
-    let judge = GigaJudge::new(Some(impatient.as_ref()), &Fallback);
-
-    for (index, fault) in faults.into_iter().enumerate() {
+    let cases = [
+        (
+            ModeFault::Healthy,
+            "turn-1",
+            "Always keep pre-retrieval SQL fences ahead of scoring.",
+        ),
+        (
+            ModeFault::Malformed,
+            "turn-2",
+            "Keep a local copy of the manifest.",
+        ),
+        (
+            ModeFault::Unauthorized,
+            "turn-3",
+            "Record a reason for every refusal.",
+        ),
+        (ModeFault::Slow, "turn-4", "Never retry a completed write."),
+    ];
+    let mut expected = Vec::new();
+    for (fault, id, text) in cases {
         mock.set(fault);
-        let text = format!("Provider failure {index}.");
-        let source = Source {
-            id: NonEmptyText::parse(format!("failure-{index}"))?,
-            role: SourceRole::User,
-            sha256: Sha256Hex::parse(format!("{:x}", Sha256::digest(text.as_bytes())))?,
-            text,
-        };
         let capture = Capture {
             session: NonEmptyText::parse("sess-1")?,
-            key: NonEmptyText::parse(format!("failure-{index}"))?,
-            sources: vec![source],
+            key: NonEmptyText::parse(format!("event-{id}"))?,
+            sources: vec![Source {
+                id: NonEmptyText::parse(id)?,
+                role: SourceRole::User,
+                sha256: Sha256Hex::parse(format!("{:x}", Sha256::digest(text.as_bytes())))?,
+                text: text.to_owned(),
+            }],
         };
         let event = store.capture(&room, &capture).await?;
         let outcome = worker.run_once(&store, &EmptyRecall, &judge).await?;
-        assert!(matches!(outcome, RunOutcome::Settled { failure: None, .. }), "{outcome:?}");
+        mock.expect_giga(text);
+        assert!(
+            matches!(
+                outcome,
+                RunOutcome::Settled {
+                    event_id,
+                    state: GigaQueueState::Done,
+                    failure: None,
+                    ..
+                } if event_id == event
+            ),
+            "{outcome:?}"
+        );
         let status = store.event_status(&room, event).await?;
         assert_eq!((status.state, status.attempts), (GigaQueueState::Done, 1));
+        let summary = match fault {
+            ModeFault::Healthy => format!("[coding_lesson] {text}"),
+            _ => "classified locally".to_owned(),
+        };
+        expected.push((event, id, summary));
     }
-    let candidates = store.candidates(giga::Scope::Room(&room), None, None, NonZeroU16::new(10).unwrap()).await?;
-    let local = candidates.iter().filter(|row| row.summary == "classified locally");
-    assert_eq!(local.count(), 3);
+
+    let candidates = store
+        .candidates(
+            giga::Scope::Room(&room),
+            None,
+            None,
+            NonZeroU16::new(10).unwrap(),
+        )
+        .await?;
+    assert_eq!(candidates.len(), expected.len());
+    for (event, id, summary) in expected {
+        let row = candidates
+            .iter()
+            .find(|row| row.event_id == Some(event))
+            .unwrap_or_else(|| panic!("no candidate for event {event}"));
+        assert_eq!(row.proof_ids, [id]);
+        assert_eq!(row.summary, summary, "event {event}");
+    }
     Ok(())
 }

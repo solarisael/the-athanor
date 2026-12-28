@@ -8,7 +8,10 @@ use dispatch::{HouseBackend, PgHouse, RoomIdentity};
 use hearth_ids::{OperatorKey, RoomKey, Slug};
 use protocol::{
     ClientEnvelope, Failure, FailureClass, ServerResponse as R,
-    commands::{library::Reply as LibReply, research::Reply as ResReply},
+    commands::{
+        library::{FamiliarNote, FamiliarNoteKind, Reply as LibReply},
+        research::{OrihonEntry, Reply as ResReply},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -75,7 +78,9 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
 
     // 1. Short 10-turn kitten: 0 fold nodes created (prompt prefix stays untouched!).
     for i in 0..10 {
-        let R::Research(ResReply::OrihonRecord { seq, folded_nodes, .. }) = ask(
+        let R::Research(ResReply::OrihonRecord {
+            seq, folded_nodes, ..
+        }) = ask(
             &alpha,
             "alpha",
             json!({
@@ -94,34 +99,39 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
     }
 
     // 2. Long 24-turn kitten: turns 0..19 log only, turn 20 crosses threshold and folds!
-    let mut folded_seen = 0u32;
+    let original = format!(
+        "long turn 3: xylophone42f9b1 — {}end of proof",
+        "detail ".repeat(160)
+    );
     for i in 0..24 {
-        let needle = if i == 3 {
-            "xylophone42f9b1"
+        let text = if i == 3 {
+            original.clone()
         } else {
-            "routine step"
+            format!("long turn {i}: routine step — {}done", "detail ".repeat(40))
         };
-        let R::Research(ResReply::OrihonRecord { folded_nodes, .. }) = ask(
+        let R::Research(ResReply::OrihonRecord {
+            seq, folded_nodes, ..
+        }) = ask(
             &alpha,
             "alpha",
             json!({
                 "type": "research",
                 "action": "orihon_record",
                 "book_id": "task-long",
-                "text": format!("long turn {i}: {needle} — {}", "detail ".repeat(40)),
+                "text": text,
             }),
         )
         .await?
         else {
             bail!("expected OrihonRecord");
         };
+        assert_eq!(seq, i);
         if i < 20 {
             assert_eq!(folded_nodes, 0);
-        } else {
-            folded_seen += folded_nodes;
+        } else if i == 20 {
+            assert!(folded_nodes > 0, "first fold at the threshold");
         }
     }
-    assert!(folded_seen > 0, "expected deterministic ExtractiveCondenser folds past threshold");
 
     // 3. Parent room Orihon receives 0 rows from any subagent run.
     let parent_units: i64 =
@@ -146,11 +156,31 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
     else {
         bail!("expected OrihonRead search");
     };
-    assert_eq!(entries.len(), 1);
-    assert!(serde_json::to_string(&entries[0])?.contains("xylophone42f9b1"));
+    let [OrihonEntry::Unit { seq: 3, text, .. }] = entries.as_slice() else {
+        bail!("expected only turn 3, got {entries:?}");
+    };
+    assert!(text.contains("xylophone42f9b1"));
+    let R::Research(ResReply::OrihonRead { entries, .. }) = ask(
+        &alpha,
+        "alpha",
+        json!({"type":"research","action":"orihon_read","mode":"unfold",
+               "level":0,"first":3,"book_id":"task-long"}),
+    )
+    .await?
+    else {
+        bail!("expected OrihonRead unfold");
+    };
+    let [OrihonEntry::Unit { seq: 3, text, .. }] = entries.as_slice() else {
+        bail!("expected unfolded turn 3, got {entries:?}");
+    };
+    assert_eq!(text, &original);
 
     // Cross-room isolation: beta cannot read alpha's task book.
-    let R::Research(ResReply::OrihonRead { entries: beta_entries, end: beta_end, .. }) = ask(
+    let R::Research(ResReply::OrihonRead {
+        entries: beta_entries,
+        end: beta_end,
+        ..
+    }) = ask(
         &beta,
         "beta",
         json!({
@@ -169,7 +199,8 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
     assert!(beta_entries.is_empty());
 
     // 5. Successor resume: folded view + worker_notebook entries both readable for task-long.
-    ask(
+    let checkpoint = "checkpoint: found xylophone42f9b1";
+    let R::Library(LibReply::WorkerNotebookAppend { entry_id }) = ask(
         &alpha,
         "alpha",
         json!({
@@ -177,11 +208,35 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
             "action": "worker_notebook_append",
             "book_id": "task-long",
             "familiar": "cisma-kitten",
-            "body": "checkpoint: found xylophone42f9b1",
+            "body": checkpoint,
         }),
     )
-    .await?;
-    let R::Research(ResReply::OrihonFoldView { end, cut, prefix, tail, .. }) = ask(
+    .await?
+    else {
+        bail!("expected notebook receipt");
+    };
+    let alpha = backend(&pool, "alpha", "op_a")?;
+    let R::Library(LibReply::WorkerNotebookRead { entries, more }) = ask(
+        &alpha,
+        "alpha",
+        json!({"type":"library","action":"worker_notebook_read","book_id":"task-long"}),
+    )
+    .await?
+    else {
+        bail!("expected notebook page");
+    };
+    assert!(!more);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].entry_id, entry_id);
+    assert_eq!(entries[0].body, checkpoint);
+    assert_eq!(entries[0].familiar.as_deref(), Some("cisma-kitten"));
+    let R::Research(ResReply::OrihonFoldView {
+        end,
+        cut,
+        prefix,
+        tail,
+        ..
+    }) = ask(
         &alpha,
         "alpha",
         json!({
@@ -201,6 +256,10 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
     assert!(cut > 0, "expected folded prefix cut > 0");
     assert!(!prefix.is_empty());
     assert_eq!(tail.len(), 4);
+    for (seq, entry) in (20..24).zip(&tail) {
+        assert!(matches!(entry, OrihonEntry::Unit { seq: n, text, .. }
+            if *n == seq && text.starts_with(&format!("long turn {seq}:"))));
+    }
 
     // 6. TTL sweep cleans expired non-retained books without touching retained ones.
     ask(
@@ -230,7 +289,10 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
     else {
         bail!("expected TaskOrihonSweep");
     };
-    assert_eq!(swept, 1, "only expired non-retained task-short should sweep");
+    assert_eq!(
+        swept, 1,
+        "only expired non-retained task-short should sweep"
+    );
     let remaining: Vec<String> = sqlx::query_scalar(
         "SELECT book_id FROM worker_orihon_books WHERE room='alpha' ORDER BY book_id",
     )
@@ -240,8 +302,33 @@ async fn rung2_task_orihon_isolation_threshold_unfold_sweep_and_resume(pool: PgP
     Ok(())
 }
 
+async fn forja_notes(
+    house: &HouseBackend,
+    room: &str,
+    persistent: bool,
+) -> Result<Vec<FamiliarNote>> {
+    let R::Library(LibReply::FamiliarContinuityRead {
+        persistent: opted_in,
+        notes,
+        more,
+    }) = ask(
+        house,
+        room,
+        json!({"type":"library","action":"familiar_continuity_read","familiar_id":"forja"}),
+    )
+    .await?
+    else {
+        bail!("expected FamiliarContinuityRead");
+    };
+    assert_eq!(opted_in, persistent);
+    assert!(!more);
+    Ok(notes)
+}
+
 #[sqlx::test(migrations = false)]
-async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: PgPool) -> Result<()> {
+async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(
+    pool: PgPool,
+) -> Result<()> {
     install(&pool).await?;
     let alpha = backend(&pool, "alpha", "op_a")?;
     let beta = backend(&pool, "beta", "op_b")?;
@@ -261,34 +348,23 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
     .await;
     assert_eq!(err.class(), FailureClass::Forbidden);
 
-    // 2. Opt in `forja-kitten` via room spellbook_pages (`persistent: true`).
-    ask(
-        &alpha,
-        "alpha",
+    // 2. Register the same canonical familiar in two independent rooms.
+    let opt_in = |room: &str| {
         json!({
-            "type": "library",
-            "action": "spellbook_write",
-            "scope": "alpha",
-            "page": {
-                "version": 1,
-                "collective": "kittens",
-                "familiars": [{
-                    "id": "forja",
-                    "name": "Forja",
-                    "lane": "smol-executor",
-                    "ompAgent": "forja-kitten",
-                    "modelRole": "@builder",
-                    "description": "Builder kitten",
-                    "persistent": true,
-                    "pinnedBook": "forja-craft"
-                }]
-            }
-        }),
-    )
-    .await?;
+            "type":"library","action":"spellbook_write","scope":room,
+            "page":{"version":1,"collective":"kittens","familiars":[{
+                "id":"forja","name":"Forja","lane":"smol-executor","ompAgent":"forja-kitten",
+                "modelRole":"@builder","description":"Builder kitten","persistent":true,
+                "pinnedBook":"forja-craft"
+            }]}
+        })
+    };
+    ask(&alpha, "alpha", opt_in("alpha")).await?;
 
-    // Now Forja can store craft + anamnesis notes across tasks.
-    ask(
+    let craft = "Always run guardrails.mjs before editing crates/protocol.";
+    let reflection = "Notice when a refactor drifts into duplicated tables.";
+    let beta_only = "Check the brass hinges before assembly.";
+    let R::Library(LibReply::FamiliarContinuityWrite { id: craft_id }) = ask(
         &alpha,
         "alpha",
         json!({
@@ -297,11 +373,14 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
             "familiar_id": "forja-kitten",
             "kind": "craft",
             "project": "the-athanor",
-            "body": "Always run guardrails.mjs before editing crates/protocol.",
+            "body": craft,
         }),
     )
-    .await?;
-    ask(
+    .await?
+    else {
+        bail!("missing craft receipt");
+    };
+    let R::Library(LibReply::FamiliarContinuityWrite { id: reflection_id }) = ask(
         &alpha,
         "alpha",
         json!({
@@ -309,52 +388,57 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
             "action": "familiar_continuity_write",
             "familiar_id": "forja-kitten",
             "kind": "anamnesis",
-            "body": "Notice when a refactor drifts into duplicated tables.",
-        }),
-    )
-    .await?;
-
-    // Parent personal memories and orihon_units stay completely untouched!
-    let mem_count: i64 = sqlx::query_scalar("SELECT count(*) FROM memories WHERE room='alpha'")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(mem_count, 0);
-
-    // Waking Forja receives its persistent continuity automatically!
-    let R::ContextPrepared { text: wake_before } = ask(
-        &alpha,
-        "alpha",
-        json!({
-            "type": "prepare_context",
-            "query": "build a slice",
-            "familiar": "forja-kitten",
-            "project": "the-athanor",
-            "max_bytes": 4096,
+            "body": reflection,
         }),
     )
     .await?
     else {
-        bail!("expected ContextPrepared");
+        bail!("missing anamnesis receipt");
     };
-    assert!(wake_before.contains("## Familiar continuity (forja-kitten)"));
-    assert!(wake_before.contains("Always run guardrails.mjs"));
-
-    // Cross-room check: beta cannot see alpha's Forja continuity.
-    let R::Library(LibReply::FamiliarContinuityRead { persistent, notes, .. }) = ask(
+    assert!(forja_notes(&beta, "beta", false).await?.is_empty());
+    ask(&beta, "beta", opt_in("beta")).await?;
+    let R::Library(LibReply::FamiliarContinuityWrite { id: beta_id }) = ask(
         &beta,
         "beta",
-        json!({
-            "type": "library",
-            "action": "familiar_continuity_read",
-            "familiar_id": "forja-kitten",
-        }),
+        json!({"type":"library","action":"familiar_continuity_write",
+               "familiar_id":"forja","kind":"craft","body":beta_only}),
     )
     .await?
     else {
-        bail!("expected FamiliarContinuityRead");
+        bail!("missing beta receipt");
     };
-    assert!(!persistent);
-    assert!(notes.is_empty());
+    let notes = forja_notes(&alpha, "alpha", true).await?;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        (notes[0].id, notes[0].body.as_str()),
+        (reflection_id, reflection)
+    );
+    assert_eq!((notes[1].id, notes[1].body.as_str()), (craft_id, craft));
+    let beta_notes = forja_notes(&beta, "beta", true).await?;
+    assert_eq!(beta_notes.len(), 1);
+    assert_eq!(
+        (beta_notes[0].id, beta_notes[0].body.as_str()),
+        (beta_id, beta_only)
+    );
+
+    let parent_rows: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM memories WHERE room='alpha'),
+                (SELECT count(*) FROM orihon_units WHERE room='alpha')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(parent_rows, (0, 0));
+
+    let wake = json!({"type":"prepare_context","query":"build a slice",
+        "familiar":"forja-kitten","project":"the-athanor","max_bytes":4096});
+    for (house, room) in [(&alpha, "alpha"), (&beta, "beta")] {
+        let R::ContextPrepared { text } = ask(house, room, wake.clone()).await? else {
+            bail!("expected ContextPrepared");
+        };
+        assert_eq!(text.contains(craft), room == "alpha");
+        assert_eq!(text.contains(reflection), room == "alpha");
+        assert_eq!(text.contains(beta_only), room == "beta");
+    }
 
     // 3. Kitten submits 3 GIGA proposals (per-book cap = 3); 4th is refused!
     let mut first_candidate = None;
@@ -400,6 +484,30 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
     assert_eq!(cap_err.class(), FailureClass::PreconditionFailed);
 
     // Unpromoted candidate is in alpha's giga_candidate_list, NOT in lessons yet, and invisible to beta.
+    let R::Research(ResReply::FamiliarPropose {
+        candidate_id: beta_candidate,
+        remaining_for_book: 2,
+    }) = ask(
+        &beta,
+        "beta",
+        json!({"type":"research","action":"familiar_propose",
+            "familiar_id":"forja","book_id":"book-42","summary":"A separate discovery"}),
+    )
+    .await?
+    else {
+        bail!("beta should have an independent proposal budget");
+    };
+    let R::Research(ResReply::GigaCandidateList { candidates }) = ask(
+        &beta,
+        "beta",
+        json!({"type":"research","action":"giga_candidate_list"}),
+    )
+    .await?
+    else {
+        bail!("expected beta candidate list");
+    };
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].candidate_id, beta_candidate.get());
     let R::Research(ResReply::GigaCandidateList { candidates }) = ask(
         &alpha,
         "alpha",
@@ -409,15 +517,23 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
     else {
         bail!("expected GigaCandidateList");
     };
+    let candidate_id = first_candidate.unwrap();
     assert_eq!(candidates.len(), 3);
-    assert!(candidates[0].summary.contains("[familiar:forja book:book-42 project:the-athanor]"));
+    let first = candidates
+        .iter()
+        .find(|c| c.candidate_id == candidate_id.get())
+        .unwrap();
+    assert!(
+        first
+            .summary
+            .contains("[familiar:forja book:book-42 project:the-athanor]")
+    );
     let lessons_before: i64 = sqlx::query_scalar("SELECT count(*) FROM lessons")
         .fetch_one(&pool)
         .await?;
     assert_eq!(lessons_before, 0);
 
     // Cross-room refusal: beta cannot promote alpha's kitten candidate!
-    let candidate_id = first_candidate.unwrap();
     let cross_err = ask_err(
         &beta,
         "beta",
@@ -456,38 +572,27 @@ async fn rung3_persistent_familiar_continuity_giga_cap_and_promotion_loop(pool: 
     )
     .await?;
 
-    let R::ContextPrepared { text: wake_after } = ask(
-        &alpha,
-        "alpha",
-        json!({
-            "type": "prepare_context",
-            "query": "build next slice",
-            "familiar": "forja-kitten",
-            "project": "the-athanor",
-            "max_bytes": 4096,
-        }),
-    )
-    .await?
-    else {
+    let R::ContextPrepared { text: wake_after } = ask(&alpha, "alpha", wake).await? else {
         bail!("expected ContextPrepared");
     };
     assert!(wake_after.contains("Check crate DP budget before editing"));
 
     // 5. Parent stewardship: prune familiar notes down to latest 1, then 0.
-    let R::Library(LibReply::FamiliarContinuityPrune { deleted }) = ask(
-        &alpha,
-        "alpha",
-        json!({
-            "type": "library",
-            "action": "familiar_continuity_prune",
-            "familiar_id": "forja-kitten",
-            "keep_latest": 1,
-        }),
-    )
-    .await?
-    else {
-        bail!("expected FamiliarContinuityPrune");
-    };
-    assert_eq!(deleted, 1);
+    assert_eq!(notes[0].kind, FamiliarNoteKind::Anamnesis);
+    for keep in [1, 0] {
+        let R::Library(LibReply::FamiliarContinuityPrune { deleted }) = ask(
+            &alpha,
+            "alpha",
+            json!({"type":"library","action":"familiar_continuity_prune",
+                "familiar_id":"forja-kitten","keep_latest":keep}),
+        )
+        .await?
+        else {
+            bail!("expected FamiliarContinuityPrune");
+        };
+        assert_eq!(deleted, 1);
+        assert_eq!(forja_notes(&alpha, "alpha", true).await?, &notes[..keep]);
+        assert_eq!(forja_notes(&beta, "beta", true).await?, beta_notes);
+    }
     Ok(())
 }

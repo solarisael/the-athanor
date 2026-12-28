@@ -50,28 +50,42 @@ async fn invitations_admit_once_and_threads_are_acknowledged_apart(pool: PgPool)
     setup(&pool).await?;
     let keys = [RoomKey::parse("sender")?, RoomKey::parse("recipient")?];
     let [sender, recipient] = [&keys[0], &keys[1]].map(|key| Room { pool: &pool, key });
-    let mut request = HallwayCreate {
+    let outsider = Room {
+        pool: &pool,
+        key: &RoomKey::parse("outsider")?,
+    };
+    let bridge = HallwayCreate {
         hallway: Slug::parse("bridge")?,
         allowed_rooms: keys.to_vec(),
     };
-    create(&sender, &request).await?;
-    create(&sender, &request).await?;
-    assert!(create(&recipient, &request).await.is_err());
-    request.allowed_rooms = vec![RoomKey::parse("outsider")?];
-    assert!(create(&sender, &request).await.is_err());
+    create(&sender, &bridge).await?;
+    create(&sender, &bridge).await?;
+    assert!(matches!(
+        create(&recipient, &bridge).await,
+        Err(channels::Error::NameTaken)
+    ));
+
+    let mut other = HallwayCreate {
+        hallway: bridge.hallway.clone(),
+        allowed_rooms: vec![outsider.key.clone()],
+    };
+    assert!(matches!(
+        create(&sender, &other).await,
+        Err(channels::Error::NameTaken)
+    ));
 
     let mut message = HallwayPost {
-        hallway: request.hallway.clone(),
+        hallway: bridge.hallway.clone(),
         body: NonEmptyText::parse("hello")?,
         thread: Some(Slug::parse("first")?),
     };
-    assert!(read(&recipient, &unread(&message.hallway)).await.is_err());
+    assert!(denied(read(&recipient, &unread(&message.hallway)).await));
     assert!(post(&recipient, id(9)?, &message).await.is_err());
     assert!(!inbox(&recipient).await?[0].joined);
     join(&recipient, &message.hallway).await?;
     join(&recipient, &message.hallway).await?;
 
-    post(&sender, id(1)?, &message).await?;
+    let first = post(&sender, id(1)?, &message).await?;
     message.thread = None;
     let loose = post(&sender, id(2)?, &message).await?;
     message.thread = Some(Slug::parse("first")?);
@@ -79,12 +93,26 @@ async fn invitations_admit_once_and_threads_are_acknowledged_apart(pool: PgPool)
     assert_eq!(inbox(&recipient).await?[0].unread, 3);
     assert_eq!(inbox(&sender).await?[0].unread, 0);
 
+    // An active room's invitation to another hallway doesn't open the bridge.
+    other.hallway = Slug::parse("attic")?;
+    create(&sender, &other).await?;
+    join(&outsider, &other.hallway).await?;
+    assert!(denied(join(&outsider, &bridge.hallway).await));
+    assert!(denied(read(&outsider, &unread(&bridge.hallway)).await));
+    let doors = inbox(&outsider).await?;
+    assert!(
+        matches!(doors.as_slice(), [door] if door.joined && door.hallway == other.hallway.as_str())
+    );
+
     // The first thread now ends past the loose message, which must stay unread.
     let mut request = unread(&message.hallway);
     request.thread = Some(NonEmptyText::parse("first")?);
     request.acknowledge = true;
     let page = read(&recipient, &request).await?;
-    assert_eq!(page.messages[1].sequence, last.sequence);
+    assert_eq!(
+        page.messages.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+        [first.sequence, last.sequence]
+    );
     let rest = read(&recipient, &unread(&message.hallway)).await?;
     assert_eq!(
         rest.messages.iter().map(|m| m.sequence).collect::<Vec<_>>(),
@@ -103,7 +131,11 @@ fn storage_errors_display_without_driver_text() {
     let secret = "postgresql://owner:hunter2@db/house SELECT body FROM memories";
     let error = channels::Error::Storage(sqlx::Error::Protocol(secret.into()));
 
-    assert_eq!(error.to_string(), "hallway storage operation failed");
+    let message = error.to_string();
+    assert!(!message.trim().is_empty());
+    for private in ["postgresql://", "hunter2", "SELECT", "memories"] {
+        assert!(!message.contains(private), "{message}");
+    }
 }
 
 fn denied<T>(outcome: Result<T, channels::Error>) -> bool {

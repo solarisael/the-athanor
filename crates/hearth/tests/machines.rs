@@ -26,21 +26,21 @@ where
     S: StateAtom + std::fmt::Debug + std::hash::Hash + serde::Serialize + for<'de> serde::Deserialize<'de>,
     E: StateAtom + std::fmt::Debug + std::hash::Hash + serde::Serialize + for<'de> serde::Deserialize<'de>,
 {
-    // Round-trip every state & event atom through as_str/parse AND serde_json
-    for &(s, name) in S::NAMES {
-        assert_eq!(s.as_str(), name);
-        assert_eq!(S::parse(name), Some(s));
-        let wire = serde_json::to_string(&s).unwrap();
-        assert_eq!(serde_json::from_str::<S>(&wire).unwrap(), s);
+    // Transition labels and direct enum serialization are separate surfaces.
+    fn check_names<T: StateAtom + std::fmt::Debug + serde::Serialize + for<'de> serde::Deserialize<'de>>() {
+        let mut labels = HashSet::new();
+        for &(atom, name) in T::NAMES {
+            assert!(labels.insert(name), "duplicate transition label {name}");
+            assert_eq!(atom.as_str(), name);
+            assert_eq!(T::parse(name), Some(atom));
+            let wire = serde_json::to_value(atom).unwrap();
+            assert_eq!(serde_json::from_value::<T>(wire).unwrap(), atom);
+        }
+        assert_eq!(T::parse("__bad__"), None);
     }
-    for &(e, name) in E::NAMES {
-        assert_eq!(e.as_str(), name);
-        assert_eq!(E::parse(name), Some(e));
-        let wire = serde_json::to_string(&e).unwrap();
-        assert_eq!(serde_json::from_str::<E>(&wire).unwrap(), e);
-    }
-    assert_eq!(S::parse("__bad__"), None);
-    assert_eq!(E::parse("__bad__"), None);
+
+    check_names::<S>();
+    check_names::<E>();
 
     // No duplicate (from, event) keys in EDGES
     let mut seen = HashSet::new();
@@ -58,21 +58,18 @@ where
         }
     }
 
-    // Exhaustive matrix check: legal edges succeed with matching Transition; ALL other pairs fail!
-    for &(s, _) in S::NAMES {
-        for &(e, _) in E::NAMES {
-            let expected = edges.iter().find(|(f, ev, _)| *f == s && *ev == e).map(|(_, _, t)| *t);
-            let res = step_table(machine, edges, "subj", s, e);
-            match expected {
-                Some(to) => {
-                    let (got, tr) = res.expect("legal edge must succeed");
-                    assert_eq!(got, to);
-                    assert_eq!(tr.machine, machine);
-                    assert_eq!(tr.from, s.as_str());
-                    assert_eq!(tr.event, e.as_str());
-                    assert_eq!(tr.to, to.as_str());
-                }
-                None => assert!(res.is_err(), "{machine}: illegal ({s:?}, {e:?}) must fail"),
+    // Check the interpreter and emitted audit metadata against each declared edge.
+    for &(from, event, to) in edges {
+        let (got, tr) = step_table(machine, edges, "subject", from, event).unwrap();
+        assert_eq!(got, to);
+        assert_eq!((tr.machine, tr.subject_id.as_str()), (machine, "subject"));
+        assert_eq!((tr.from, tr.event, tr.to), (from.as_str(), event.as_str(), to.as_str()));
+    }
+    for &(from, _) in S::NAMES {
+        for &(event, _) in E::NAMES {
+            if !seen.contains(&(from, event)) {
+                assert!(step_table(machine, edges, "subject", from, event).is_err(),
+                    "{machine}: illegal ({from:?}, {event:?}) must fail");
             }
         }
     }
@@ -115,7 +112,7 @@ fn exhaustive_matrices_and_serde_for_all_machines() {
 }
 
 #[test]
-fn spells_parity_with_all_bend2_laws() {
+fn spell_delivery_and_evaluation_respect_honesty_and_evidence() {
     let spotless = CastDecisionInput {
         strict_models: true,
         honesty: ModelHonesty::Primary,
@@ -131,11 +128,11 @@ fn spells_parity_with_all_bend2_laws() {
     };
     assert_eq!(spells::evaluate_cast(&spotless), CastDecision::Delivered {});
 
-    // 1. silent_fallback_refuses
-    assert_eq!(
-        spells::evaluate_cast(&CastDecisionInput { honesty: ModelHonesty::SilentFallback, ..spotless }),
-        CastDecision::Refused { reason: RefuseReason::SilentFallback }
-    );
+    let tainted = ModelHonesty::Primary.join(ModelHonesty::SilentFallback).join(ModelHonesty::Primary);
+    assert_eq!(spells::evaluate_cast(&CastDecisionInput { honesty: tainted, ..spotless }),
+               CastDecision::Refused { reason: RefuseReason::SilentFallback });
+    assert_eq!(spells::evaluate_cast(&CastDecisionInput { honesty: ModelHonesty::DisclosedFallback, ..spotless }),
+               CastDecision::Degraded {});
     // 2. strict_unverifiable_refuses vs non-strict Unverifiable degrades
     assert_eq!(
         spells::evaluate_cast(&CastDecisionInput { strict_models: true, honesty: ModelHonesty::Unverifiable, ..spotless }),
@@ -215,36 +212,45 @@ fn spells_parity_with_all_bend2_laws() {
     assert_eq!(spells::evaluate_ratchet(&EvalDecisionInput { recall_bps: 8000, fp_bps: 200, ..clean_eval }), EvalVerdict::Block);
     assert_eq!(spells::evaluate_ratchet(&EvalDecisionInput { recall_bps: 8500, fp_bps: 300, ..clean_eval }), EvalVerdict::Block);
     assert_eq!(spells::evaluate_ratchet(&EvalDecisionInput { recall_bps: 9200, fp_bps: 300, ..clean_eval }), EvalVerdict::Escalate);
+    assert_eq!(spells::evaluate_ratchet(&EvalDecisionInput { recall_bps: 8000, fp_bps: 100, ..clean_eval }), EvalVerdict::Escalate);
+    assert_eq!(spells::evaluate_ratchet(&EvalDecisionInput { trials: 0, fidelity_ok: false, ..clean_eval }), EvalVerdict::Block);
 }
 
 #[test]
-fn knock_turn_unconstructible_and_expiry_guards() {
-    // StartSettled respects expires_in_ms <= 0
-    assert_eq!(
-        knock_turn::plan_knock_turn(KnockTurnPhase::StartSettled { delivered_elapsed_ms: 1_000, expires_in_ms: 0 }),
-        KnockTurnAction::Fail { reason: KnockTurnFailure::TurnExpiredBeforeEnd }
-    );
-    // DeliveredEnded checks both settle timers
-    assert_eq!(
-        knock_turn::plan_knock_turn(KnockTurnPhase::DeliveredEnded { delivered_elapsed_ms: 1_000, ended_elapsed_ms: 25_000 }),
-        KnockTurnAction::Fail { reason: KnockTurnFailure::CompletionSettleTimeout }
-    );
-    assert_eq!(
-        knock_turn::plan_knock_turn(KnockTurnPhase::DeliveredEnded { delivered_elapsed_ms: 1_000, ended_elapsed_ms: 500 }),
-        KnockTurnAction::SettleStartedAndCompleted {}
-    );
-    // Round-trip + deny_unknown_fields
-    let p = KnockTurnPhase::Undelivered {};
-    assert_eq!(serde_json::from_str::<KnockTurnPhase>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+fn knock_expiry_distinguishes_unclaimed_from_failed_delivery() {
+    use hallway_knock::{HallwayKnockStatus::*, KnockEvent::*};
+    let step = |from, event| hallway_knock::step("knock", from, event).map(|(state, _)| state);
+
+    assert_eq!(step(Pending, Expire), Ok(Expired));
+    let claimed = step(Pending, Claim).unwrap();
+    assert_eq!(step(claimed, Expire), Ok(Failed));
+    assert!(step(claimed, SettleCompleted).is_err());
+    let started = step(claimed, SettleStarted).unwrap();
+    assert_eq!(step(started, Expire), Ok(Failed));
+    assert_eq!(step(started, SettleCompleted), Ok(Completed));
+}
+
+#[test]
+fn knock_turn_distinguishes_delivery_completion_and_expiry_deadlines() {
+    use knock_turn::{plan_knock_turn as plan, KnockTurnAction::*, KnockTurnFailure::*, KnockTurnPhase::*};
+    let waiting = |ms| StartSettled { delivered_elapsed_ms: ms, expires_in_ms: 1 };
+    let fast_end = |ms| DeliveredEnded { delivered_elapsed_ms: ms, ended_elapsed_ms: 1 };
+
+    assert_eq!(plan(StartSettled { delivered_elapsed_ms: 1, expires_in_ms: 0 }), Fail { reason: TurnExpiredBeforeEnd });
+    assert_eq!(plan(waiting(59_999)), Wait {});
+    assert_eq!(plan(waiting(60_000)), Fail { reason: TurnStartTimeout });
+    assert_eq!(plan(fast_end(24_999)), SettleStartedAndCompleted {});
+    assert_eq!(plan(fast_end(25_000)), Fail { reason: StartSettleTimeout });
+    assert_eq!(plan(Ended { ended_elapsed_ms: 24_999 }), SettleCompleted {});
+    assert_eq!(plan(Ended { ended_elapsed_ms: 25_000 }), Fail { reason: CompletionSettleTimeout });
+    assert_eq!(plan(DeliveredEnded { delivered_elapsed_ms: 25_000, ended_elapsed_ms: 25_000 }),
+               Fail { reason: StartSettleTimeout });
     assert!(serde_json::from_str::<KnockTurnPhase>(r#"{"phase":"undelivered","junk":1}"#).is_err());
 }
 
 
 #[test]
 fn auxiliary_hearth_types_round_trip_and_reject_unknown_fields() {
-    use hearth::machines::knock_turn::{KnockTurnAction, KnockTurnFailure, KnockTurnPhase};
-    use hearth::machines::spells::{CastDecision, EvalVerdict, ModelHonesty, RefuseReason, RetryReason, VerifierStatus};
-    use hearth::machines::docket::AcceptanceVerdict;
 
     let phases = [
         KnockTurnPhase::Undelivered {},

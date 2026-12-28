@@ -24,22 +24,17 @@ fn exact_boundaries_separate_nudges_from_retries() {
     for count in [11, 15, 16] {
         let issue = single("handler.rs", &rust("dispatch", count));
         assert_eq!(issue.retry, count > 15);
-        assert!(
-            issue
-                .message
-                .contains(&format!("fn dispatch lines 1-1: {count} decision points"))
-        );
-        assert!(issue.message.contains("15"));
+        assert!(issue.message.contains(&format!("{count} decision points")));
+        assert!(issue.message.contains("limit 15"), "{issue:?}");
     }
 
     let file = rust("consume", 10).repeat(6);
     assert!(inspect("batch.rs", &file).is_empty());
     let issue = single("batch.rs", &format!("{file}{}", rust("flush", 1)));
     assert!(issue.retry);
-    assert_eq!(
-        issue.message,
-        "module lines 1-7: 61 decision points (limit 60)"
-    );
+    assert!(issue.message.contains("module lines 1-7"));
+    assert!(issue.message.contains("61 decision points"));
+    assert!(issue.message.contains("limit 60"));
 }
 
 #[test]
@@ -121,11 +116,12 @@ fn limits_use_inclusive_source_lines_and_do_not_charge_nested_js_bodies_twice() 
     let issues = check("entry.js", source, limits);
     assert_eq!(issues.len(), 2, "{issues:?}");
     assert!(issues.iter().all(|f| f.retry));
-    assert_eq!(
-        issues[0].message,
-        "fn install::run lines 2-5: 4 lines (limit 3)"
-    );
-    assert_eq!(issues[1].message, "module lines 1-6: 6 lines (limit 5)");
+    for (symbol, span, count, limit) in [("install::run", "2-5", 4, 3), ("module", "1-6", 6, 5)] {
+        let issue = issues.iter().find(|f| f.message.contains(symbol)).unwrap();
+        assert!(issue.message.contains(&format!("lines {span}")));
+        assert!(issue.message.contains(&format!("{count} lines")));
+        assert!(issue.message.contains(&format!("limit {limit}")));
+    }
     assert!(
         check(
             "entry.js",

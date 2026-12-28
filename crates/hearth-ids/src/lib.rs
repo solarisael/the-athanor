@@ -34,7 +34,9 @@ mod tests {
     #[test]
     fn serde_rejects_invalid_and_subtle_edge_cases() {
         assert!(serde_json::from_str::<RoomKey>("\"../etc\"").is_err());
-        assert!(serde_json::from_str::<Sha256Hex>("\"ABCDEF\"").is_err());
+        for invalid in ["A".repeat(64), "a".repeat(63), "a".repeat(65)] {
+            assert!(serde_json::from_value::<Sha256Hex>(invalid.into()).is_err());
+        }
         assert!(serde_json::from_str::<CalendarDate>("\"9999-99-99\"").is_err());
         assert!(serde_json::from_str::<CalendarDate>("\"0000-01-01\"").is_err());
         assert!(serde_json::from_str::<Rfc3339Timestamp>("\"0000-01-01T00:00:00Z\"").is_err());

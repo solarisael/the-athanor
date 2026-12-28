@@ -62,11 +62,21 @@ async fn setup(pool: &PgPool) -> Result<Board> {
     )
     .execute(pool)
     .await?;
+    let (quest, items) = draft(pool, IMPORTED_SLUG).await?;
+    Ok(Board {
+        east,
+        west,
+        quest,
+        items,
+    })
+}
+
+async fn draft(pool: &PgPool, slug: &str) -> Result<(i64, Vec<i64>)> {
     let quest = sqlx::query_scalar(
         "INSERT INTO docket_quests(goal_id,slug,title)
          SELECT goal_id,$1,'Check the lamp' FROM docket_goals RETURNING quest_id",
     )
-    .bind(IMPORTED_SLUG)
+    .bind(slug)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_scalar(
@@ -77,12 +87,7 @@ async fn setup(pool: &PgPool) -> Result<Board> {
     .fetch_all(pool)
     .await?;
 
-    Ok(Board {
-        east,
-        west,
-        quest,
-        items,
-    })
+    Ok((quest, items))
 }
 
 async fn offer(pool: &PgPool, quest: i64) -> Result<()> {
@@ -218,18 +223,21 @@ async fn a_report_is_leased_then_reviewed_by_another_room(pool: PgPool) -> Resul
         }
     );
 
+    let full = ask(&east, &frame("east", evidence(quest))?).await?;
     let Reply::QuestEvidence {
         quest: entry,
         attempts,
         items: verdicts,
         progress,
         events,
-    } = ask(&east, &frame("east", evidence(quest))?).await?
+    } = &full
     else {
         bail!("expected evidence")
     };
     assert_eq!(entry.slug, IMPORTED_SLUG);
     assert_eq!((entry.acceptance.met, entry.acceptance.rejected), (1, 1));
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].attempt_id, attempt);
     assert_eq!(attempts[0].summary.as_deref(), Some("Lamp lit"));
     assert_eq!(attempts[0].state, AttemptState::Settled);
     assert_eq!(
@@ -246,6 +254,21 @@ async fn a_report_is_leased_then_reviewed_by_another_room(pool: PgPool) -> Resul
         events.last().map(|event| event.state),
         Some(QuestState::Refused)
     );
+
+    // Advancing one evidence list must leave the other three intact.
+    for (cursor, list, id) in [
+        ("after_attempt", "attempts", attempt),
+        ("after_item", "items", items[0]),
+        ("after_progress", "progress", progress_id),
+        ("after_event", "events", events[0].event_id),
+    ] {
+        let mut next = evidence(quest);
+        next[cursor] = json!(id);
+        let mut expected = serde_json::to_value(&full)?;
+        expected[list].as_array_mut().unwrap().remove(0);
+        let page = ask(&east, &frame("east", next)?).await?;
+        assert_eq!(serde_json::to_value(page)?, expected, "{cursor}");
+    }
 
     let recorded: Vec<(String, String)> =
         sqlx::query_as("SELECT machine,to_state FROM insula_transitions ORDER BY id")
@@ -292,19 +315,29 @@ async fn the_board_lists_open_work_and_hides_foreign_drafts(pool: PgPool) -> Res
         east, west, quest, ..
     } = setup(&pool).await?;
     let every = json!({"type":"quests","action":"quest_board","states":[]});
+    let (second, _) = draft(&pool, "second-lamp").await?;
+    offer(&pool, second).await?;
 
     let Reply::QuestBoard { quests } = ask(&east, &frame("east", board())?).await? else {
         bail!("expected a board")
     };
-    assert!(quests.is_empty(), "a draft is not open work");
+    assert_eq!(quests.len(), 1);
+    assert_eq!(
+        (quests[0].quest_id, quests[0].state),
+        (second, QuestState::Offered)
+    );
     let Reply::QuestBoard { quests } = ask(&east, &frame("east", every.clone())?).await? else {
         bail!("expected a board")
     };
-    assert_eq!(quests[0].state, QuestState::Draft);
+    assert_eq!(
+        (quests[0].quest_id, quests[0].state),
+        (quest, QuestState::Draft)
+    );
     let Reply::QuestBoard { quests } = ask(&west, &frame("west", every)?).await? else {
         bail!("expected a board")
     };
-    assert!(quests.is_empty(), "only the owner sees a draft");
+    assert_eq!(quests.len(), 1, "only the owner sees a draft");
+    assert_eq!(quests[0].quest_id, second);
     assert_eq!(
         refused(&west, &frame("west", evidence(quest))?).await.0,
         FailureClass::NotFound
@@ -312,40 +345,67 @@ async fn the_board_lists_open_work_and_hides_foreign_drafts(pool: PgPool) -> Res
 
     offer(&pool, quest).await?;
     let attempt = claim(&west, "west", quest).await?;
-    let Reply::QuestBoard { quests } = ask(&east, &frame("east", board())?).await? else {
+    let other = claim(&east, "east", second).await?;
+    let mut first = board();
+    first["limit"] = json!(1);
+    let Reply::QuestBoard { quests } = ask(&east, &frame("east", first)?).await? else {
         bail!("expected a board")
     };
+    assert_eq!(quests.len(), 1);
+    assert_eq!(quests[0].quest_id, quest);
     assert_eq!(quests[0].acceptance.pending, 2);
     let holder = quests[0].attempt.as_ref();
     assert_eq!(holder.map(|h| h.attempt_id), Some(attempt));
     assert_eq!(holder.map(|h| h.room.as_str()), Some("west"));
 
     let mut next = board();
-    next["after"] = json!(quest);
+    next["after"] = json!(quests[0].quest_id);
     let Reply::QuestBoard { quests } = ask(&east, &frame("east", next)?).await? else {
         bail!("expected a board")
     };
-    assert!(quests.is_empty());
+    assert_eq!(quests.len(), 1);
+    assert_eq!(quests[0].quest_id, second);
 
-    let mut foreign = evidence(quest);
-    foreign["attempt_id"] = json!(attempt + 1);
-    assert_eq!(
-        refused(&east, &frame("east", foreign)?).await.0,
-        FailureClass::NotFound
-    );
+    for (id, own, foreign) in [(quest, attempt, other), (second, other, attempt)] {
+        let lookup = |attempt| {
+            let mut query = evidence(id);
+            query["attempt_id"] = json!(attempt);
+            frame("east", query)
+        };
+        let Reply::QuestEvidence { quest, .. } = ask(&east, &lookup(own)?).await? else {
+            bail!("expected evidence");
+        };
+        assert_eq!(quest.quest_id, id);
+        assert_eq!(quest.attempt.as_ref().map(|a| a.attempt_id), Some(own));
+        let missing = refused(&east, &lookup(i64::MAX)?).await;
+        assert_eq!(missing.0, FailureClass::NotFound);
+        assert_eq!(refused(&east, &lookup(foreign)?).await, missing);
+    }
     Ok(())
 }
 
 #[sqlx::test(migrations = false)]
 async fn every_quest_door_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) -> Result<()> {
-    let Board { west, quest, .. } = setup(&pool).await?;
+    let Board {
+        east, west, quest, ..
+    } = setup(&pool).await?;
     offer(&pool, quest).await?;
     let attempt = claim(&west, "west", quest).await?;
+    // West must otherwise be eligible to review: use a different claimant.
+    let (review, items) = draft(&pool, "review-lamp").await?;
+    offer(&pool, review).await?;
+    let submission = claim(&east, "east", review).await?;
+    let submit = report(review, submission, json!({"kind":"submit","summary":"Lit"}));
+    assert_eq!(
+        filed(&east, &frame("east", submit)?).await?,
+        ReportOutcome::Submitted {}
+    );
     let requests = [
         board(),
         evidence(quest),
         report(quest, attempt, json!({"kind":"progress","body":"Late"})),
         report(quest, attempt, json!({"kind":"submit","summary":"Late"})),
+        report(review, submission, settle(items[0], "met")),
     ]
     .map(|command| frame("west", command));
 
@@ -367,12 +427,13 @@ async fn every_quest_door_refuses_a_wrong_operator_and_a_retired_room(pool: PgPo
         assert_eq!(refused(&west, request).await.0, FailureClass::Forbidden);
     }
 
-    let (state, filed): (String, i64) = sqlx::query_as(
-        "SELECT state,(SELECT count(*) FROM docket_progress) FROM docket_quests WHERE quest_id=$1",
+    let (state, filed, verdicts): (String, i64, i64) = sqlx::query_as(
+        "SELECT state,(SELECT count(*) FROM docket_progress),(SELECT count(*) FROM docket_verdicts)
+         FROM docket_quests WHERE quest_id=$1",
     )
     .bind(quest)
     .fetch_one(&pool)
     .await?;
-    assert_eq!((state.as_str(), filed), ("claimed", 0));
+    assert_eq!((state.as_str(), filed, verdicts), ("claimed", 0, 0));
     Ok(())
 }

@@ -37,7 +37,7 @@ fn sample_meta() -> CommandMeta {
 }
 
 #[test]
-fn every_client_command_variant_round_trips_through_serde_json() {
+fn client_command_samples_round_trip_through_serde_json() {
     let uid = UuidLower::parse("550e8400-e29b-41d4-a716-446655440001").unwrap();
     let sha = Sha256Hex::parse("a".repeat(64)).unwrap();
     let slug = Slug::parse("clean-core").unwrap();
@@ -317,6 +317,7 @@ fn trigger_tool_names_are_checked_without_trimming() {
 #[test]
 fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
     let msg = "line1\n{\"authorization\": \"Bearer secret123\", \"password\": \"jsonpass99\", \"dsn\": \"postgres://u:p@h/db\"}\n(nats://u:p@h) 'sk-99999' password=hunter2 Bearer:abc";
+    let call_line = line!() + 1;
     let f = Failure::new(FailureClass::Unavailable, "pg_down", "akasha", msg);
     assert!(f.retryable());
     assert!(f.message().contains('\n'), "newlines must be preserved");
@@ -334,7 +335,8 @@ fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
             f.message()
         );
     }
-    assert!(f.hop().file.ends_with("wire_contract.rs"));
+    assert_eq!(f.hop().file, file!());
+    assert_eq!(f.hop().line, call_line);
     for (raw, must_hide) in [
         ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
         ("Authorization:Bearer secret123", "secret123"),
@@ -351,7 +353,8 @@ fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
         (r#"{"access_token": "tok_xyz"}"#, "tok_xyz"),
         ("https://api.example.com/v1?api_key=qsecret9", "qsecret9"),
     ] {
-        let out = redact_secrets(raw);
+        let out = redact_secrets(&format!("start {raw} end"));
+        assert!(out.starts_with("start ") && out.ends_with(" end"), "lost context: {out}");
         assert!(
             !out.contains(must_hide),
             "leaked {must_hide} from `{raw}` -> `{out}`"

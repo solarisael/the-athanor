@@ -14,7 +14,7 @@ for (const key of ["omp", "mcp", "antigravity"]) {
 }'
 ```
 
-Expected: OMP 67, House MCP 59, Antigravity 2. The flags overlap. They say nothing about which backend will accept a call.
+The flags overlap. They say nothing about which backend will accept a call.
 
 ## Choose a proof
 

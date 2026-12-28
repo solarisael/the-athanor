@@ -52,8 +52,9 @@ Put the trigger, the action, the reason and the proof in the body. There are no 
 | Argument | Effect |
 |---|---|
 | `query` | English full-text search over title and body, best match first |
-| `ids` | Exact lessons. A project query can then omit `project` |
-| `project`, `tag`, `stage` | Exact filters |
+| `ids` | A project query can omit `project`. Old IDs follow up to eight replacements. `redirected_from` lists the requested IDs that reached this card. |
+| `include_inactive` | Set to `true` to inspect the original records instead, including archived ones. |
+| `project`, `tag`, `stage` | A stage matches the stage field or a `stage-…` tag. |
 | `trigger_only` | Only lessons with an armed trigger |
 | `limit`, `offset` | Page size and position |
 
@@ -90,7 +91,7 @@ An edit to a commons lesson affects every room. `delete_lesson` takes `family`, 
 
 ## Automatic delivery in OMP
 
-OMP checks new text against armed lessons in the room and the commons. It checks `write`, `edit`, `ast_edit`, `bash` and `eval` calls before they run, and the main agent's final answers after they are written.
+OMP sends tool surfaces to the Host before calls run. A read can supply a path without file contents. OMP also checks the main agent's final answers after they are written.
 
 - `block` stops the tool call and shows the lesson. It cannot retract a final answer.
 - `remind` lets the call continue. OMP gives the lesson to the model, including subagents, and shows a notice. A lesson that fires on final prose can only inform a later turn.
@@ -122,17 +123,37 @@ Arm a lesson with `update_lesson`:
 
 A cooldown never lets a repeated `block` through. To disarm a lesson, send `"trigger": {}`.
 
-Project lessons fire only for their own project. OMP takes the project from the file or directory the call names, in this order:
+A file language or named tool path can give a `remind` notice without a content pattern. A `block` still needs a regular expression or AST pattern. The Host also selects cards by language tags and work stage. The first matching contact gives the reminder to that agent in the tool result. For example, `cargo test` starts `prove` and `git push` starts `ship`.
 
-1. the `ATHANOR_PROJECT` variable;
-2. a slug in a `.athanor-project` file;
-3. the repository name.
+The check is a guide, not access control. If the Host does not answer in five seconds, OMP shows a warning and the call continues. Quiet Recall mode turns off lesson checks, including blocks.
 
-The check is a guide, not access control. If the Host does not answer in five seconds, OMP shows a warning and the call continues. Quiet Recall mode turns off all lesson checks, including blocks. MCP and Antigravity do not run them, so query `lessons` there.
+## Select a project
+
+In OMP, `/magus` sets Work mode and shows the current project. `/magus <project>` also pins a project. Complete the argument to see live choices. Use `/magus clear` or `/magus none` to clear it. `/project` selects a project without changing Recall mode.
+
+Other clients can call `active_project` and `set_active_project` with a `session_id`. Send `project: null` to clear. Omit the session for a room default. Use the same session on `prepare_context` and `lessons_evaluate`. A worker can send `project_session_id` on tool calls to share a project while keeping its own reminder history.
+
+A known repository or tool path, including a remote path, takes priority. Otherwise a pin wins over a project named in a prompt. For ambiguous work the Host can ask Jev to choose from visible projects, `same` or `none`. If Jev is off or does not answer in time, the Host keeps the local selection. Conversation alone does not load project cards.
+
+The first work turn for a project shows up to 16 live titles and the start map, within the request budget. Use `lessons` for full bodies. To make a map, tag a project card `type-project-map` and `stage-start`.
+
+## Skills in OMP
+
+To offer a skill on first contact, add selectors to `SKILL.md` frontmatter. Each selector is a list. A match on any list gives the agent a hint to read the skill, not the skill body.
+
+```yaml
+extensions: [astro, css]
+stages: [prove]
+commands: [bun test]
+specialties: [design]
+projects: [example-site]
+```
 
 ## Familiar lessons
 
-Give each subagent a specific task. With `familiar` set, `prepare_context` selects coding lessons tagged `familiar-role:shared`, lessons for the active project, and coding and project lessons that match the task. The name does not decide which lessons apply. Without a project, the Host searches coding lessons only. Without embeddings, it uses words.
+Give each subagent a specific task. With `familiar` set, `prepare_context` returns at most eight cards. The name does not decide which lessons apply. The Host keeps relevant landmines first, then balances shared, project, task and specialist cards. It uses words when embeddings are unavailable.
+
+Pass `stage` (`start`, `plan`, `build`, `prove` or `ship`) and `specialty` to add guidance. For example, give a two-line coding lesson the tag `familiar-role:verifier` or `specialty-design`. A worker with specialty `verifier` or `design` receives that stance inside the same limit. Change the lesson to change the stance.
 
 OMP allows 8,192 bytes. Short cards can stand in for long lessons. The familiar can also receive its own wake notes, never personal Recall or past conversation. Quiet mode and Vault do not supply familiar lessons.
 
@@ -151,44 +172,3 @@ A failed check does not undo the edit. Read the reported location and measuremen
 
 When OMP has the original snapshot, it reports new or worse violations. The `structural_check` tool also accepts a full `source`, its `path` and an optional `before` snapshot. The Host never opens the path. If OMP cannot get the complete file, fit it in the 2 MiB request or reach the Host, it warns instead of checking a fragment.
 
-## Repository lesson files
-
-This repository keeps one query file for each stage of work:
-
-| File | Read it |
-|---|---|
-| [start.jsonl](../lessons/start.jsonl) | At the start of a session |
-| [plan.jsonl](../lessons/plan.jsonl) | Before the first edit or fanout |
-| [build.jsonl](../lessons/build.jsonl) | Before you write code |
-| [prove.jsonl](../lessons/prove.jsonl) | Before you write a test or report work as done |
-| [ship.jsonl](../lessons/ship.jsonl) | Before a commit, push, pull request, issue or deploy |
-
-Each line holds the complete arguments for one `lessons` call, with a `family` and its `ids`.
-
-1. Submit each line unchanged, once per task.
-2. Check that every requested ID came back.
-3. Read every body before you start the stage.
-4. Give workers the full bodies for their stages, not only the IDs.
-
-Stop if a call fails or an ID is missing. A lesson applies when its trigger matches the task; reading it does not widen the assignment.
-
-When you edit a file, list each family and ID pair once. A lesson can appear in more than one file. Split a line if its reply is too large to read whole.
-
-### Reading and checking shell pages
-
-OMP can shorten long shell output. If a reply is cut, open the saved output that the notice names. If that copy is not complete JSON either, run the same line through OMP's JavaScript eval, where `line` holds the text of that line:
-
-```js
-const { text } = await tool.lessons(JSON.parse(line));
-await write("local://lessons.json", text);
-```
-
-Read the saved file in ranges. Do not lower the limit or drop IDs to make a reply fit.
-
-To check all the files, run this from the repository root in OMP's Bash tool:
-
-```bash
-. scripts/check-lesson-pages.sh
-```
-
-`scripts/check-lesson-pages.sh` fails on an incomplete reply, a missing ID, an empty body or a repeated pair in one file. It prints a SHA-256 digest for each line that passes. It does not replace reading the lessons.

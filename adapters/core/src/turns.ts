@@ -1,7 +1,13 @@
+import { createHash } from "node:crypto";
 import type { z } from "zod/v4";
 import type { harnessSession } from "./inputs.ts";
 
 export type HarnessSession = z.output<typeof harnessSession>;
+
+/** Keep ordinary IDs addressable by external tools. A long common prefix must not merge sessions. */
+export function boundedSessionId(id: string) {
+  return id.length <= 128 ? id : `sha256:${createHash("sha256").update(id).digest("hex")}`;
+}
 
 /** The archive's longest turn, in Unicode scalars. */
 export const maxTurnLength = 65_536;

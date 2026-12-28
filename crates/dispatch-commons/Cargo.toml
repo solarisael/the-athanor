@@ -11,6 +11,7 @@ hearth-ids = { path = "../hearth-ids" }
 lessons = { path = "../lessons" }
 origami = { path = "../origami" }
 protocol = { path = "../protocol" }
+project-context = { path = "../project-context" }
 sqlx.workspace = true
 structural-check = { path = "../structural-check" }
 tokio.workspace = true

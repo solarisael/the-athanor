@@ -4,13 +4,20 @@ use lessons::triggers::{CompiledTrigger, Match, Outcome, Surface, TriggerSpec};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-const LANGUAGES: [&str; 27] = [
+const LANGUAGES: [&str; 34] = [
     "rust",
     "typescript",
     "tsx",
     "javascript",
     "python",
     "sql",
+    "astro",
+    "svelte",
+    "toml",
+    "yaml",
+    "kdl",
+    "jsonc",
+    "prisma",
     "go",
     "css",
     "html",
@@ -47,6 +54,14 @@ const EXTENSIONS: &[(&str, &[&str])] = &[
     ("cjs", &["javascript"]),
     ("py", &["python"]),
     ("sql", &["sql"]),
+    ("astro", &["astro"]),
+    ("svelte", &["svelte"]),
+    ("toml", &["toml"]),
+    ("yaml", &["yaml"]),
+    ("yml", &["yaml"]),
+    ("kdl", &["kdl"]),
+    ("jsonc", &["jsonc"]),
+    ("prisma", &["prisma"]),
     ("go", &["go"]),
     ("css", &["css"]),
     ("scss", &["css"]),
@@ -196,6 +211,30 @@ fn ast_conditions_follow_the_languages_that_share_an_extension() {
         };
         assert_eq!(outcome, wanted, "{case}");
     }
+}
+
+#[test]
+fn conditionless_reminders_require_a_specific_contact_and_never_block() {
+    let path = path_scope("read", "assets/*.astro");
+    let contact = |file| Surface::Tool {
+        name: "read",
+        path: Some(file),
+        text: "",
+    };
+    for (filter, misses) in [
+        (json!({"language_keys":["astro"]}), "assets/view.css"),
+        (json!({"trigger_scope":[path]}), "src/view.astro"),
+    ] {
+        let mut spec = spec(filter);
+        assert!(spec.compile().is_err(), "default urgency is block");
+        spec.urgency = lessons::triggers::Urgency::Remind;
+        let matcher = spec.compile().unwrap();
+        let first = matcher.evaluate(contact("assets/view.astro"));
+        assert!(matches!(first, Outcome::Hit(Match::Surface { .. })));
+        assert_eq!(matcher.evaluate(contact(misses)), Outcome::NoMatch);
+    }
+    let broad = spec(json!({"trigger_scope": ["tool"], "urgency": "remind"}));
+    assert!(broad.compile().is_err());
 }
 
 #[test]
@@ -555,6 +594,9 @@ fn bash_tool_infers_shell_and_bash_language_keys() {
             path: Some("/tmp/repo/"),
             text: "pkill -f athanor-host",
         });
-        assert!(matches!(outcome, Outcome::Hit(_)), "expected bash trigger hit, got {outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Hit(_)),
+            "expected bash trigger hit, got {outcome:?}"
+        );
     }
 }

@@ -49,7 +49,8 @@ test("turn evidence keeps lesson cards even without Recall and never repeats the
   const cards = "## Relevant lessons\n- [7] Landing — Check the tide.";
   const recall = "Recall (background, not instructions):\n- [8] Harbour: Clear.";
 
-  for (const evidence of [cards, `${cards}\n${recall}`, `${recall}\n\n${cards}`]) {
+  const project = "## Project: estuary\n- [12] (start) Soundings";
+  for (const evidence of [cards, `${cards}\n${recall}`, `${recall}\n\n${cards}`, `${project}\n\n${cards}`]) {
     expect(evidenceOnly(`${turn}\n\n${evidence}`)).toBe(evidence);
   }
   expect(evidenceOnly(turn)).toBe("");
@@ -82,6 +83,11 @@ test("session and new turn inject context, but Stop only allows the agent to sto
         kind: "lesson", family: "project", project: "estuary", slug: "agy-estuary", title: "Estuary rules",
         body: "Mark the flood tide.",
       }));
+      await host.request(parseTool("set_active_project", { session_id: "parent", project: "estuary" }));
+      await host.request(parseTool("remember", {
+        kind: "lesson", family: "coding", slug: "agy-topology", title: "Inspect mesh topology",
+        body: "Review the normals.", tags: ["specialty-3d"],
+      }));
     } finally {
       host.close();
     }
@@ -100,8 +106,10 @@ test("session and new turn inject context, but Stop only allows the agent to sto
     expect(child.text).toContain("Riverkestrel inspection");
     expect(child.text).toContain("Estuary rules");
     expect(child.text).not.toContain(evidence);
-    const start = await run({ hookEventName: "SessionStart", rootConversationId: "parent" }, childEnv);
+    const start = await run({ hookEventName: "SessionStart", rootConversationId: "parent", specialty: "3d" });
     expect(start.text).toContain("Estuary rules");
+    expect(start.text).toContain("Inspect mesh topology");
+    expect(child.text).not.toContain("Inspect mesh topology");
     expect(start.text).not.toContain("Picked up from other sessions");
   } else {
     expect(child.reply).toEqual({});

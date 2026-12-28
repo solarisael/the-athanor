@@ -39,6 +39,13 @@ pub(super) const EXTENSION_LANGUAGES: &[Language] = &[
     ),
     language(&["py"], &["python"], Some(Python)),
     language(&["sql"], &["sql"], None),
+    language(&["astro"], &["astro"], None),
+    language(&["svelte"], &["svelte"], None),
+    language(&["toml"], &["toml"], None),
+    language(&["yaml", "yml"], &["yaml"], None),
+    language(&["kdl"], &["kdl"], None),
+    language(&["jsonc"], &["jsonc"], None),
+    language(&["prisma"], &["prisma"], None),
     language(&["go"], &["go"], None),
     language(&["css", "scss"], &["css"], None),
     language(&["html", "htm", "jinja", "j2"], &["html"], None),
@@ -104,7 +111,7 @@ pub(super) enum Scope<'a> {
     Text,
     Tool,
     Named(&'a str),
-    Path(&'a str, GlobMatcher),
+    Path(&'a str, &'a str, GlobMatcher),
 }
 
 impl<'a> Scope<'a> {
@@ -116,6 +123,7 @@ impl<'a> Scope<'a> {
             NamedTool(tool) => Self::Named(tool.as_str()),
             NamedToolPath { tool, glob } => Self::Path(
                 tool.as_str(),
+                glob.as_str(),
                 // Candidate paths use `/` on every platform, so `\` always escapes.
                 GlobBuilder::new(glob.as_str())
                     .backslash_escape(true)
@@ -135,8 +143,25 @@ pub struct CompiledTrigger<'a> {
 }
 
 impl TriggerSpec {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_surface_only(&self) -> bool {
         self.condition.is_empty() && self.ast_condition.is_empty()
+    }
+
+    fn validate_surface_only(&self) -> Result<(), &'static str> {
+        if self.urgency != Urgency::Remind {
+            return Err("a block requires a regex or AST condition");
+        }
+        let named = !self.trigger_scope.is_empty()
+            && self.trigger_scope.iter().all(|scope| {
+                matches!(
+                    scope,
+                    TriggerScope::NamedTool(_) | TriggerScope::NamedToolPath { .. }
+                )
+            });
+        if self.language_keys.is_empty() && !named {
+            return Err("a surface reminder requires a language or named tool scope");
+        }
+        Ok(())
     }
 
     /// Compile once per policy snapshot. Invalid or unreachable conditions are refused.
@@ -144,8 +169,8 @@ impl TriggerSpec {
         validate_patterns(&self.condition)?;
         validate_patterns(&self.ast_condition)?;
 
-        if self.is_empty() {
-            return Err("trigger requires a regex or AST condition");
+        if self.is_surface_only() {
+            self.validate_surface_only()?;
         }
         if self.trigger_scope.len() > 32 {
             return Err("expected at most 32 trigger scopes");

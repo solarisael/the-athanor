@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
 import type { ExtensionContext, ToolCallEvent, ToolResultEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { HostFailure } from "../core/src/client.ts";
 import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
 import { directoryPath, plannedActions, type Action } from "./actions.ts";
-import { ProjectFinder } from "./project.ts";
+import { lessonSessionId, ProjectFinder, projectSessionId } from "./project.ts";
+import type { Contacts, SkillHints } from "./skills.ts";
 
 const maxTextLength = 65_536;
 const maxPathLength = 512;
@@ -15,55 +15,43 @@ type Request = (name: string, raw: unknown) => Promise<ServerResponse>;
 type Fire = Extract<ServerResponse, { action: "lessons_evaluate" }>["fired"][number];
 type Surface =
   | { surface: "prose"; text: string }
-  | { surface: "tool"; name: string; path: string | undefined; text: string };
-type ProjectSurfaces = Map<string | undefined, Surface[]>;
+  | { surface: "tool"; name: string; path: string | undefined; text?: string };
+type ProjectSurfaces = [string | undefined, Surface[]][];
 
 /** Checks agent output against the House lessons. Keep one guard per agent and session. */
 export class LessonGuard {
   #session?: string;
   #projects = new ProjectFinder();
-  #lastTouched?: Place;
+  #lastPath?: string;
+  #first = true;
   #warned = false;
   readonly #pending = new Map<string, string>();
 
-  readonly #cooldownId?: string;
-
-  constructor(subagentExecution?: string, private readonly timeoutMs = 5_000) {
-    // Advisors share the runner's session ID. Keep their Host cooldown separate from the primary.
-    if (subagentExecution) this.#cooldownId = `sub:${createHash("sha256").update(subagentExecution).digest("hex")}`;
-  }
+  constructor(private readonly timeoutMs = 5_000) {}
 
   /** Blocks a call that breaks a `block` lesson. Shows `remind` lessons without blocking. */
   async tool(
-    event: ToolCallEvent, ctx: ExtensionContext, request: Request, token: string,
+    event: ToolCallEvent, ctx: ExtensionContext, request: Request, token: string, hints?: SkillHints,
   ): Promise<{ block: true; reason: string } | undefined> {
     const actions = plannedActions(event, ctx.cwd);
 
-    if (!actions.length) return undefined;
+    if (!actions.length && !hints) return;
 
-    const fired = await this.#check(ctx, request, async () => {
-      const surfaces: ProjectSurfaces = new Map();
-
-      for (const action of actions) {
-        const { path, project } = await this.#locate(action, ctx.cwd);
-        const group = surfaces.get(project) ?? [];
-        surfaces.set(project, group);
-
-        // Redact before any cut, because a cut token no longer matches.
-        const sentPath = wirePath(redact(path, token));
-
-        for (const text of pieces(redact(action.text, token))) {
-          group.push({ surface: "tool", name: event.toolName, path: sentPath, text });
-        }
-      }
-
-      return surfaces;
-    });
+    const contacts: Contacts | undefined = hints && { projects: new Set(), stages: new Set() };
+    const fired = actions.length
+      ? await this.#check(ctx, request, () => this.#surfaces(actions, event.toolName, ctx.cwd, token), contacts)
+      : [];
     const blocked = fired.some(({ urgency }) => urgency === "block");
-    const reminder = showLessons(ctx, fired.filter(({ urgency }) => urgency === "remind"), "info");
+    const notice = showLessons(ctx, fired.filter(({ urgency }) => urgency === "remind"), "info");
+    const skills = contacts && hints?.(ctx, event, actions, contacts);
 
     // Blocked calls never emit tool_result. Deliver the entire decision in the refusal.
-    if (blocked) return { block: true, reason: `Athanor blocked this call.\n\n${describe(fired)}` };
+    if (blocked) {
+      const reason = [`Athanor blocked this call.`, describe(fired), skills].filter(Boolean).join("\n\n");
+      return { block: true, reason };
+    }
+
+    const reminder = [notice, skills].filter(Boolean).join("\n\n");
     if (!reminder) return;
 
     // Nested calls return to their caller, not the model. Keep their reminders on the outer result.
@@ -95,10 +83,10 @@ export class LessonGuard {
   /** Final prose is already written. Return both severities for the next model request. */
   async prose(text: string, ctx: ExtensionContext, request: Request) {
     const fired = await this.#check(ctx, request, async () => {
-      const project = await this.#recentProject(ctx.cwd);
+      const project = this.#initialProject(ctx.cwd);
       const surfaces: Surface[] = Array.from(pieces(text), text => ({ surface: "prose", text }));
 
-      return new Map([[project, surfaces]]);
+      return [[await project, surfaces]];
     });
 
     return showLessons(ctx, fired, fired.some(({ urgency }) => urgency === "block") ? "warning" : "info");
@@ -106,7 +94,7 @@ export class LessonGuard {
 
   /** OMP blocks the call when a hook throws or hangs. A failure here must never do that, so it becomes a notice. */
   async #check(
-    ctx: ExtensionContext, request: Request, collect: () => Promise<ProjectSurfaces>,
+    ctx: ExtensionContext, request: Request, collect: () => Promise<ProjectSurfaces>, contacts?: Contacts,
   ): Promise<Fire[]> {
     // A universal lesson can fire once for each project in a single edit.
     const fired = new Map<number, Fire>();
@@ -116,12 +104,16 @@ export class LessonGuard {
     });
 
     try {
-      const session_id = this.#enter(ctx.sessionManager.getSessionId());
+      const session_id = lessonSessionId(ctx);
+      const project_session_id = ctx.agent.kind === "sub" ? projectSessionId(ctx) : undefined;
+      this.#enter(session_id);
 
       for (const [project, surfaces] of await Promise.race([collect(), expired])) {
         for (let at = 0; at < surfaces.length; at += surfacesPerRequest) {
           const reply = await Promise.race([
-            request("lessons_evaluate", { session_id, project, surfaces: surfaces.slice(at, at + surfacesPerRequest) }),
+            request("lessons_evaluate", {
+              session_id, project_session_id, project, surfaces: surfaces.slice(at, at + surfacesPerRequest),
+            }),
             expired,
           ]);
 
@@ -130,6 +122,8 @@ export class LessonGuard {
           }
 
           for (const fire of reply.fired) fired.set(fire.lesson_id, fire);
+          if (reply.active_project) contacts?.projects.add(reply.active_project);
+          for (const stage of reply.stages) contacts?.stages.add(stage);
 
           this.#warned = false;
         }
@@ -150,39 +144,47 @@ export class LessonGuard {
   }
 
   /** OMP can switch sessions without a new session_start. The next session starts with no known project. */
-  #enter(session: string): string {
-    if (session !== this.#session) {
-      this.#session = session;
-      this.#pending.clear();
-      this.#projects = new ProjectFinder();
-      this.#lastTouched = undefined;
-    }
+  #enter(session: string) {
+    if (session === this.#session) return;
 
-    return this.#cooldownId ?? session.slice(0, 128);
+    this.#session = session;
+    this.#pending.clear();
+    this.#projects = new ProjectFinder();
+    this.#lastPath = undefined;
+    this.#first = true;
   }
 
-  /** Remembers each local place that a call names. A call that names none continues at the last one. */
-  async #locate(action: Action, cwd: string): Promise<Place> {
-    if (!action.named) {
-      const path = action.path ?? this.#lastTouched?.path ?? directoryPath(cwd);
-
-      return { path, project: await this.#recentProject(cwd) };
-    }
-
-    const place = { path: action.path, project: await this.#projects.find(action.directory) };
-
-    if (action.directory) this.#lastTouched = place;
-
-    return place;
+  /** The Host owns the latch. Never submit a stale local project after a remote contact or /magus. */
+  #initialProject(cwd: string) {
+    if (!this.#first) return;
+    this.#first = false;
+    return this.#projects.find(cwd);
   }
 
-  /** The session directory is often a room, so it only counts before anything is touched. */
-  async #recentProject(cwd: string): Promise<string | undefined> {
-    return this.#lastTouched ? this.#lastTouched.project : this.#projects.find(cwd);
+  async #surfaces(actions: Action[], name: string, cwd: string, token: string) {
+    const groups: ProjectSurfaces = [];
+    for (const action of actions) {
+      const project = action.named ? await this.#projects.find(action.directory) : await this.#initialProject(cwd);
+      this.#first = false;
+      if (action.named) this.#lastPath = action.path;
+
+      // Distinct SSH paths can resolve to different projects even though neither has a local project.
+      const previous = groups.at(-1);
+      const separate = action.named && (!action.directory || !project);
+      if (!previous || separate || previous[0] !== project) groups.push([project, []]);
+      const group = groups[groups.length - 1][1];
+
+      // Redact before any cut, because a cut token no longer matches.
+      const path = wirePath(redact(action.path ?? this.#lastPath ?? directoryPath(cwd), token));
+      const before = group.length;
+      for (const text of pieces(redact(action.text, token))) {
+        group.push({ surface: "tool", name, path, text });
+      }
+      if (path && group.length === before) group.push({ surface: "tool", name, path });
+    }
+    return groups;
   }
 }
-
-type Place = { path: string; project: string | undefined };
 
 /** Splits text at line ends to fit the wire, which also refuses blank text, control characters and lone surrogates. */
 function* pieces(text: string): Generator<string> {

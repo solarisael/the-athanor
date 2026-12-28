@@ -97,6 +97,10 @@ test("the SDK lists the MCP catalog, rejects extra fields and reads live House r
       const id = Number(next.id);
       const search = { family: lesson.family, tag: lesson.tags[0] };
       expect(await request("lessons", search)).toMatchObject({ lessons: [{ id, rule, authority_state: "active" }] });
+      const exact = { family: lesson.family, ids: [Number(first.id), id] };
+      expect(await request("lessons", exact)).toMatchObject({
+        lessons: [{ id, rule, redirected_from: [Number(first.id)] }],
+      });
       const target = { family: lesson.family, id, expected_title: lesson.title };
       const stale = { ...target, expected_title: "Old title" };
       expect((await call("update_lesson", { target: stale, patch: { archive: true } })).isError).toBe(true);
@@ -109,7 +113,7 @@ test("the SDK lists the MCP catalog, rejects extra fields and reads live House r
         { id, authority_state: "archived", superseded_by: null },
       ];
       expect(await request("lessons", { ...search, include_inactive: true })).toMatchObject({ lessons: history });
-      expect(await request("lessons", { family: lesson.family, ids: [Number(first.id), id] })).toMatchObject({ lessons: history });
+      expect(await request("lessons", exact)).toMatchObject({ lessons: [] });
     }
 
     const state = await call("room_state", {});

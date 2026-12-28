@@ -21,18 +21,19 @@ afterAll(() => {
     garden.close();
 });
 
-/** Call a tool and narrow its reply to the action named in the sample command. */
+type ReplyAction<N extends OrganTool> = N extends "set_active_project" ? "active_project" : (typeof organCommands)[N]["action"];
 async function ask<N extends OrganTool>(
     host: HostClient, name: N, args: Record<string, unknown> = organArgs(name),
-): Promise<OrganReply & { action: (typeof organCommands)[N]["action"] }> {
-    const { type, action } = organCommands[name];
+): Promise<OrganReply & { action: ReplyAction<N> }> {
+    const { type } = organCommands[name];
+    const action = name === "set_active_project" ? "active_project" : organCommands[name].action;
     const reply = await host.request(parseTool(name, args));
 
     if (!("action" in reply) || reply.type !== type || reply.action !== action) throw new Error(`Wrong reply to ${name}`);
 
     called.add(name);
 
-    return reply as OrganReply & { action: (typeof organCommands)[N]["action"] };
+    return reply as OrganReply & { action: ReplyAction<N> };
 }
 
 async function remember(args: Record<string, unknown>, host = study): Promise<string> {
@@ -357,6 +358,9 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect(codingPage.lessons).toMatchObject([{ id: code.record.id, scope: "study", slug: "door-bounds", tags: ["loops"] }]);
         const projectPage = await ask(study, "lessons", { family: "project", project: "harbour", ids: [berth.record.id] });
         expect(projectPage.lessons).toMatchObject([{ id: berth.record.id, scope: "study", slug: "door-berth", project: "harbour" }]);
+        expect((await ask(study, "set_active_project")).active_project).toBe("harbour");
+        expect((await ask(study, "active_project")).active_project).toBe("harbour");
+        expect((await ask(study, "active_project", { session_id: "door-other" })).active_project).toBeNull();
         await expect(study.request(parseTool("giga_promote_memory", promote("giga_promote_memory", memory)))).rejects.toMatchObject({
             failure: { class: "illegal_transition" },
         });

@@ -1,12 +1,10 @@
 import { z } from "zod/v4";
 import {
     cast, commonsOrRoom, evidence, harnessSession, nonzeroU16, orihonMode, positiveId, remember, room, sha256, slug, text, topic, uuid,
-    verdict, visibilityScope,
+    specialty, verdict, visibilityScope, workStage,
 } from "./inputs.ts";
 import { organTools } from "./organs.ts";
-import { isIssued, ompOnly, shared, tool, type Surfaces } from "./tool.ts";
-
-const context = { ...shared, antigravity: true };
+import { context, isIssued, ompOnly, shared, tool, type Surfaces } from "./tool.ts";
 const settlement = { quest_id: positiveId, item_id: positiveId, verdict };
 
 const definitions = [
@@ -67,10 +65,10 @@ const definitions = [
         })),
     tool("spirit_step", "Retire or reopen the spirit of a specific room.", ompOnly,
         { type: "spirit_step" }, z.strictObject({ target_room: room, event: z.enum(["retire", "reopen"]) })),
-    tool("prepare_context", "Ask the Host for context within a byte budget. Supply project to include its lessons on work turns, and opening on a session's first prompt to pick up recent turns from the room's other sessions.", context,
+    tool("prepare_context", "Ask for context within a byte budget. Reuse session_id for project continuity. Supply project for a repo, specialty and stage for a task, and opening on the first prompt for recent turns from other sessions.", context,
         { type: "prepare_context" }, z.strictObject({
             query: text(512), max_bytes: nonzeroU16, familiar: text(128).optional(), project: slug.optional(),
-            opening: harnessSession.optional(),
+            session_id: text(128).optional(), specialty: specialty.optional(), stage: workStage.optional(), opening: harnessSession.optional(),
         })),
     ...organTools,
 ];

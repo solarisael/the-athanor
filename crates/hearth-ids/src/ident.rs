@@ -7,9 +7,8 @@ use std::fmt;
 fn is_kebab_atom(raw: &str, max_len: usize, allow_underscore: bool) -> bool {
     let bytes = raw.as_bytes();
     let len_ok = !bytes.is_empty() && bytes.len() <= max_len;
-    let edges_ok = len_ok
-        && bytes[0].is_ascii_lowercase()
-        && bytes[bytes.len() - 1].is_ascii_alphanumeric();
+    let edges_ok =
+        len_ok && bytes[0].is_ascii_lowercase() && bytes[bytes.len() - 1].is_ascii_alphanumeric();
     let sep = |b: u8| b == b'-' || (allow_underscore && b == b'_');
     let body_ok = bytes
         .iter()
@@ -179,6 +178,82 @@ impl From<Slug> for String {
     }
 }
 
+/// A harness tool name is not a slug: adjacent separators are valid.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ToolName(String);
+
+impl ToolName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ToolName {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let valid = value.len() <= 64
+            && value.starts_with(|c: char| c.is_ascii_lowercase())
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+        if !valid {
+            return Err(DomainError::InvalidIdentifier {
+                kind: "tool name",
+                reason: "must match ^[a-z][a-z0-9_-]{0,63}$",
+            });
+        }
+        Ok(Self(value))
+    }
+}
+
+/// `specialty-3d` has a numeric suffix that is not a standalone House slug.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Specialty(String);
+
+impl TryFrom<String> for Specialty {
+    type Error = DomainError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name == "3d" {
+            return Ok(Self(name));
+        }
+        Slug::parse(name).map(|slug| Self(slug.into()))
+    }
+}
+
+impl Specialty {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Work stage hints are narrower than the registry's general stage field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct WorkStage(String);
+
+impl TryFrom<String> for WorkStage {
+    type Error = DomainError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if !matches!(name.as_str(), "start" | "plan" | "build" | "prove" | "ship") {
+            return Err(DomainError::InvalidIdentifier {
+                kind: "work stage",
+                reason: "expected start, plan, build, prove or ship",
+            });
+        }
+        Ok(Self(name))
+    }
+}
+
+impl WorkStage {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 /// Lesson tags alone admit the reserved familiar role namespace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]

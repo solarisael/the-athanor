@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { loadSkillsFromDir, type Skill } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { normalizeToolEventInput } from "@oh-my-pi/pi-coding-agent/extensibility/tool-event-input";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -28,13 +30,15 @@ beforeAll(async () => {
 });
 
 /** One OMP session with the real extension and Host. */
-async function open(cwd: string) {
+async function open(cwd: string, skills: Skill[] = []) {
   const { extensions, runtime, errors } = await loadExtensions([entry], cwd);
   expect(errors).toEqual([]);
 
   const auth = await AuthStorage.create(":memory:");
   const models = new ModelRegistry(auth, undefined, { ignoreLocalModelConfig: true, cacheDbPath: ":memory:" });
   const session = SessionManager.inMemory(cwd);
+  runtime.appendEntry = session.appendCustomEntry.bind(session);
+  const hidden = new Set<string>();
   const runner = new ExtensionRunner(extensions, runtime, cwd, session, models);
   const notices: { message: string; level: string }[] = [];
   const ui = Object.assign(Object.create(runner.getUIContext()), {
@@ -50,13 +54,13 @@ async function open(cwd: string) {
     getContextUsage: () => undefined,
     compact: async () => {},
     getSystemPrompt: () => [],
-    getSkills: () => [],
-    setSkillHidden: async () => {},
+    getSkills: () => skills,
+    setSkillHidden: async (name, hide) => { if (hide) hidden.add(name); else hidden.delete(name); },
   }, undefined, ui, "tui");
   await runner.emit({ type: "session_start" });
 
   return {
-    notices,
+    notices, hidden, runner,
     sessionId: session.getSessionId(),
     /** Emit the event that OMP derives from these raw arguments. The runner blocks when a hook throws. */
     call: (toolName: string, input: Record<string, unknown>) => runner.emitToolCall({
@@ -178,6 +182,48 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
     expect(result?.reason).toContain(shoalLesson.body);
     expect(result?.reason).toMatch(new RegExp(`\\b${shoalId}\\b`));
     expect(result?.reason).not.toContain(reefLesson.title);
+  });
+
+  test("OMP hides only opt-in skills and delivers safe hints once per agent on real Host contacts", async () => {
+    const dir = join(reef, "skills");
+    for (const [name, selector] of [
+      ["tide", "extensions: [.sql]"], ["port", "projects: [door-shoal]"], ["trial", "stages: [prove]"],
+      ["compass", "commands: [cargo fmt]"], ["chart", "specialties: [design]"], ["plain", ""],
+    ]) {
+      await Bun.write(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: Private description\n${selector}\n---\nSecret prose.`);
+    }
+    const { skills } = await loadSkillsFromDir({ dir, source: "custom:user" });
+    const { runner, hidden, close } = await open(reef, skills);
+    const advisor = { kind: "sub", id: "watch", name: "worker-alpha", depth: 0, specialty: "design" } as const;
+
+    async function contact(toolName: string, input: Record<string, unknown>, actor?: ExtensionAgentIdentity) {
+      const call = { toolName, input, toolCallId: crypto.randomUUID() };
+      expect(await runner.emitToolCall({ type: "tool_call", ...call }, undefined, actor)).toBeUndefined();
+      const result = await runner.emitToolResult({
+        type: "tool_result", ...call, content: [{ type: "text", text: "ok" }], isError: false, details: undefined,
+      }, actor);
+      expect(result?.additionalContext).toBeUndefined();
+      return result?.content?.flatMap(chunk => chunk.type === "text" ? chunk.text : []).join("\n");
+    }
+
+    try {
+      expect(skills.some(skill => skill.name === "plain")).toBe(true);
+      expect(hidden).toEqual(new Set(["tide", "port", "trial", "compass", "chart"]));
+      const path = "ssh://tower/work/door-shoal/harbour.sql:5-7";
+      const first = await contact("read", { path });
+      expect(first).toContain("read skill://tide");
+      expect(first).toContain("read skill://port");
+      expect(first).not.toMatch(/description|prose|compass|chart|trial/i);
+      expect(await contact("read", { path })).toBeUndefined();
+      expect(await contact("browser_snapshot", {})).toContain("read skill://trial");
+      expect(await contact("bash", { command: "ssh tower 'cd /work/door-shoal && cargo fmt'" })).toContain("read skill://compass");
+      const sub = await contact("read", { path }, advisor);
+      expect(sub).toContain("read skill://tide");
+      expect(sub).toContain("read skill://chart");
+      expect(await contact("read", { path }, advisor)).toBeUndefined();
+    } finally {
+      await close();
+    }
   });
 
   test("a relative path belongs to the repository OMP runs in", async () => {

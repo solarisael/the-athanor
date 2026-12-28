@@ -1,8 +1,8 @@
 //! Shared House surfaces: Hallway access and reading, and the lesson registry.
 
 use hearth_ids::{
-    CommonsOrRoomKey, DomainError, LessonTag, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey,
-    Slug, UuidLower,
+    CommonsOrRoomKey, LessonTag, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug,
+    ToolName, UuidLower,
 };
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
@@ -20,12 +20,22 @@ pub enum Command {
         from_room: RoomKey,
         allow: bool,
     },
+    ActiveProject {
+        session_id: Option<NonEmptyText<128>>,
+    },
+    SetActiveProject {
+        session_id: Option<NonEmptyText<128>>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        project: Option<Slug>,
+    },
     LessonsQuery(LessonsQuery),
     LessonUpdate(LessonUpdate),
     LessonDelete(LessonGuard),
     StructuralCheck(std::sync::Arc<StructuralCheck>),
     LessonsEvaluate {
         session_id: NonEmptyText<128>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_session_id: Option<NonEmptyText<128>>,
         #[serde(default)]
         project: Option<Slug>,
         #[serde(deserialize_with = "lesson_surfaces")]
@@ -51,12 +61,14 @@ impl Command {
         match self {
             Self::HallwayRead(_)
             | Self::HallwayInbox {}
+            | Self::ActiveProject { .. }
             | Self::LessonsQuery(_)
             | Self::StructuralCheck(_)
             | Self::LessonsEvaluate { .. } => None,
             Self::HallwayCreate(_) => Some("hallway_create"),
             Self::HallwayJoin { .. } => Some("hallway_join"),
             Self::HallwayKnockPolicySet { .. } => Some("hallway_knock_policy_set"),
+            Self::SetActiveProject { .. } => Some("set_active_project"),
             Self::LessonUpdate(_) => Some("lesson_update"),
             Self::LessonDelete(_) => Some("lesson_delete"),
         }
@@ -138,6 +150,19 @@ fn lesson_surfaces<'de, D: serde::Deserializer<'de>>(
         return Err(serde::de::Error::custom("expected 1-16 lesson surfaces"));
     }
 
+    if surfaces.iter().any(|surface| {
+        matches!(
+            surface,
+            LessonSurface::Tool {
+                path: None,
+                text: None,
+                ..
+            }
+        )
+    }) {
+        return Err(serde::de::Error::custom("expected tool text or path"));
+    }
+
     Ok(surfaces)
 }
 
@@ -151,7 +176,8 @@ pub enum LessonSurface {
         name: ToolName,
         #[serde(default)]
         path: Option<NonEmptyText<512>>,
-        text: NonEmptyText<65_536>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<NonEmptyText<65_536>>,
     },
 }
 
@@ -182,41 +208,8 @@ pub struct LessonPatch {
     pub title: Option<NonEmptyText<200>>,
     pub body: Option<NonEmptyText<16_384>>,
     pub tags: Option<Vec<LessonTag>>,
-    /// A trigger with no conditions disarms the lesson.
+    /// An empty trigger disarms the explicit matcher.
     pub trigger: Option<LessonTrigger>,
-}
-
-/// A harness tool name matching `^[a-z][a-z0-9_-]{0,63}$`. The wire spelling is
-/// never trimmed, so stray whitespace is refused instead of repaired.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub struct ToolName(String);
-
-impl ToolName {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for ToolName {
-    type Error = DomainError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        let valid = value.len() <= 64
-            && value.starts_with(|c: char| c.is_ascii_lowercase())
-            && value
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
-
-        if !valid {
-            return Err(DomainError::InvalidIdentifier {
-                kind: "tool name",
-                reason: "must match ^[a-z][a-z0-9_-]{0,63}$",
-            });
-        }
-
-        Ok(Self(value))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +265,10 @@ pub enum Reply {
         from_room: RoomKey,
         allow: bool,
     },
+    ActiveProject {
+        active_project: Option<Slug>,
+        projects: Vec<Slug>,
+    },
     LessonsQuery {
         lessons: Vec<LessonView>,
         more: bool,
@@ -287,6 +284,8 @@ pub enum Reply {
         message: String,
     },
     LessonsEvaluate {
+        active_project: Option<String>,
+        stages: Vec<String>,
         /// New fires in surface order, then blocks repeated inside their cooldown.
         fired: Vec<LessonFire>,
         /// Lesson and surface pairs that no available AST grammar could check.
@@ -325,6 +324,8 @@ pub struct WaitingKnock {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LessonView {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirected_from: Vec<i64>,
     pub rule: Option<String>,
     pub authority_state: String,
     pub superseded_by: Option<i64>,
@@ -344,6 +345,7 @@ pub struct LessonView {
 pub enum PatternKind {
     Regex,
     Ast,
+    Surface,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

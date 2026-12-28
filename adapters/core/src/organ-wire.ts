@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 import {
   castHonesty, castPhase, calendarDate, commonsOrRoom, designDocType, evalScorecard, evidence, lessonFamily, lessonTag, lessonTrigger,
-  operator, orihonMode, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, timestamp, turnOrigin, urgency,
+  operator, orihonMode, positiveId, questState, reviewState, room, sha256, slug, spellbookPage, spellDefinition, timestamp, turnOrigin, urgency, workStage,
   uuid, verdict,
 } from "./inputs.ts";
 
@@ -60,6 +60,7 @@ const lesson = z.strictObject({
   id: positiveId, scope: commonsOrRoom, project: z.string().nullable(), slug: z.string(), title: z.string(),
   body: z.string(), rule: z.string().nullable(), tags: lessonTag.array(), stage: slug.nullable(), trigger: lessonTrigger.nullable(),
   authority_state: canonEntity.shape.authority, superseded_by: positiveId.nullable(),
+  redirected_from: positiveId.array().optional(),
 });
 
 const orihonSpan = { level: count.max(255), first: count, last: count };
@@ -195,15 +196,17 @@ function commons<Tag extends z.ZodRawShape>(tag: Tag) {
       knocks: z.strictObject({ knock_id: uuid, from_room: room, expires_at: timestamp }).array(),
     }),
     z.strictObject({ ...tag, type, action: z.literal("hallway_knock_policy_set"), from_room: room, allow: z.boolean() }),
+    z.strictObject({ ...tag, type, action: z.literal("active_project"), active_project: slug.nullable(), projects: slug.array() }),
     z.strictObject({ ...tag, type, action: z.literal("lessons_query"), lessons: lesson.array(), more: z.boolean() }),
     z.strictObject({ ...tag, type, action: z.literal("lesson_update"), lesson }),
     z.strictObject({ ...tag, type, action: z.literal("lesson_delete"), id: positiveId }),
     z.strictObject({ ...tag, type, action: z.literal("structural_check"), retry: z.boolean(), message: z.string() }),
     z.strictObject({
       ...tag, type, action: z.literal("lessons_evaluate"), ast_unavailable: z.uint32(),
+      active_project: slug.nullable(), stages: workStage.array(),
       fired: z.strictObject({
         lesson_id: positiveId, family: lessonFamily, title: z.string(), body: z.string(), urgency,
-        pattern_kind: z.enum(["regex", "ast"]), matched_pattern: z.string(), fires: integer.positive(),
+        pattern_kind: z.enum(["regex", "ast", "surface"]), matched_pattern: z.string(), fires: integer.positive(),
       }).array(),
     }),
   ]);

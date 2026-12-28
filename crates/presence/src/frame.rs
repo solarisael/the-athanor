@@ -88,27 +88,42 @@ impl<'a> PresenceFrame<'a> {
         })
     }
 
-    /// Give each group's first lesson a share. Fall back to the whole rule or title,
-    /// never a clipped instruction. Count the escaped text the model actually sees.
+    /// Reserve the escaped titles of the priority groups. Spend the remaining
+    /// bytes in rank order on whole bodies, then whole rules, never fragments.
     pub fn render_lessons<'b>(
         &self,
         lessons: impl Iterator<Item = FamiliarLesson<'b>>,
-        mut groups: usize,
+        groups: usize,
         max_bytes: usize,
     ) -> String {
+        let mut titles = String::new();
+        let cards: Vec<_> = lessons
+            .take(8)
+            .map(|lesson| {
+                let start = titles.len();
+                let _ = write!(titles, "\n- [lesson {}] {:?}", lesson.id, lesson.title);
+                (start..titles.len(), lesson)
+            })
+            .collect();
+        let reserved = cards
+            .get(groups)
+            .map_or(titles.len(), |(title, _)| title.start);
         let mut out = String::new();
         section(
             &mut out,
             &format!("Presence: room {}\nFamiliar lessons:", self.room),
-            lessons,
+            cards,
             max_bytes,
-            |out, lesson| {
-                let end = out.len() + max_bytes.saturating_sub(out.len()) / groups.max(1);
-                groups = groups.saturating_sub(1);
-                let _ = write!(out, "\n- [lesson {}] {:?}", lesson.id, lesson.title);
+            |out, (title, lesson)| {
+                let end = max_bytes.saturating_sub(reserved.saturating_sub(title.end));
+                out.push_str(&titles[title]);
                 let title_end = out.len();
 
-                for text in [lesson.body, lesson.rule].into_iter().flatten() {
+                for text in [lesson.body, lesson.rule]
+                    .into_iter()
+                    .flatten()
+                    .filter(|text| text.len() + title_end + 4 <= end)
+                {
                     let _ = write!(out, ": {text:?}");
 
                     if out.len() <= end {

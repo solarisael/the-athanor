@@ -4,7 +4,7 @@ import {
     nonzeroU16, operator, positiveId, questState, reviewState, room, slug, spellbookPage, spellDefinition, text, toolName,
     turnOrigin, uuid, verdict,
 } from "./inputs.ts";
-import { ompOnly, shared, tool } from "./tool.ts";
+import { context, ompOnly, shared, tool } from "./tool.ts";
 
 const memoryIds = positiveId.array().min(1);
 
@@ -64,7 +64,8 @@ const orihonRead = z.strictObject({
 
 const lessonSurface = z.discriminatedUnion("surface", [
     z.strictObject({ surface: z.literal("prose"), text: text(65_536) }),
-    z.strictObject({ surface: z.literal("tool"), name: toolName, path: text(512).nullish(), text: text(65_536) }),
+    z.strictObject({ surface: z.literal("tool"), name: toolName, path: text(512).nullish(), text: text(65_536).optional() })
+        .refine(value => value.path != null || value.text !== undefined, "Tool input needs a path or text"),
 ]);
 
 const promotion = { candidate_id: positiveId, note: text(2_048).nullish() };
@@ -166,14 +167,18 @@ export const organTools = [
     tool("hallway_knock_policy", "Allow or stop knocks from one room to this room.", shared,
         { type: "commons", action: "hallway_knock_policy_set" }, z.strictObject({ from_room: room, allow: z.boolean() })),
 
-    tool("lessons", "Search active lessons in one family across this room and the commons. Query blends text and semantic matches when available. Use ids or include_inactive for superseded and archived lessons. Project lessons need project unless ids are given. Limit defaults to 12, or all requested ids.", shared,
+    tool("active_project", "Show the session's active project and list live project slugs. Omit session_id for the room default.", context,
+        { type: "commons", action: "active_project" }, z.strictObject({ session_id: text(128).optional() })),
+    tool("set_active_project", "Pin a live project slug or clear it with null. Omit session_id for the room default. OMP always uses the current session.", context,
+        { type: "commons", action: "set_active_project" }, z.strictObject({ session_id: text(128).optional(), project: slug.nullable() })),
+    tool("lessons", "Search active lessons in one family across this room and the commons. Query blends text and semantic matches. Superseded ids redirect to live successors (redirected_from); use include_inactive for history. Project lessons need project unless ids are given. Limit defaults to 12, or all requested ids.", shared,
         { type: "commons", action: "lessons_query" }, z.strictObject({
             family: lessonFamily, project: slug.nullish(), tag: lessonTag.nullish(), stage: slug.nullish(),
             query: text(512).nullish(), ids: positiveId.array().optional(), trigger_only: z.boolean().optional(),
             include_inactive: z.boolean().optional(), offset: z.uint32().optional(), limit: nonzeroU16.nullish(),
         }).refine(({ family, project, ids }) => family !== "project" || project != null || !!ids?.length,
             "Project lessons need project or ids")),
-    tool("update_lesson", "Change a lesson after confirming its current title. Set rule to one line (≤240) for context and reminders. A trigger with no conditions disarms it. Set archive to true to retire the lesson while preserving its history.", shared,
+    tool("update_lesson", "Change a lesson after confirming its current title. Set rule to one line (≤240) for context and reminders. Blocks require a regex or AST condition. Use an empty trigger to disarm or archive to retire while preserving history.", shared,
         { type: "commons", action: "lesson_update" }, z.strictObject({
             target: z.strictObject({ family: lessonFamily, id: positiveId, expected_title: text(1_024) }),
             patch: z.strictObject({
@@ -191,9 +196,10 @@ export const organTools = [
             path: text(4_096), source: z.string(), before: z.string().nullish(), project: slug.nullish(),
             function_lines: nonzeroU16.nullish(), file_lines: nonzeroU16.nullish(),
         })),
-    tool("lessons_evaluate", "Check 1 to 16 pieces of prose or tool input against active triggers and record what fires. Only the named project's lessons and universal lessons apply. Reminders return the rule or title as body; blocks return the full body.", ompOnly,
+    tool("lessons_evaluate", "Check 1 to 16 prose or tool inputs against active triggers. Pass tool paths even without text. Reuse session_id for cooldowns and project continuity. Workers can inherit project_session_id. Returns the resolved project, stages and new reminders or blocks.", context,
         { type: "commons", action: "lessons_evaluate" }, z.strictObject({
-            session_id: text(128), project: slug.nullish(), surfaces: lessonSurface.array().min(1).max(16),
+            session_id: text(128), project_session_id: text(128).optional(), project: slug.nullish(),
+            surfaces: lessonSurface.array().min(1).max(16),
         })),
 
     tool("giga_candidate_list", "List this room's GIGA candidates, newest first. Limit defaults to 100.", shared,

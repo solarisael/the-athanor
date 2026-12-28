@@ -44,7 +44,8 @@ impl VaultHouse {
         request: &protocol::commands::PrepareContext,
     ) -> F<String> {
         let raw = self.modes.recall_mode().await.map_err(storage)?;
-        let profile = dispatch_library::profile_for(dispatch_library::parse_mode(&raw));
+        let mut profile = dispatch_library::profile_for(dispatch_library::parse_mode(&raw));
+        dispatch_library::prepare::intent(request, &mut profile);
         let opening =
             dispatch_library::prepare::vault_opening(&self.archive, &self.modes, request, &profile)
                 .await?;

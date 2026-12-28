@@ -130,6 +130,7 @@ fn view(row: Lesson) -> F<LessonView> {
         rule: row.rule,
         authority_state: row.authority_state,
         superseded_by: row.superseded_by,
+        redirected_from: row.redirected_from,
         id: PositiveId::parse(row.id).map_err(storage)?,
         scope: CommonsOrRoomKey::parse(row.scope).map_err(storage)?,
         project: row.project,

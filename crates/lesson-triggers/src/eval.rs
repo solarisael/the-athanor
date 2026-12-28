@@ -13,8 +13,19 @@ pub enum Surface<'a> {
     },
 }
 
+impl Surface<'_> {
+    fn language(self) -> Option<&'static Language> {
+        let Self::Tool { name, path, .. } = self else {
+            return None;
+        };
+        path.and_then(extension_language)
+            .or_else(|| tool_language(name))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Match<'a> {
+    Surface { pattern: &'a str },
     Regex { pattern: &'a str, start: usize },
     Ast { pattern: &'a str },
 }
@@ -28,16 +39,30 @@ pub enum Outcome<'a> {
 
 impl<'a> CompiledTrigger<'a> {
     pub fn evaluate(&self, surface: Surface<'_>) -> Outcome<'a> {
-        let (text, language) = match surface {
-            Surface::Prose(text) => (text, None),
-            Surface::Tool { name, path, text } => (text, path.and_then(extension_language).or(tool_language(name))),
+        let Some(scope) = self.matching_scope(surface) else {
+            return Outcome::NoMatch;
         };
-
-        if !self
-            .spec
-            .admits_language(language.map_or(&[], |entry| entry.keys))
-            || !self.admits_surface(surface)
-        {
+        let language = surface.language();
+        let keys = language.map_or(&[][..], |entry| entry.keys);
+        if !self.spec.admits_language(keys) {
+            return Outcome::NoMatch;
+        }
+        if self.spec.is_surface_only() {
+            let pattern = self
+                .spec
+                .language_keys
+                .iter()
+                .map(|key| key.as_str())
+                .find(|key| keys.contains(key))
+                .unwrap_or(scope);
+            return Outcome::Hit(Match::Surface { pattern });
+        }
+        let text = match surface {
+            Surface::Prose(text) | Surface::Tool { text, .. } => text,
+        };
+        // A path-only contact has no proposed text, not even an empty string
+        // for an anchored regex to match.
+        if text.is_empty() {
             return Outcome::NoMatch;
         }
         for (pattern, regex) in self.spec.condition.iter().zip(&self.regexes) {
@@ -52,25 +77,28 @@ impl<'a> CompiledTrigger<'a> {
         self.evaluate_ast(surface, language.and_then(|entry| entry.grammar), text)
     }
 
-    fn admits_surface(&self, surface: Surface<'_>) -> bool {
+    fn matching_scope(&self, surface: Surface<'_>) -> Option<&'a str> {
+        if self.scopes.is_empty() {
+            return Some("any");
+        }
         let mut normalized = None;
-        self.scopes.is_empty()
-            || self.scopes.iter().any(|scope| match (scope, surface) {
-                (Scope::Text, Surface::Prose(_)) | (Scope::Tool, Surface::Tool { .. }) => true,
-                (Scope::Named(tool), Surface::Tool { name, .. }) => *tool == name,
-                (
-                    Scope::Path(tool, matcher),
-                    Surface::Tool {
-                        name,
-                        path: Some(path),
-                        ..
-                    },
-                ) if *tool == name => {
-                    let candidate: &str = normalized.get_or_insert_with(|| slash_path(path));
-                    matcher.is_match(candidate)
-                }
-                _ => false,
-            })
+        self.scopes.iter().find_map(|scope| match (scope, surface) {
+            (Scope::Text, Surface::Prose(_)) => Some("text"),
+            (Scope::Tool, Surface::Tool { .. }) => Some("tool"),
+            (Scope::Named(tool), Surface::Tool { name, .. }) => (*tool == name).then_some(*tool),
+            (
+                Scope::Path(tool, glob, matcher),
+                Surface::Tool {
+                    name,
+                    path: Some(path),
+                    ..
+                },
+            ) if *tool == name => {
+                let candidate: &str = normalized.get_or_insert_with(|| slash_path(path));
+                matcher.is_match(candidate).then_some(*glob)
+            }
+            _ => None,
+        })
     }
 
     fn evaluate_ast(
@@ -115,8 +143,12 @@ fn slash_path(path: &str) -> Cow<'_, str> {
     }
 }
 
+pub fn language_keys(path: &str) -> &'static [&'static str] {
+    extension_language(path).map_or(&[], |entry| entry.keys)
+}
+
 pub fn language_slug(path: &str) -> Option<&'static str> {
-    extension_language(path).and_then(|entry| entry.keys.first().copied())
+    language_keys(path).first().copied()
 }
 
 fn extension_language(path: &str) -> Option<&'static Language> {

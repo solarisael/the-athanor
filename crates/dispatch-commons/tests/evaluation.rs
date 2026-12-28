@@ -174,6 +174,12 @@ async fn a_repeated_block_still_obeys_its_scope_and_current_policy(pool: PgPool)
         })
     };
     let id = desk.arm("house", lesson, trigger("block")).await?;
+    sqlx::query(
+        "INSERT INTO lessons(family,scope,project,slug,title,body)
+        VALUES ('project','house','other','elsewhere','Other','Different project')",
+    )
+    .execute(&desk.pool)
+    .await?;
     let shader = json!([tool("edit", "/repo/src/a.wgsl", "danger")]);
     let blocked = [(id.get(), "block", "regex", 1)];
 
@@ -181,6 +187,10 @@ async fn a_repeated_block_still_obeys_its_scope_and_current_policy(pool: PgPool)
         let reply = desk.evaluate("watch", Some("demo"), shader.clone()).await?;
         assert_eq!(fired(&reply), blocked);
     }
+    assert_eq!(
+        fired(&desk.evaluate("watch", None, shader.clone()).await?),
+        blocked
+    );
     for (project, surface) in [
         (Some("other"), shader[0].clone()),
         (None, shader[0].clone()),
@@ -208,6 +218,97 @@ async fn a_repeated_block_still_obeys_its_scope_and_current_policy(pool: PgPool)
         assert!(fired(&reply).is_empty(), "{reply}");
     }
     assert_eq!(desk.ledger_rows("watch").await?, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn file_contacts_remind_once_without_weakening_blocks(pool: PgPool) -> Result<()> {
+    let desk = Desk::open(pool).await?;
+    let mut note = coding("joins");
+    note["tags"] = json!(["type-domain-trap", "sql", "stage-build"]);
+    let alert = json!({"condition":["drop"], "urgency":"remind"});
+    let hint = desk.arm("house", note.clone(), alert).await?.get();
+    note["slug"] = json!("deletion");
+    let ban = desk
+        .arm("house", note, json!({"condition":["^$|drop"]}))
+        .await?
+        .get();
+    let read = |path: &str| json!([{"surface":"tool", "name":"read", "path":path}]);
+    let other = desk.evaluate("a", None, read("main.rs")).await?;
+    assert!(fired(&other).is_empty());
+    let first = desk.evaluate("a", None, read("table.sql")).await?;
+    assert_eq!(fired(&first), [(hint, "remind", "surface", 1)]);
+    assert_eq!(first["fired"][0]["matched_pattern"], "sql");
+    let edit = json!([tool("edit", "next.sql", "drop table secrets")]);
+    let repeated = desk.evaluate("a", None, edit).await?;
+    assert_eq!(fired(&repeated), [(ban, "block", "regex", 1)]);
+    let worker = desk.evaluate("b", None, read("table.sql")).await?;
+    assert_eq!(fired(&worker), [(hint, "remind", "surface", 2)]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn project_start_and_design_contacts_are_independent(pool: PgPool) -> Result<()> {
+    let desk = Desk::open(pool).await?;
+    sqlx::query(
+        r#"INSERT INTO lessons (family,scope,project,slug,title,body,trigger_spec) VALUES
+            ('project','house','harbor','map','Harbor','Map','{"stage":"start"}'),
+            ('project','house','inlet','guide','Inlet','Guide','{"tags":["stage-start"]}'),
+            ('design','house',NULL,'palette','Color','Palette','{"tags":["unsloppify"]}')"#,
+    )
+    .execute(&desk.pool)
+    .await?;
+    let read = |path: &str| json!([{"surface":"tool", "name":"read", "path":path}]);
+    let first = desk
+        .evaluate("desk", Some("harbor"), read("main.rs"))
+        .await?;
+    assert_eq!(first["fired"][0]["title"], "Harbor");
+    let ui = desk
+        .evaluate("desk", Some("harbor"), read("view.astro"))
+        .await?;
+    assert_eq!(ui["fired"][0]["title"], "Color");
+    let again = desk.evaluate("desk", None, read("next.astro")).await?;
+    assert!(fired(&again).is_empty());
+    desk.evaluate("desk", Some("harbor"), read("theme.css"))
+        .await?;
+    assert_eq!(desk.ledger_rows("desk").await?, 2);
+    let mut rust = coding("lifetimes");
+    rust["tags"] = json!(["rust", "type-domain-trap"]);
+    let id = store::write(
+        &desk.pool,
+        &CommonsOrRoomKey::Commons,
+        &serde_json::from_value(rust)?,
+    )
+    .await?
+    .id;
+    let first = desk.evaluate("desk", None, read("lib.rs")).await?;
+    assert_eq!(fired(&first), [(id, "remind", "surface", 1)]);
+    let edit = json!([tool("edit", "lib.rs", "fn main() {}")]);
+    assert!(fired(&desk.evaluate("desk", None, edit).await?).is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn command_stages_activate_unarmed_cards(pool: PgPool) -> Result<()> {
+    let desk = Desk::open(pool).await?;
+    let scope = CommonsOrRoomKey::parse("north")?;
+    let mut note = coding("evidence");
+    note["tags"] = json!(["stage-prove"]);
+    let id = store::write(&desk.pool, &scope, &serde_json::from_value(note)?)
+        .await?
+        .id;
+    let shell = |cmd: &str| json!([{"surface":"tool", "name":"bash", "text":cmd}]);
+    let quoted = desk.evaluate("a", None, shell("echo 'cargo test'")).await?;
+    assert!(fired(&quoted).is_empty());
+    let command = shell("cd work && cargo test -p api && git push");
+    let reply = desk.evaluate("a", None, command).await?;
+    assert_eq!(reply["stages"], json!(["prove", "ship"]));
+    assert_eq!(fired(&reply), [(id, "remind", "surface", 1)]);
+    let browser = json!([{"surface":"tool", "name":"mcp__playwright__open", "text":"open"}]);
+    let second = desk.evaluate("a", None, browser).await?;
+    assert_eq!(second["stages"], json!(["prove"]));
+    assert!(fired(&second).is_empty());
+    assert_eq!(desk.ledger_rows("a").await?, 1);
     Ok(())
 }
 
@@ -257,6 +358,8 @@ async fn the_door_bounds_surfaces_and_answers_in_the_agreed_shape(pool: PgPool) 
         reply,
         json!({
             "action": "lessons_evaluate",
+            "active_project": null,
+            "stages": ["build"],
             "fired": [{
                 "lesson_id": id,
                 "family": "coding",

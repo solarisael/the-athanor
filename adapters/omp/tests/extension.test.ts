@@ -78,7 +78,8 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
       const query = agent ? "Complete assignment thoroughly:\n\nRepair the frostpetrel sextant" : "frostpetrel";
       const prepared = await runner.emitBeforeAgentStart(query, undefined, []);
 
-      if (agent?.name && SANDBOX_MODE === "postgres") {
+      if (agent && SANDBOX_MODE === "postgres") {
+        await expect(invoke("set_active_project", { project: "door-harbour" })).rejects.toThrow("primary agent");
         const explicit = await invoke("prepare_context", { query: "frostpetrel", max_bytes: 8192 });
         expect(explicit.details).toMatchObject({ text: expect.stringContaining("Share the watch") });
         expect(explicit.details).toMatchObject({ text: expect.not.stringContaining("private logbook") });
@@ -111,7 +112,39 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
   } else {
     expect(worker).toBeUndefined();
   }
-  expect(await wake({ ...sub, name: "" })).toBeUndefined();
+  const unnamed = await wake({ ...sub, name: "" });
+  if (SANDBOX_MODE === "postgres") {
+    expect(unnamed).toContain("Follow the buoy");
+    expect(unnamed).not.toContain("private logbook");
+  } else {
+    expect(unnamed).toBeUndefined();
+  }
+});
+
+test.skipIf(SANDBOX_MODE !== "postgres")("a persisted task reads its primary's pin without inheriting write access", async () => {
+  const project = "door-headland";
+  const primary = await open(SANDBOX_DIR);
+  const task = await open(SANDBOX_DIR, { kind: "sub", id: "3-Tide", name: "worker-alpha", depth: 0, parentId: "Main" });
+  try {
+    await primary.runner.emit({ type: "session_start" });
+    await primary.invoke("remember", {
+      kind: "lesson", family: "project", project, slug: "route", title: "Take the long route", body: "Avoid the shoals.",
+    });
+    await primary.invoke("set_active_project", { project, session_id: "foreign" });
+    const parentSession = resolve(SANDBOX_DIR, `2026-12-22T01-00-00-000Z_${primary.session.getSessionId()}.jsonl`);
+    await task.session.newSession({ parentSession, forkTrigger: "task" });
+    await task.runner.emit({ type: "session_start" });
+
+    const packet = await task.invoke("prepare_context", { query: "Check the chart", max_bytes: 8192, session_id: "foreign" });
+    expect(packet.details).toMatchObject({ text: expect.stringContaining("Take the long route") });
+    await expect(task.invoke("set_active_project", { project: null })).rejects.toThrow("primary agent");
+    expect((await primary.invoke("active_project", {})).details).toMatchObject({ active_project: project });
+  } finally {
+    await task.runner.emit({ type: "session_shutdown" });
+    await primary.runner.emit({ type: "session_shutdown" });
+    task.auth.close();
+    primary.auth.close();
+  }
 });
 
 for (const agent of [undefined, { kind: "sub", id: "8-Sun", name: "worker-alpha", depth: 1, parentId: "Main" }] as const) {

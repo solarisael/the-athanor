@@ -35,14 +35,32 @@ pub async fn execute(
         Command::HallwayKnockPolicySet { from_room, allow } => {
             halls::set_knock_policy(&room, from_room, *allow).await
         }
+        Command::ActiveProject { session_id } => {
+            project_context::status(ctx, session_id.as_ref(), None).await
+        }
+        Command::SetActiveProject {
+            session_id,
+            project,
+        } => project_context::status(ctx, session_id.as_ref(), Some(project.as_ref())).await,
         Command::LessonsQuery(request) => registry::query(ctx, request, client).await,
         Command::LessonUpdate(request) => registry::update(ctx, request).await,
         Command::LessonDelete(target) => registry::delete(ctx, target).await,
         Command::StructuralCheck(request) => structural_check(request).await,
         Command::LessonsEvaluate {
             session_id,
+            project_session_id,
             project,
             surfaces,
-        } => evaluation::evaluate(ctx, session_id.as_str(), project.as_ref(), surfaces).await,
+        } => {
+            let groups = project_context::groups(
+                ctx,
+                session_id,
+                project_session_id.as_ref(),
+                project.as_ref(),
+                surfaces,
+            )
+            .await?;
+            evaluation::evaluate(ctx, session_id.as_str(), groups).await
+        }
     }
 }

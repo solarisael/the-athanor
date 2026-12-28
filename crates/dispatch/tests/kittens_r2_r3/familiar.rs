@@ -258,7 +258,8 @@ async fn busy_wake_keeps_notes_and_each_lesson_group_inside_one_budget(pool: PgP
         r#"INSERT INTO lessons(family,scope,slug,title,rule,body,trigger_spec) VALUES
            ('coding','house','shared','Shared','Keep it safe',repeat('灯',120),
             '{"tags":["familiar-role:shared"]}'),
-           ('coding','alpha','map','Map','Keep the scale',repeat('灯',250),NULL);
+           ('coding','alpha','map','Map','Keep the scale',repeat('灯',250),
+            '{"tags":["type-workflow"]}');
            INSERT INTO lessons(family,scope,slug,title,project,body)
            SELECT 'project','house','distractor-' || i,'General advice','garden',repeat('x',80)
            FROM generate_series(1,50) AS i;
@@ -279,6 +280,165 @@ async fn busy_wake_keeps_notes_and_each_lesson_group_inside_one_budget(pool: PgP
     assert!(text.contains("Keep the scale"), "{text}");
     assert!(text.contains("Follow the green path"), "{text}");
     assert!(!text.contains('灯'), "{text}");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn worker_stances_add_to_task_project_stage_and_shared_lessons(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let h = backend(&pool, "alpha", "op_a")?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,body,trigger_spec) VALUES
+           ('coding','house','taste','Glint','Polish','{"tags":["type-taste"]}'),
+           ('coding','house','flow','Glint','Workflow','{"tags":["type-workflow"]}'),
+           ('coding','house','shared','Shared','Check scope','{"tags":["familiar-role:shared"]}'),
+           ('coding','alpha','domain','Domain','Glint edge','{"tags":["type-domain-trap"]}'),
+           ('coding','house','ffi','Boundary','Check lifetimes','{"tags":["type-landmine","rust"]}'),
+           ('coding','house','joins','Unrelated','Glint: check locks',
+            '{"tags":["type-landmine","sql","stage-prove","familiar-role:shared"]}'),
+           ('coding','alpha','direct','Proof','Check outputs','{"stage":"prove"}'),
+           ('coding','house','tagged','Repeat','Check twice','{"stage":"build","tags":["stage-prove"]}'),
+           ('coding','house','review','Review',E'Find evidence.\nAccept clean work.',
+            '{"tags":["familiar-role:verifier"]}'),
+           ('design','house','composition','Composition',E'Find contrast.\nControl rhythm.',
+            '{"tags":["specialty-design"]}'),
+           ('coding','house','volume','Volume',E'Find depth.\nControl scale.',
+            '{"tags":["specialty-3d"]}');
+           INSERT INTO lessons(family,scope,project,slug,title,body)
+           VALUES ('project','alpha','garden','beds','Beds','Check soil')"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let mut request = json!({"type":"prepare_context","query":"glint src/lib.rs:7 stage-prove",
+        "familiar":"antigravity:42","max_bytes":8192,"project":"garden","stage":"prove"});
+    for (specialty, stance) in [
+        ("verifier", "Find evidence.\\nAccept clean work."),
+        ("design", "Find contrast.\\nControl rhythm."),
+        ("3d", "Find depth.\\nControl scale."),
+    ] {
+        request["specialty"] = json!(specialty);
+        let response = run(&h, request.clone()).await?;
+        let text = response["text"].as_str().unwrap();
+        assert_eq!(text.matches("\n- [lesson ").count(), 8, "{text}");
+        assert!(
+            text.lines().nth(2).unwrap().contains("Check lifetimes"),
+            "{text}"
+        );
+        for expected in [
+            stance,
+            "Check soil",
+            "Check scope",
+            "Check outputs",
+            "Check twice",
+            "Glint edge",
+            "Workflow",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(
+            !text.contains("check locks") && !text.contains("Polish"),
+            "{text}"
+        );
+    }
+
+    request.as_object_mut().unwrap().remove("specialty");
+    let response = run(&h, request).await?;
+    let text = response["text"].as_str().unwrap();
+    assert!(
+        text.contains("Polish") && text.contains("Check lifetimes"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("check locks") && !text.contains("Find "),
+        "{text}"
+    );
+
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,body,trigger_spec)
+           SELECT 'coding','house','trap-' || i,'Glint','Domain detail',
+                  '{"tags":["familiar-role:verifier","type-domain-trap"]}'::jsonb
+           FROM generate_series(1,9) i"#,
+    )
+    .execute(&pool)
+    .await?;
+    let response = run(
+        &h,
+        json!({"type":"prepare_context","query":"glint","familiar":"explore",
+            "specialty":"verifier","max_bytes":8192}),
+    )
+    .await?;
+    let text = response["text"].as_str().unwrap();
+    assert!(
+        text.contains("Accept clean work.") && text.contains("Domain detail"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Workflow") && !text.contains("Polish"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn priority_bytes_go_to_whole_hazard_advice_before_taste(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let h = backend(&pool, "alpha", "op_a")?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,body,rule,trigger_spec) VALUES
+           ('coding','house','accent','Hue','Glint',NULL,'{"tags":["type-taste"]}'),
+           ('coding','alpha','danger','Risk',repeat('灯',19),'Check scope',
+            '{"tags":["type-landmine","glint"]}')"#,
+    )
+    .execute(&pool)
+    .await?;
+    for budget in [130, 105, 65] {
+        let response = run(
+            &h,
+            json!({"type":"prepare_context","query":"glint",
+                "familiar":"worker-alpha","max_bytes":budget}),
+        )
+        .await?;
+        let text = response["text"].as_str().unwrap();
+        assert!(text.len() <= budget && text.contains("Risk"), "{text}");
+        assert_eq!(
+            text.matches('灯').count(),
+            if budget == 130 { 19 } else { 0 },
+            "{text}"
+        );
+        assert_eq!(text.contains("Check scope"), budget == 105, "{text}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn primary_stage_matches_metadata_and_tags_without_a_task_hit(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let h = backend(&pool, "alpha", "op_a")?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,body,trigger_spec) VALUES
+           ('coding','house','direct','Proof','Private body','{"stage":"prove"}'),
+           ('coding','alpha','tagged','Repeat','Private body','{"stage":"build","tags":["stage-prove"]}'),
+           ('coding','house','other','Release','glint','{"stage":"ship"}')"#,
+    )
+    .execute(&pool)
+    .await?;
+    run(
+        &h,
+        json!({"type":"library","action":"recall_policy_set","mode":"work"}),
+    )
+    .await?;
+    let response = run(
+        &h,
+        json!({"type":"prepare_context","query":"glint","stage":"prove","max_bytes":8192}),
+    )
+    .await?;
+    let text = response["text"].as_str().unwrap();
+    assert!(text.contains("Proof") && text.contains("Repeat"), "{text}");
+    assert!(
+        !text.contains("Release") && !text.contains("Private body"),
+        "{text}"
+    );
     Ok(())
 }
 

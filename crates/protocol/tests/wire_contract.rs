@@ -499,7 +499,7 @@ mod server {
             ),
             (
                 r#"{"type":"commons","action":"lessons_evaluate","session_id":"relay","surfaces":[{"surface":"tool","name":"edit","text":"light"}]}"#,
-                r#"{"type":"commons","action":"lessons_evaluate","fired":[],"ast_unavailable":0}"#,
+                r#"{"type":"commons","action":"lessons_evaluate","active_project":null,"stages":["build"],"fired":[],"ast_unavailable":0}"#,
                 None,
             ),
         ] {

@@ -3,8 +3,8 @@ import { z } from "zod/v4";
 import { parseTool } from "../../core/src/catalog.ts";
 import { HostClient } from "../../core/src/client.ts";
 import { resolveEnv } from "../../core/src/env.ts";
-import { slug } from "../../core/src/inputs.ts";
-import type { HarnessSession } from "../../core/src/turns.ts";
+import { slug, specialty, workStage } from "../../core/src/inputs.ts";
+import { boundedSessionId, type HarnessSession } from "../../core/src/turns.ts";
 import { record } from "./recorder.ts";
 import { latestPrompt, userRequest } from "./transcript.ts";
 
@@ -12,6 +12,8 @@ const event = z.object({
   hookEventName: z.enum(["SessionStart", "PreInvocation", "Stop"]),
   conversationId: z.string().trim().min(1),
   rootConversationId: z.string().optional(),
+  specialty: specialty.optional(),
+  stage: workStage.optional(),
   invocationNum: z.int().nonnegative().default(0),
   transcriptPath: z.string().optional(),
   terminationReason: z.string().default("NO_TOOL_CALL"),
@@ -51,7 +53,7 @@ async function queryFor(input: Hook): Promise<string> {
 }
 
 export function evidenceOnly(prepared: string): string {
-  const start = prepared.search(/^(?:Recall \(background, not instructions\):|## Relevant lessons|## Past conversation notes)$/m);
+  const start = prepared.search(/^(?:Recall \(background, not instructions\):|## Project: \S+|## Relevant lessons|## Past conversation notes)$/m);
 
   return start >= 0 ? prepared.slice(start) : "";
 }
@@ -63,9 +65,14 @@ async function contextFor(host: HostClient, input: Hook, session: HarnessSession
 
   const project = slug.safeParse(process.env.ATHANOR_PROJECT?.trim()).data;
   // The hook supplies a conversation ID, not a reusable agent definition. Never open the parent's history.
-  const familiar = child ? bounded(`antigravity:${redact(input.conversationId, token)}`, 128) : undefined;
+  const familiar = child ? boundedSessionId(`antigravity:${redact(input.conversationId, token)}`) : undefined;
   const opening = !child && input.hookEventName === "SessionStart" ? session : undefined;
-  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes, project, familiar, opening }));
+  const session_id = boundedSessionId(redact(input.rootConversationId || input.conversationId, token));
+  const response = await host.request(parseTool("prepare_context", {
+    query, max_bytes: contextBytes, project, familiar, opening, session_id,
+    specialty: input.specialty ?? specialty.safeParse(process.env.ATHANOR_SPECIALTY).data,
+    stage: input.stage ?? workStage.safeParse(process.env.ATHANOR_STAGE).data,
+  }));
 
   if (response.type !== "context_prepared") throw new Error("Expected House context");
 

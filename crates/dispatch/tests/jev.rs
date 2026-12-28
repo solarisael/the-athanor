@@ -202,6 +202,15 @@ fn respond(req: &Value) -> String {
                 }),
             );
         }
+        "jev-project.v1" => {
+            answers.insert(
+                "project".into(),
+                json!({
+                    "type":"choice", "choice":"quay", "confidence":0.9,
+                    "probabilities":{"quay":0.9, "island":0.05, "same":0.03, "none":0.02}
+                }),
+            );
+        }
         "jev-recall.v2" => {
             for card in req["state"]["cards"].as_array().into_iter().flatten() {
                 let token = card["token"].as_str().unwrap_or("").to_owned();
@@ -255,6 +264,8 @@ async fn ask(house: &HouseBackend, command: Value) -> Result<R> {
     Ok(house.execute(&frame).await?)
 }
 
+#[path = "jev/projects.rs"]
+mod projects;
 struct EmptyRecall;
 impl RecallReader for EmptyRecall {
     async fn known_memory(

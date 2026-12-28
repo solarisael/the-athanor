@@ -43,6 +43,8 @@ export const organCommands = {
     hallway_read: { type: "commons", action: "hallway_read", hallway: "tide", thread: "2026-02-03", acknowledge: true },
     hallway_inbox: { type: "commons", action: "hallway_inbox" },
     hallway_knock_policy: { type: "commons", action: "hallway_knock_policy_set", from_room: "garden", allow: true },
+    active_project: { type: "commons", action: "active_project", session_id: "door-session" },
+    set_active_project: { type: "commons", action: "set_active_project", session_id: "door-session", project: "harbour" },
     lessons: { type: "commons", action: "lessons_query", family: "coding", tag: "tide", limit: 5 },
     update_lesson: {
         type: "commons", action: "lesson_update", target: { family: "coding", id: 1, expected_title: "Moor" },

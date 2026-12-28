@@ -1,8 +1,12 @@
 //! Match the active project's and universal triggers, then commit one fire per lesson.
 
+mod contact;
+
 use crate::Error;
-use crate::store::Lesson;
+use crate::store::{Lesson, Metadata};
 use crate::triggers::{Match, Outcome, Surface, TriggerSpec, Urgency};
+use contact::Contact;
+pub use contact::stages;
 use hearth_ids::{RoomKey, Slug};
 use serde::Serialize;
 use sqlx::{PgPool, types::Json};
@@ -52,10 +56,10 @@ pub async fn match_and_record(
         return Err(Error::InvalidInput("expected a session and 1–16 surfaces"));
     }
 
-    let rules: Vec<(i64, i64, Json<TriggerSpec>)> = sqlx::query_as(
-        "SELECT id, revision, trigger_spec->'trigger' FROM lessons
+    let rules: Vec<Rule> = sqlx::query_as(
+        "SELECT id, revision, project, trigger_spec AS metadata FROM lessons
          WHERE scope IN ('house', $1) AND (project IS NULL OR project = $2)
-           AND authority_state='active' AND trigger_spec ? 'trigger' ORDER BY id",
+           AND authority_state='active' AND trigger_spec IS NOT NULL ORDER BY id",
     )
     .bind(room.as_str())
     .bind(project.map(Slug::as_str))
@@ -64,28 +68,10 @@ pub async fn match_and_record(
 
     let mut report = Report::default();
     let mut hits = Vec::new();
-    for (id, revision, spec) in &rules {
-        // The caller did not send this trigger, so a bad one is a storage fault.
-        let matcher = spec
-            .compile()
-            .map_err(|reason| sqlx::Error::Decode(reason.into()))?;
-
-        for (index, &surface) in surfaces.iter().enumerate() {
-            match matcher.evaluate(surface) {
-                Outcome::NoMatch => continue,
-                Outcome::AstUnavailable => report.ast_unavailable.push((*id, index)),
-                Outcome::Hit(matched) => {
-                    hits.push(Hit::new(
-                        *id,
-                        *revision,
-                        index,
-                        surface,
-                        matched,
-                        spec.urgency,
-                    ));
-                    break;
-                }
-            }
+    let contacts: Vec<_> = surfaces.iter().copied().map(Contact::new).collect();
+    for rule in &rules {
+        if let Some(hit) = rule.first_hit(&contacts, &mut report)? {
+            hits.push(hit);
         }
     }
 
@@ -94,6 +80,64 @@ pub async fn match_and_record(
     }
 
     Ok(report)
+}
+
+#[derive(sqlx::FromRow)]
+struct Rule {
+    id: i64,
+    revision: i64,
+    project: Option<String>,
+    metadata: Json<Metadata>,
+}
+
+impl Rule {
+    fn first_hit<'a>(
+        &'a self,
+        contacts: &[Contact<'a>],
+        report: &mut Report,
+    ) -> Result<Option<Hit<'a>>, Error> {
+        let spec = self.metadata.trigger.as_ref();
+        let matcher = spec
+            .map(TriggerSpec::compile)
+            .transpose()
+            .map_err(|reason| sqlx::Error::Decode(reason.into()))?;
+        let urgency = spec.map_or(Urgency::Remind, |s| s.urgency);
+        // Explicit surface policies replace inference; blocks never inherit it.
+        if let Some(matcher) = matcher {
+            for (index, contact) in contacts.iter().enumerate() {
+                let surface = contact.surface;
+                match matcher.evaluate(surface) {
+                    Outcome::NoMatch => continue,
+                    Outcome::AstUnavailable => report.ast_unavailable.push((self.id, index)),
+                    Outcome::Hit(matched) => {
+                        return Ok(Some(Hit::new(
+                            self.id,
+                            self.revision,
+                            index,
+                            surface,
+                            matched,
+                            urgency,
+                        )));
+                    }
+                }
+            }
+        }
+        if urgency == Urgency::Block || spec.is_some_and(TriggerSpec::is_surface_only) {
+            return Ok(None);
+        }
+        Ok(contacts.iter().enumerate().find_map(|(index, contact)| {
+            let pattern = contact.activation(&self.metadata, self.project.as_deref())?;
+            let matched = Match::Surface { pattern };
+            Some(Hit::new(
+                self.id,
+                self.revision,
+                index,
+                contact.surface,
+                matched,
+                urgency,
+            ))
+        }))
+    }
 }
 
 impl<'a> Hit<'a> {
@@ -112,6 +156,7 @@ impl<'a> Hit<'a> {
         let (pattern_kind, matched_pattern, match_start) = match matched {
             Match::Regex { pattern, start } => ("regex", pattern, Some(start)),
             Match::Ast { pattern } => ("ast", pattern, None),
+            Match::Surface { pattern } => ("surface", pattern, None),
         };
 
         Self {
@@ -171,8 +216,9 @@ async fn record(
                 (lesson_id,room,session_id,surface,tool_name,path,pattern_kind,matched_pattern,urgency)
             SELECT lesson_id,$2,$3,surface,tool_name,path,pattern_kind,matched_pattern,urgency
             FROM hits LEFT JOIN history USING (lesson_id) JOIN lessons ON id = lesson_id
-            WHERE last_fire IS NULL OR extract(epoch FROM clock_timestamp() - last_fire)
-                    >= (trigger_spec #>> '{trigger,repeat_cooldown_secs}')::bigint
+            WHERE last_fire IS NULL OR (pattern_kind <> 'surface'
+                AND extract(epoch FROM clock_timestamp() - last_fire)
+                    >= (trigger_spec #>> '{trigger,repeat_cooldown_secs}')::bigint)
             RETURNING lesson_id
          )
          SELECT l.*, surface_index, pattern_kind, matched_pattern, match_start, coalesce(fires,0)+1 AS fires

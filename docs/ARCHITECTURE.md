@@ -16,7 +16,7 @@ The Host owns the backend. A harness sends a command, not a database query. The 
 
 ## Follow a request
 
-1. `adapters/core/src/catalog.ts` composes the tool definitions with `adapters/core/src/organs.ts`. Each definition has a strict input schema, command tags and surface flags. `adapters/omp` registers 67 tools; `adapters/house-mcp` exposes 59 over stdio. `adapters/antigravity` uses the two context operations. [Recount them](EVIDENCE.md#tool-inventory) rather than counting wire variants.
+1. `adapters/core/src/catalog.ts` composes the tool definitions with `adapters/core/src/organs.ts`. Each definition has a strict input schema, command tags and surface flags. [Count the tools by surface](EVIDENCE.md#tool-inventory) rather than counting wire variants.
 2. `crates/host/src/lib.rs` serves public `GET /health`. Under `/room/{room}`, `POST /session` and `GET /ws`, `/spirits` and `/insula/status` require authentication. The route selects an active room. The Host caps incoming bodies and WebSocket messages at 2 MiB.
 3. `crates/protocol` defines envelopes, commands, replies and events. The TypeScript response validators live in `adapters/core/src/wire.ts` and `adapters/core/src/organ-wire.ts`. A protocol-only operation such as a subscription is not another tool.
 4. `crates/dispatch` selects the backend. `crates/dispatch-context` checks the bound identity, protocol version, hop budget and expiry. A client cannot switch rooms by editing envelope metadata.

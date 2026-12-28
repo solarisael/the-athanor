@@ -2,7 +2,7 @@
 
 pub mod firing;
 pub mod store;
-pub mod triggers;
+pub use lesson_triggers as triggers;
 
 #[derive(Debug)]
 pub enum Error {

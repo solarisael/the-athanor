@@ -227,6 +227,45 @@ async fn manual_pages_keep_lookahead_and_exact_ids(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrations = false)]
+async fn legacy_ids_resolve_once_before_stage_filtering_and_paging(pool: PgPool) -> Result<()> {
+    setup(&pool).await?;
+    let north = open(&pool, "north", "reader")?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(id,family,scope,project,slug,title,body,trigger_spec) VALUES
+           (1,'project','house','demo','first','First','Old',NULL),
+           (2,'project','house','demo','second','Second','Old',NULL),
+           (3,'project','house','demo','live','Live','Current','{"stage":"build","tags":["stage-prove"]}'),
+           (4,'project','south','demo','private','Private','Old',NULL),
+           (5,'project','house','other','other','Other','Old',NULL);
+           UPDATE lessons SET authority_state='superseded', superseded_by=2 WHERE id IN (1,4,5);
+           UPDATE lessons SET authority_state='superseded', superseded_by=3 WHERE id=2"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let query = |ids: &[i64], stage: &str| json!({"action":"lessons_query","family":"project","ids":ids,"stage":stage,"limit":1});
+    for (request, origins) in [
+        (query(&[1], "build"), &[1_i64][..]),
+        (query(&[3, 2, 1, 1, 4, 5], "prove"), &[1, 2]),
+    ] {
+        let Reply::LessonsQuery { lessons, more } = send(&north, "north", request).await? else {
+            bail!("missing redirected lessons")
+        };
+        assert!(!more);
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(lessons[0].id.get(), 3);
+        assert_eq!(lessons[0].redirected_from, origins);
+    }
+
+    let wrong_stage = query(&[1], "ship");
+    let Reply::LessonsQuery { lessons, .. } = send(&north, "north", wrong_stage).await? else {
+        bail!("missing stage query")
+    };
+    assert!(lessons.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn rooms_edit_commons_lessons_but_delete_only_their_own(pool: PgPool) -> Result<()> {
     setup(&pool).await?;
     let north = open(&pool, "north", "reader")?;
@@ -385,6 +424,8 @@ async fn every_action_refuses_a_wrong_operator_and_a_retired_room(pool: PgPool) 
             json!({"action":"hallway_read","hallway":"bridge"}),
             json!({"action":"hallway_inbox"}),
             json!({"action":"hallway_knock_policy_set","from_room":"south","allow":true}),
+            json!({"action":"active_project"}),
+            json!({"action":"set_active_project","project":null}),
             json!({"action":"lessons_query","family":"coding"}),
             evaluate.clone(),
             json!({"action":"lesson_update","target":target,"patch":{"title":"Taken"}}),

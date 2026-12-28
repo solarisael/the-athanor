@@ -14,9 +14,12 @@ use protocol::commands::commons::{LessonFamily, LessonFire, LessonSurface, Patte
 pub async fn evaluate(
     ctx: &Context<'_>,
     session: &str,
-    project: Option<&Slug>,
-    inputs: &[LessonSurface],
+    groups: Vec<(Option<Slug>, &[LessonSurface])>,
 ) -> F<Reply> {
+    let active_project = groups
+        .last()
+        .and_then(|(project, _)| project.as_ref())
+        .map(|p| p.as_str().to_owned());
     let quiet: Option<String> = sqlx::query_scalar(
         "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='recall-mode'",
     )
@@ -26,26 +29,44 @@ pub async fn evaluate(
     .map_err(sql)?;
     if quiet.as_deref() == Some("quiet") {
         return Ok(Reply::LessonsEvaluate {
+            active_project,
+            stages: Vec::new(),
             fired: Vec::new(),
             ast_unavailable: 0,
         });
     }
-    let surfaces: Vec<_> = inputs.iter().map(surface).collect();
-    let report = firing::match_and_record(ctx.pool, &ctx.actor.room, session, project, &surfaces)
+    let mut fired = Vec::new();
+    let mut stages = Vec::new();
+    let mut misses = 0;
+    for (project, inputs) in groups {
+        let surfaces: Vec<_> = inputs.iter().map(surface).collect();
+        let report = firing::match_and_record(
+            ctx.pool,
+            &ctx.actor.room,
+            session,
+            project.as_ref(),
+            &surfaces,
+        )
         .await
         .map_err(failure)?;
-
-    let mut fired = report
-        .fired
-        .into_iter()
-        .map(recorded)
-        .collect::<F<Vec<_>>>()?;
-    let repeated = repeated_blocks(ctx, session, project, &surfaces, &fired).await?;
-    fired.extend(repeated);
-
+        misses += report.ast_unavailable.len();
+        for stage in firing::stages(&surfaces) {
+            if !stages.contains(&stage) {
+                stages.push(stage);
+            }
+        }
+        for hit in report.fired {
+            fired.push(recorded(hit)?);
+        }
+        // Previously reported blocks are excluded across the whole tool call.
+        let repeated = repeated_blocks(ctx, session, project.as_ref(), &surfaces, &fired).await?;
+        fired.extend(repeated);
+    }
     Ok(Reply::LessonsEvaluate {
+        active_project,
+        stages,
         fired,
-        ast_unavailable: u32::try_from(report.ast_unavailable.len()).map_err(storage)?,
+        ast_unavailable: u32::try_from(misses).map_err(storage)?,
     })
 }
 
@@ -105,7 +126,9 @@ fn first_match(lesson: &Lesson, surfaces: &[Surface<'_>]) -> F<Option<(PatternKi
                 Some((PatternKind::Regex, pattern.to_owned()))
             }
             Outcome::Hit(Match::Ast { pattern }) => Some((PatternKind::Ast, pattern.to_owned())),
-            Outcome::NoMatch | Outcome::AstUnavailable => None,
+            Outcome::NoMatch | Outcome::AstUnavailable | Outcome::Hit(Match::Surface { .. }) => {
+                None
+            }
         }))
 }
 
@@ -113,6 +136,7 @@ fn recorded(fire: Fire) -> F<LessonFire> {
     let kind = match fire.pattern_kind.as_str() {
         "regex" => PatternKind::Regex,
         "ast" => PatternKind::Ast,
+        "surface" => PatternKind::Surface,
         other => return Err(storage(other)),
     };
     view(fire.lesson, kind, fire.matched_pattern, fire.fires)
@@ -124,7 +148,10 @@ fn view(
     matched_pattern: String,
     fires: i64,
 ) -> F<LessonFire> {
-    let urgency = trigger(&lesson)?.urgency;
+    let urgency = match pattern_kind {
+        PatternKind::Surface => lessons::triggers::Urgency::Remind,
+        _ => trigger(&lesson)?.urgency,
+    };
     Ok(LessonFire {
         lesson_id: PositiveId::parse(lesson.id).map_err(storage)?,
         family: match lesson.family {
@@ -163,7 +190,7 @@ fn surface(wire: &LessonSurface) -> Surface<'_> {
         LessonSurface::Tool { name, path, text } => Surface::Tool {
             name: name.as_str(),
             path: path.as_ref().map(NonEmptyText::as_str),
-            text: text.as_str(),
+            text: text.as_ref().map_or("", NonEmptyText::as_str),
         },
     }
 }

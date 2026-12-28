@@ -1,10 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import type { HostClient } from "../core/src/client.ts";
+import { HostFailure, type HostClient } from "../core/src/client.ts";
 import type { DoorConfig } from "../core/src/env.ts";
 import { room as roomKey } from "../core/src/inputs.ts";
 import type { OrihonMirror } from "../core/src/mirrors.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
 import type { Pipeline } from "./pipeline.ts";
+import { projectSessionId } from "./project.ts";
 
 export const RECALL_MODES = ["auto", "conversation", "work", "mixed", "quiet"] as const;
 export type RecallMode = (typeof RECALL_MODES)[number];
@@ -53,6 +54,65 @@ async function setRecall(session: CommandSession, mode: RecallMode): Promise<Rec
   return reply.policy.requested_mode;
 }
 
+async function projectStatus(session: CommandSession, session_id?: string, choice?: string) {
+  const project = choice === "clear" || choice === "none" ? null : choice;
+  const reply = choice
+    ? await session.request("set_active_project", { session_id, project })
+    : await session.request("active_project", { session_id });
+  if (reply.type !== "commons" || reply.action !== "active_project") throw new Error("Unexpected project reply");
+
+  return reply;
+}
+
+function registerProjects(pi: ExtensionAPI, host: CommandHost) {
+  async function complete(typed: string) {
+    try {
+      const { projects } = await projectStatus(host.active());
+      return [...new Set([...projects, "clear", "none"])]
+        .filter(value => value.startsWith(typed))
+        .map(value => ({ value, label: value }));
+    } catch {
+      // No suggestions from a detached, offline or Vault House.
+      return null;
+    }
+  }
+
+  // OMP's TUI awaits completions, but its extension declaration still specifies a synchronous callback.
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+  const getArgumentCompletions = complete as unknown as Command["getArgumentCompletions"];
+  for (const word of ["magus", "project"]) {
+    pi.registerCommand(word, {
+      description: `${word === "magus" ? "Set Recall to work and " : ""}show, pin or clear the active project [project|clear|none]`,
+      getArgumentCompletions,
+      handler: async (args, ctx) => {
+        try {
+          const summary = await host.pipeline.run("Command", () => applyProject(host.active(), ctx, args.trim(), word === "magus"));
+          ctx.ui.notify(summary, "info");
+        } catch (error) {
+          ctx.ui.notify(`Athanor: ${error instanceof Error ? error.message : "Project unavailable"}`, "error");
+        }
+      },
+    });
+  }
+}
+
+async function applyProject(session: CommandSession, ctx: ExtensionContext, choice: string, work: boolean) {
+  if (choice && ctx.agent.kind === "sub") throw new Error("Only the primary agent can pin a project");
+
+  let project;
+  try {
+    const status = await projectStatus(session, projectSessionId(ctx), choice);
+    project = status.active_project ?? "none";
+  } catch (error) {
+    if (choice || !(error instanceof HostFailure) || error.failure.code !== "postgres_required") throw error;
+    project = "unavailable (Vault)";
+  }
+
+  // Refusing an invalid pin must leave Recall untouched.
+  const prefix = work ? `magus: Recall mode ${await setRecall(session, MODE_COMMANDS.magus)} · ` : "";
+  return `${prefix}Active project: ${project}`;
+}
+
 export function registerCommands(pi: ExtensionAPI, host: CommandHost) {
   pi.registerCommand("recall", {
     description: "Show this room's Recall mode, or set it to auto, conversation, work, mixed or quiet",
@@ -77,7 +137,9 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost) {
     },
   });
 
+  registerProjects(pi, host);
   for (const [word, mode] of Object.entries(MODE_COMMANDS)) {
+    if (word === "magus") continue;
     pi.registerCommand(word, {
       description: `Set this room's Recall mode to ${mode}`,
       handler: async (_args, ctx) => {

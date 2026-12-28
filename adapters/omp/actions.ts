@@ -2,7 +2,7 @@ import { dirname } from "node:path";
 import type { ToolCallEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { absolutePath, commandDirectory, namedPath } from "./project.ts";
 
-/** New text that a tool call is about to write or run. */
+/** A file contact (possibly read-only) or the text a tool is about to run. */
 export type Action = { text: string } & (
   /** The project search starts at the directory. A URL has none. */
   | { named: true; path: string; directory?: string }
@@ -14,6 +14,15 @@ export function plannedActions(event: Pick<ToolCallEvent, "toolName" | "input">,
   const input = event.input as Record<string, unknown>;
 
   switch (event.toolName) {
+    case "read": {
+      const path = namedPath(input);
+      if (!path || /^(?!ssh:)[a-z][a-z0-9+.-]+:\/\//i.test(path)) return [];
+
+      // Strip OMP's trailing line selectors, not a port or a colon in the directory.
+      const file = path.replace(/(?::(?:raw|(?:-?\d+|\d+[-+]\d*)(?:,(?:-?\d+|\d+[-+]\d*))*))+$/i, "");
+
+      return [fileAction(file, "", cwd)];
+    }
     case "write": return [fileAction(namedPath(input), textOf(input.content), cwd)];
     case "edit": return editActions(input, cwd);
     case "ast_edit": {
@@ -33,7 +42,11 @@ export function plannedActions(event: Pick<ToolCallEvent, "toolName" | "input">,
         : { text: command, named: false, path: directoryPath(cwd) }];
     }
     case "eval": return [{ text: textOf(input.code), named: false, path: directoryPath(cwd) }];
-    default: return [];
+    default:
+      if (/^(?:browser|playwright|mcp__playwright__)[a-z0-9_-]*$/.test(event.toolName) && event.toolName.length <= 64) {
+        return [{ text: "", named: false, path: directoryPath(cwd) }];
+      }
+      return [];
   }
 }
 

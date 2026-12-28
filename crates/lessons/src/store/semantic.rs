@@ -119,46 +119,102 @@ pub async fn turn_lessons(
         None => Hits::default(),
     };
 
-    // Natural prompts aren't search expressions: match any stem, not every filler word.
-    // One row per lesson, even when both retrieval methods and a shared tag agree.
+    let query = request.query.as_str();
+    let languages: Vec<_> = if request.familiar.is_some() {
+        query
+            .split(|c: char| !c.is_alphanumeric() && c != '.')
+            .filter(|word| word.contains('.'))
+            .flat_map(|word| crate::triggers::language_keys(word.trim_end_matches('.')))
+            .copied()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // Don't turn routing tags into lexical hits. In particular, a shared role
+    // or a broad stage alone cannot make every landmine relevant to this task.
     sqlx::query_as(
         "WITH prompt AS (
              SELECT websearch_to_tsquery('english',
-                 regexp_replace($3, '[^[:alnum:]]+', ' OR ', 'g')) AS wanted
-         ), ranked AS (
-             SELECT l.id,
-                    CASE WHEN NOT $4 THEN 0
-                         WHEN l.family='project' THEN 1
-                         WHEN l.trigger_spec->'tags' ? 'familiar-role:shared' THEN 0
-                         ELSE 2 END AS lane,
+                        regexp_replace($3, '[^[:alnum:]]+', ' OR ', 'g')) AS wanted,
+                    ARRAY(SELECT topic FROM regexp_split_to_table(lower($3), '[^[:alnum:]-]+') AS t(topic)
+                       WHERE topic !~ '^(type-|stage-|specialty-|ttsr-approved$)') || $10::text[] AS topics
+         ), scored AS MATERIALIZED (
+             SELECT l.id, l.family, coalesce(l.trigger_spec->'tags', '[]') AS tags,
+                    l.trigger_spec->>'stage' AS stage,
+                    coalesce(l.trigger_spec->'trigger'->'language_keys', '[]') AS languages,
                     coalesce(hit.score, 0) +
                     CASE WHEN $4 OR cardinality($5)=0 THEN ts_rank(
                         setweight(to_tsvector('english', concat_ws(' ', l.title, l.rule,
-                            l.slug, l.trigger_spec->>'tags')), 'A') ||
+                            l.slug, CASE WHEN NOT $4 THEN l.trigger_spec->>'tags' END)), 'A') ||
                         to_tsvector('english', l.body), prompt.wanted)
                     ELSE 0 END AS score
              FROM lessons l LEFT JOIN unnest($5::bigint[], $6::float8[]) AS hit(id, score) USING(id)
              CROSS JOIN prompt
              WHERE l.scope IN ('house',$1) AND l.authority_state='active'
                AND (l.project=$2 OR (l.family<>'project' AND l.project IS NULL))
-               AND (NOT $4 OR l.family IN ('coding','project'))
-         ), selected AS (
-             SELECT id, lane, row_number() OVER (PARTITION BY lane ORDER BY score DESC, id) AS slot
-             FROM ranked WHERE score > 0 OR ($4 AND lane IN (0,1))
-             ORDER BY slot, lane LIMIT CASE WHEN $4 THEN 48 ELSE 3 END
+               AND octet_length(l.title) <= $7
+         ), matched AS (
+             SELECT s.*,
+                    tags ? ('specialty-' || $8::text) OR tags ? ('familiar-role:' || $8) AS specialty,
+                    stage=$9::text OR tags ? ('stage-' || $9) AS at_stage,
+                    $4 AND (tags ?| topics OR languages ?| topics) AS topical
+             FROM scored s CROSS JOIN prompt
+         ), candidates AS (
+             SELECT id, score, topical,
+                    CASE WHEN NOT $4 THEN 'primary'
+                         WHEN tags ? 'type-landmine' THEN 'landmine'
+                         WHEN specialty THEN 'specialty'
+                         WHEN family='project' THEN 'project'
+                         WHEN tags ? 'familiar-role:shared' THEN 'shared'
+                         WHEN at_stage THEN 'stage'
+                         ELSE 'task' END AS lane,
+                    CASE WHEN NOT $4 OR tags ? 'type-domain-trap' THEN 0
+                         WHEN tags ? 'type-taste' THEN 2
+                         WHEN tags ? 'type-workflow' THEN 1
+                         ELSE 0 END AS kind
+             FROM matched
+             WHERE CASE
+                 WHEN NOT $4 THEN CASE WHEN $9 IS NULL THEN score>0 ELSE at_stage END
+                 WHEN family NOT IN ('coding','project') AND specialty IS NOT TRUE THEN false
+                 WHEN tags ? 'type-landmine' THEN topical OR (
+                     (score>0 OR family='project') AND languages='[]' AND NOT EXISTS (
+                         SELECT FROM jsonb_array_elements_text(tags) AS t(tag)
+                         WHERE tag !~ '^(type-|stage-|specialty-|familiar-role:|ttsr-approved$)'
+                     ))
+                 ELSE topical OR score>0 OR family='project' OR specialty OR at_stage
+                      OR tags ? 'familiar-role:shared'
+             END
+         ), ranked AS (
+             -- The first specialty slot favors a two-line stance over longer guidance.
+             SELECT c.*, bool_or(lane='landmine') OVER () AS has_hazard,
+                    row_number() OVER (PARTITION BY lane ORDER BY
+                        CASE WHEN lane='specialty' THEN l.body ~ '^[^\\n]+\\n[^\\n]+$' END DESC,
+                        kind, topical DESC, score DESC, c.id) AS slot
+             FROM candidates c JOIN lessons l USING(id)
          )
-         SELECT l.id, left(l.title,240) AS title, l.rule,
+         SELECT l.id, l.title, l.rule,
                 CASE WHEN $4 AND octet_length(l.body) <= $7 THEN l.body END AS body,
-                slot=1 AS first_in_group
-         FROM selected JOIN lessons l USING(id) ORDER BY slot, lane",
+                -- A general worker still gets a task card among unrelated project rows,
+                -- even when its only match is a workflow.
+                lane='landmine' OR (slot=1 AND (
+                    lane<>'task' OR kind=0 OR ($8 IS NULL AND NOT has_hazard)
+                )) AS first_in_group
+         FROM ranked JOIN lessons l USING(id)
+         ORDER BY lane='landmine' DESC, first_in_group DESC,
+                  (lane='specialty' AND slot=1) DESC, kind, slot, lane
+         LIMIT CASE WHEN $4 THEN 8 ELSE 3 END",
     )
     .bind(room.as_str())
     .bind(project.map(Slug::as_str))
-    .bind(request.query.as_str())
+    .bind(query)
     .bind(request.familiar.is_some())
     .bind(hits.ids)
     .bind(hits.scores)
     .bind(i32::from(request.max_bytes.get()))
+    .bind(request.specialty.as_ref().map(|specialty| specialty.as_str()))
+    .bind(request.stage.as_ref().map(hearth_ids::WorkStage::as_str))
+    .bind(languages)
     .fetch_all(db)
     .await
 }

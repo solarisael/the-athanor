@@ -71,7 +71,7 @@ If the endpoint fails, Recall falls back to words and `remember` still saves the
 
 The main agent's context holds up to five Recall hits and up to four excerpts from the Orihon archive. OMP searches with the first 512 characters of the prompt. Short replies such as "ok" or "thanks" do not search. Call `recall` yourself when an answer depends on older facts.
 
-`prepare_context` accepts optional `familiar`, `project` and `opening` fields. With `familiar`, it returns lessons and never personal memories or past turns.
+Pass `session_id` on each `prepare_context` call for [project continuity](LESSONS.md#select-a-project). `project` identifies the repository. `stage` selects a work step. With `familiar`, the Host returns lessons and the worker's own notes, never personal memories or past turns. `specialty` adds role guidance without changing the worker's identity.
 
 `opening` names the harness and session that is starting. With room in the budget, the reply ends with `## Picked up from other sessions`. The House looks back up to 256 pages for at most six attributed turns from the last 24 hours, newer than the latest paper boat. It stops at this session's first eligible turn on the way back. A late arrival can appear even if it was said earlier. A large import can put a live turn beyond the scan. The excerpts use at most half of `max_bytes`, with the largest share for the newest turn.
 

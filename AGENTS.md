@@ -14,27 +14,11 @@ The policy Sol follows, so that you do not propose something else:
 - A follow-up never takes an `-rc` suffix. `0.9.x-rc1` sorts *before* `0.9.x` in semver and reads as a downgrade.
 - "Current source version" claims in docs track the release train, not each hotfix.
 
-## Lesson queries: execute at each stage
+## Lesson queries
 
-The `lessons/` folder holds one query file for each stage of the work.
-Each line is a complete argument object for the `lessons` tool.
+Use the live [House lessons](docs/LESSONS.md). At session start, read the project index and map. If the Host has no project selection, use `/magus the-athanor` or query `lessons` with `family: project` and `project: the-athanor`.
 
-| File | Run it |
-|---|---|
-| `lessons/start.jsonl` | at the start of each session, before you read code |
-| `lessons/plan.jsonl` | before the first edit or fanout |
-| `lessons/build.jsonl` | before you write code |
-| `lessons/prove.jsonl` | before you write a test or report work as done |
-| `lessons/ship.jsonl` | before a commit, push, pull request, issue, or deploy |
-
-1. Submit every line of the file unchanged, once per task.
-2. Check each reply against the line that produced it. `more` must be `false`, and the returned IDs must be exactly the requested IDs.
-3. Read every returned body before you start that stage.
-4. Give workers the complete bodies of their stages, inline or through a shared packet. Bare IDs are not enough.
-
-A reply does not name its family. The `family` in the query is the only record of it, so keep each reply with its query and cite a lesson as family plus ID.
-Stop on a failure, invalid JSON, a missing or extra ID, or an incomplete body. Do not shrink the query to make it pass.
-[House Lessons](docs/LESSONS.md) explains how to recover a cut page and holds the full query contract.
+Identify the current step: `start`, `plan`, `build`, `prove` or `ship`. Read the relevant cards before acting. Use `stage` to narrow a manual query and follow `more` until the page set is complete. Give workers the applicable bodies, not bare IDs. Do not keep a local ID manifest.
 
 PostgreSQL owns the lesson bodies.
 Apply each lesson when its trigger matches the task. Retrieval does not activate parked projects or authorize additional work.

@@ -51,6 +51,9 @@ pub struct Lesson {
     pub rule: Option<String>,
     pub authority_state: String,
     pub superseded_by: Option<i64>,
+    /// Requested legacy IDs, populated only by search.
+    #[sqlx(default)]
+    pub redirected_from: Vec<i64>,
     pub id: i64,
     pub family: Family,
     pub scope: String,
@@ -224,7 +227,11 @@ pub async fn update<'db>(
     }
 
     let trigger = patch.trigger.clone().map(TriggerSpec::from);
-    let armed = trigger.as_ref().filter(|spec| !spec.is_empty());
+    // Only the empty patch disarms. Validate scoped reminders and refuse
+    // conditionless blocks instead of silently removing the previous policy.
+    let armed = trigger
+        .as_ref()
+        .filter(|spec| **spec != TriggerSpec::default());
 
     armed
         .map(TriggerSpec::compile)

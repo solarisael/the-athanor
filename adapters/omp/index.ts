@@ -7,6 +7,7 @@ import { registerCommands } from "./commands.ts";
 import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
 import { execution, Session } from "./session.ts";
+import { discoverSkills, type SkillHints } from "./skills.ts";
 import { StructureGuard } from "./structure.ts";
 import { TaskBook } from "./task-book.ts";
 import { finalAnswer, showStatus } from "./transcript.ts";
@@ -17,6 +18,7 @@ const orihonChoices: readonly string[] = ["status", ...orihonMode.options];
 export default function athanor(pi: ExtensionAPI) {
   const pipeline = new Pipeline();
   let session: Session | undefined;
+  let skills: SkillHints;
   let structure: StructureGuard;
   let detached = false;
   let knownRooms: string[] = [];
@@ -64,6 +66,8 @@ export default function athanor(pi: ExtensionAPI) {
     current.startedAt = new Date().toISOString();
     structure = new StructureGuard();
     current.restoreLessons(ctx);
+    skills = undefined;
+    skills = await discoverSkills(ctx, pi);
     current.fold = undefined;
     current.context = { state: "Idle" };
     showStatus(ctx, current.context);
@@ -145,13 +149,13 @@ export default function athanor(pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     if (tools.some(tool => tool.name === event.toolName)) {
       await hook("ToolCall", ctx, () => { active().calls++; });
-      return;
+      if (!skills) return;
     }
 
     // OMP blocks a call whose hook times out, so the guard must not wait behind slow House requests.
     const current = session;
 
-    return current?.guard(ctx).tool(event, ctx, current.request.bind(current), current.config.token);
+    return current?.guard(ctx).tool(event, ctx, current.request.bind(current), current.config.token, skills);
   });
 
   pi.on("tool_result", (event, ctx) => session?.guards.get(execution(ctx))?.result(event));

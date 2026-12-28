@@ -15,6 +15,7 @@ function harness() {
   const sessionManager = SessionManager.inMemory("/tmp");
   const ctx = {
     cwd: "/tmp",
+    skills: [],
     agent: { kind: "main" as const },
     sessionManager,
     ui: {
@@ -64,6 +65,8 @@ function harness() {
     notices,
     fire,
     cmd,
+    commands,
+    ctx,
     async call(name: string, raw: unknown) {
       const exec = tools.get(name);
       if (!exec) throw new Error(`Missing tool ${name}`);
@@ -71,6 +74,42 @@ function harness() {
     },
   };
 }
+
+test.skipIf(SANDBOX_MODE !== "postgres")("project completions, pins and work mode follow the live House and current session", async () => {
+  const omp = harness();
+  const project = "door-inlet";
+  const complete = () => omp.commands.get("magus")?.getArgumentCompletions?.("door-in");
+  const status = () => omp.call("active_project", { session_id: "not-our-session" });
+  await omp.fire("session_start");
+  try {
+    expect(await complete()).not.toContainEqual(expect.objectContaining({ value: project }));
+    await omp.call("remember", {
+      kind: "lesson", family: "project", project, slug: "marks", title: "Watch the inlet", body: "Check the markers.",
+    });
+    expect(await complete()).toContainEqual(expect.objectContaining({ value: project }));
+    await omp.cmd("bard");
+    await omp.cmd("project", project);
+    expect((await status()).active_project).toBe(project);
+    await omp.commands.get("magus")!.handler("missing-project", omp.ctx);
+    expect(omp.notices.at(-1)?.level).toBe("error");
+    expect((await omp.call("recall_policy", {})).policy.requested_mode).toBe("conversation");
+    await omp.cmd("magus");
+    expect(omp.notices.at(-1)?.message).toContain(project);
+    expect((await omp.call("recall_policy", {})).policy.requested_mode).toBe("work");
+    const frame = await omp.fire("before_agent_start", { prompt: "Inspect the markers" });
+    expect(frame.message.content).toContain("Watch the inlet");
+    await omp.cmd("magus", "clear");
+    expect((await status()).active_project).toBeNull();
+    await omp.cmd("magus", project);
+    await omp.cmd("project");
+    expect(omp.notices.at(-1)?.message).toContain(project);
+    await omp.cmd("project", "none");
+    expect((await status()).active_project).toBeNull();
+  } finally {
+    await omp.cmd("warrior");
+    await omp.fire("session_shutdown");
+  }
+});
 
 test("recall mode RPG commands, /recall, /insula, and /spirit work cleanly", async () => {
   const omp = harness();

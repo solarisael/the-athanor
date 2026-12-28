@@ -206,12 +206,17 @@ impl PgHouse {
         request: &protocol::commands::PrepareContext,
     ) -> F<String> {
         let actor = &self.actor()?;
-        let profile = dispatch_library::recall_profile(&self.pool, actor).await?;
-        let opening =
+        let mut profile = dispatch_library::recall_profile(&self.pool, actor).await?;
+        let mut opening =
             dispatch_library::prepare::opening(&self.pool, actor, request, &profile).await?;
+        let mut jev = self.jev_client.as_deref().map(JevClient::turn);
+        dispatch_library::prepare::intent(request, &mut profile);
+        let index =
+            project_context::prepare(&self.pool, actor, &mut opening.rest, &mut profile, &mut jev)
+                .await?;
+        opening.reserve_index(index);
         let request = &opening.rest;
         let query = &request.query;
-        let jev = self.jev_client.as_deref().map(JevClient::turn);
         let context = dispatch_library::prepare::context(
             &actor.room,
             request,

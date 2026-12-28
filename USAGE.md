@@ -211,7 +211,7 @@ If it says "Outcome unknown", check the record before you send again.
 
 ## Use MCP or Antigravity
 
-The [MCP server](adapters/house-mcp/src/server.ts) offers 59 of the 67 House tools.
+The [MCP server](adapters/house-mcp/src/server.ts) offers the tools marked for MCP in the catalog.
 It adds no context automatically, so ask for `wake` and `recall`.
 
 The [Antigravity hooks](adapters/antigravity/src/hook.ts) add context when a session starts and before the first model call of a turn. When a turn stops, they save it to Orihon if the room records.
@@ -219,7 +219,7 @@ Antigravity uses the same MCP server for tools. Its hooks do not fold the prompt
 
 ## Tools
 
-The [catalog](adapters/core/src/catalog.ts) defines every tool. OMP registers all 72.
+The [catalog](adapters/core/src/catalog.ts) defines every tool. OMP registers the tools marked for OMP.
 Tools marked with an asterisk are not in MCP.
 
 | Area | Tools |
@@ -227,7 +227,7 @@ Tools marked with an asterisk are not in MCP.
 | Memory | `recall`, `remember`, `amend_memory`, `thread_memories`, `unthread_memories` |
 | Continuity | `wake`, `sleep`, `anamnesis`, `anamnesis_write` |
 | Canon and design | `canon_read`, `canon_write`, `design_doc`, `design_doc_write` |
-| Lessons | `lessons`, `update_lesson`, `delete_lesson`, `lessons_evaluate`*, `structural_check`* |
+| Lessons | `active_project`, `set_active_project`, `lessons`, `update_lesson`, `delete_lesson`, `lessons_evaluate`, `structural_check`* |
 | Room | `room_state`, `set_room_state`, `recall_policy`, `set_recall_policy`, `prepare_context`, `chat_say`, `spirit_step`* |
 | Workers | `familiar_status`, `spellbook_write`, `worker_notebook_append`, `worker_notebook_read`, `familiar_continuity_read`, `familiar_continuity_write`, `familiar_continuity_prune`, `worker_step`* |
 | Orihon | `orihon`, `orihon_mode`, `task_orihon_sweep`, `orihon_status`*, `orihon_record`*, `orihon_fold_view`* |

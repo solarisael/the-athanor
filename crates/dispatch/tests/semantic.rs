@@ -957,6 +957,7 @@ async fn retired_lessons_keep_history_without_search_cards_or_blocks(pool: PgPoo
     }
     for filters in [
         json!({}),
+        json!({"ids":[old,new]}),
         json!({"query":"fruit"}),
         json!({"query":DISTANT}),
     ] {
@@ -968,7 +969,8 @@ async fn retired_lessons_keep_history_without_search_cards_or_blocks(pool: PgPoo
             .contains("## Relevant lessons")
     );
     let history = search(&north, json!({"include_inactive":true})).await?;
-    assert_eq!(history, search(&north, json!({"ids":[old,new]})).await?);
+    let exact = json!({"ids":[old,new],"include_inactive":true});
+    assert_eq!(history, search(&north, exact).await?);
     assert_eq!(history.len(), 2);
     let prior = serde_json::to_value(&history[0])?;
     assert_eq!(prior["id"], old);

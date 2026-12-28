@@ -2,6 +2,8 @@ import { z } from "zod/v4";
 
 const kebab = z.string().regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
 export const slug = kebab.max(128);
+export const specialty = z.union([slug, z.literal("3d")]);
+export const workStage = z.enum(["start", "plan", "build", "prove", "ship"]);
 export const room = kebab.max(64).refine(key => key !== "house" && key !== "all", "Reserved room key");
 export const commonsOrRoom = z.union([z.literal("house"), room]);
 export const operator = z.string().max(64).regex(/^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/);

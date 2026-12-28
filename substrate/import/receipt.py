@@ -125,6 +125,7 @@ require(not missing, f'fixture omitted table families: {missing}')
 require(imported.get('worker_notebooks') == fingerprint([]), 'missing or populated worker_notebooks')
 # v0.7 has memory vectors only. Lesson vectors must be built from the installed text.
 require(imported.get('lesson_embeddings') == fingerprint([]), 'missing or populated lesson_embeddings')
+require(imported.get('lesson_projects') == fingerprint([]), 'legacy sessions must not pin a project')
 watermarks = verify_watermarks(receipt['sequences'])
 floors = {'anamnesis': 9402, 'anamnesis_reps': 9501, 'memory_threads': 9602,
           'memory_thread_members': 8222, 'memory_thread_refs': 8304}

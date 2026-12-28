@@ -65,11 +65,25 @@ CREATE TABLE IF NOT EXISTS lesson_trigger_events (
     surface text NOT NULL CHECK (surface IN ('tool', 'prose')),
     tool_name text,
     path text,
-    pattern_kind text NOT NULL CHECK (pattern_kind IN ('regex', 'ast')),
+    pattern_kind text NOT NULL,
     matched_pattern text NOT NULL,
     urgency text NOT NULL CHECK (urgency IN ('block', 'remind'))
 );
 
+ALTER TABLE lesson_trigger_events
+    DROP CONSTRAINT IF EXISTS lesson_trigger_events_pattern_kind_check,
+    ADD CONSTRAINT lesson_trigger_events_pattern_kind_check
+        CHECK (pattern_kind IN ('regex','ast') OR (pattern_kind='surface' AND urgency='remind'));
+
+-- The empty session is the room default. A cleared session shadows that default.
+CREATE TABLE IF NOT EXISTS lesson_projects (
+    room text NOT NULL REFERENCES spirits(room),
+    session_id text NOT NULL,
+    project text,
+    pinned boolean NOT NULL DEFAULT false,
+    shown boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (room, session_id)
+);
 -- Replace the original cascading FK on an existing ledger.
 ALTER TABLE lesson_trigger_events
     DROP CONSTRAINT IF EXISTS lesson_trigger_events_lesson_id_fkey,

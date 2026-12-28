@@ -34,6 +34,12 @@ impl Opening {
         }
     }
 
+    pub fn reserve_index(&mut self, index: String) {
+        let remaining = usize::from(self.rest.max_bytes.get()) - index.len();
+        self.rest.max_bytes = NonZeroU16::new(remaining as u16).unwrap_or(self.rest.max_bytes);
+        self.section.insert_str(0, &index);
+    }
+
     pub fn finish(self, context: String) -> String {
         context + &self.section
     }
@@ -80,11 +86,19 @@ pub async fn vault_opening(
     Ok(Opening::new(request, turns))
 }
 
+pub fn intent(request: &PrepareContext, profile: &mut RecallProfile) {
+    if let (None, None) = (&request.familiar, profile.requested)
+        && (request.stage.is_some() || task_request(request.query.as_str()))
+    {
+        profile.intent = Intent::TechnicalProject;
+    }
+}
+
 pub async fn context<'a, 'j, FL, FR, FP>(
     room: &RoomKey,
     request: &'a PrepareContext,
-    mut profile: RecallProfile,
-    mut jev: Option<TurnJudge<'j>>,
+    profile: RecallProfile,
+    jev: Option<TurnJudge<'j>>,
     familiar: impl FnOnce(&'a str) -> FL,
     recall: impl FnOnce(NonZeroU16, Mode, Option<TurnJudge<'j>>) -> FR,
     past: impl FnOnce(()) -> FP,
@@ -102,10 +116,6 @@ where
     }
 
     let query = request.query.as_str();
-    if profile.requested.is_none() && task_request(query) {
-        profile.intent = Intent::TechnicalProject;
-    }
-    jev_client::apply_mode(&mut jev, &mut profile, query).await;
     let plan = profile.plan(query);
     let bound = u16::try_from(plan.limit()).map_err(storage)?;
     let ((hits, cards), turns) = match NonZeroU16::new(bound) {
@@ -188,8 +198,9 @@ fn task_request(query: &str) -> bool {
 
 fn code_reference(token: &str) -> bool {
     const EXTENSIONS: &[&str] = &[
-        "c", "cpp", "cs", "css", "go", "h", "html", "java", "js", "json", "jsx", "md", "mjs", "py",
-        "rb", "rs", "sh", "sql", "toml", "ts", "tsx", "yaml", "yml",
+        "astro", "svelte", "jsonc", "kdl", "prisma", "c", "cpp", "cs", "css", "go", "h", "html",
+        "java", "js", "json", "jsx", "md", "mjs", "py", "rb", "rs", "sh", "sql", "toml", "ts",
+        "tsx", "yaml", "yml",
     ];
     let token = token.trim_matches(['`', '"', '\'', ',', '.', '?', '!']);
 

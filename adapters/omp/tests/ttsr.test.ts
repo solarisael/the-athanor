@@ -11,7 +11,7 @@ import type { ServerResponse } from "../../core/src/wire.ts";
 import { LessonGuard } from "../ttsr.ts";
 
 type Evaluation = Extract<ServerResponse, { action: "lessons_evaluate" }>;
-type Sent = { project?: string; surfaces: { surface: string; name?: string; path?: string; text: string }[] };
+type Sent = { project?: string; surfaces: { surface: string; name?: string; path?: string; text?: string }[] };
 type Answer = Evaluation | Error | "hang";
 
 const token = "0123456789abcdef-house-token";
@@ -36,7 +36,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function fires(...lessons: [id: number, urgency: "block" | "remind"][]): Evaluation {
   return {
-    type: "commons", action: "lessons_evaluate", ast_unavailable: 0,
+    type: "commons", action: "lessons_evaluate", ast_unavailable: 0, active_project: null, stages: [],
     fired: lessons.map(([lesson_id, urgency]) => ({
       lesson_id, urgency, family: "coding", title: `Title ${lesson_id}`, body: `Body ${lesson_id}`,
       pattern_kind: "regex", matched_pattern: "x", fires: 1,
@@ -46,15 +46,15 @@ function fires(...lessons: [id: number, urgency: "block" | "remind"][]): Evaluat
 
 /** One OMP session in the room. The Host gives the listed answers in order, then finds nothing. */
 function open(answers: Answer[] = [], timeoutMs?: number) {
-  const guard = new LessonGuard(undefined, timeoutMs);
+  const guard = new LessonGuard(timeoutMs);
   const sent: Sent[] = [];
   const notices: string[] = [];
   const ctx = {
     cwd: room,
+    agent: { kind: "main", id: "Main", name: "main", depth: 0 },
     sessionManager: SessionManager.inMemory(room),
     ui: { notify: (message: string) => { notices.push(message); } },
   };
-  // The guard uses only these three members.
   const context = ctx as unknown as ExtensionContext;
 
   async function request(name: string, raw: unknown): Promise<ServerResponse> {
@@ -114,7 +114,6 @@ describe("an edit sends only its new text, under each file it changes", () => {
     }, { "a.ts": "one", "b.ts": "two\nthree" }],
     ["plain text as a diff", { path: "a.ts", diff: "one\ntwo" }, { "a.ts": "one\ntwo" }],
     ["plain text as a patch", { path: "a.ts", input: "one\ntwo" }, { "a.ts": "one\ntwo" }],
-    ["a diff that only removes", { path: "a.ts", diff: "-OLD" }, {}],
   ];
 
   test.each(formats)("%s", async (_, input, files) => {
@@ -169,7 +168,20 @@ test("an AST rewrite checks replacements in each named repository, not the searc
   ]);
 });
 
-test("a call that names no place follows the last one touched, not the session directory", async () => {
+test("path-only contacts omit content, including the text being removed", async () => {
+  const omp = open();
+  await omp.call("edit", { path: "a.ts", diff: "-OLD" });
+  await omp.call("read", { path: "ssh://tower:2222/code/reef/grid.sql:raw:2-3,5" });
+  await omp.call("write", { path: "b.rs", content: "" });
+
+  expect(omp.sent.flatMap(({ surfaces }) => surfaces)).toEqual([
+    { surface: "tool", name: "edit", path: join(room, "a.ts") },
+    { surface: "tool", name: "read", path: "ssh://tower:2222/code/reef/grid.sql" },
+    { surface: "tool", name: "write", path: join(room, "b.rs") },
+  ]);
+});
+
+test("the Host gets the starting project and later explicit paths, not a stale project after SSH", async () => {
   const omp = open();
   omp.ctx.cwd = shoal;
   await omp.call("bash", { command: "ls" });
@@ -186,10 +198,10 @@ test("a call that names no place follows the last one touched, not the session d
   expect(omp.sent.map(({ project, surfaces: [{ path }] }) => [project, path])).toEqual([
     ["shoal", `${shoal}/`],
     ["reef", `${reef}/a.ts`],
-    ["reef", `${shoal}/`],
-    ["reef", `${reef}/a.ts`],
+    [undefined, `${shoal}/`],
+    [undefined, `${reef}/a.ts`],
     [undefined, "ssh://tower/shoal/a.ts"],
-    ["reef", undefined],
+    [undefined, undefined],
     [undefined, `${room}/`],
     [undefined, undefined],
     ["shoal", undefined],
@@ -208,7 +220,7 @@ test("text beyond the wire limits still arrives whole", async () => {
 
   // The schema trims the newline at each piece boundary.
   expect(linePieces.map(({ text }) => text).join("\n")).toBe(lines);
-  expect(first.text + second.text).toBe(oneLine);
+  expect([first.text, second.text].join("")).toBe(oneLine);
   expect(odd.text).toBe("tab\tbell\ufffd half \ufffd");
   expect(odd.path).toEndWith("deep/a.wgsl");
 });

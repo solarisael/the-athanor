@@ -141,12 +141,15 @@ test("familiar roles are lesson tags, not general-purpose slugs", () => {
 });
 
 test("prepared context accepts a familiar and project without widening slugs or room authority", () => {
-    const args = { query: "torch", max_bytes: 8192, familiar: "Scout One", project: "door-reef" };
+    const args = { query: "torch", max_bytes: 8192, familiar: "Scout One", project: "door-reef", session_id: "s", specialty: "3d", stage: "prove" } as const;
     const command = { type: "prepare_context", ...args } as const;
 
     expect(parseTool("prepare_context", args)).toEqual(command);
     expect(clientCommand.parse(command)).toEqual(command);
-    for (const change of [{ familiar: "" }, { familiar: "x".repeat(129) }, { project: "familiar-role:shared" }, { room: "garden" }]) {
+    for (const change of [
+        { familiar: "" }, { familiar: "x".repeat(129) }, { project: "familiar-role:shared" }, { room: "garden" },
+        { session_id: "x".repeat(129) }, { project: "3d" }, { specialty: "a b" }, { stage: "mix" },
+    ]) {
         expect(() => parseTool("prepare_context", { ...args, ...change })).toThrow();
     }
 });
@@ -236,6 +239,10 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["orihon_fold_view", { tail_units: 65_536 }],
         ["structural_check", { function_lines: 0 }],
         ["structural_check", { file_lines: 65_536 }],
+        ["active_project", { session_id: "" }],
+        ["set_active_project", { project: undefined }],
+        ["lessons_evaluate", { project_session_id: "" }],
+        ["lessons_evaluate", { surfaces: [{ surface: "tool", name: "read", path: null }] }],
         ["lessons_evaluate", { session_id: "x".repeat(129) }],
         ["lessons_evaluate", { project: "The Harbour" }],
         ["lessons_evaluate", { surfaces: [] }],
@@ -269,12 +276,13 @@ test("an Orihon search, an even fold budget and a full batch without paths or a 
 });
 
 test("OMP gets the whole catalog, MCP excludes harness controls and Antigravity gets only context", () => {
+    const context = new Set(["recall", "prepare_context", "active_project", "set_active_project", "lessons_evaluate"]);
     const ompOnly = new Set([
-        "lessons_evaluate", "orihon_fold_view", "orihon_record", "orihon_status",
+        "orihon_fold_view", "orihon_record", "orihon_status",
         "restart_request", "restart_transition", "spirit_step", "structural_check", "worker_step",
     ]);
     for (const { name, surfaces } of catalog) {
-        expect(surfaces, name).toEqual({ omp: true, mcp: !ompOnly.has(name), antigravity: name === "recall" || name === "prepare_context" });
+        expect(surfaces, name).toEqual({ omp: true, mcp: !ompOnly.has(name), antigravity: context.has(name) });
     }
 });
 

@@ -111,12 +111,12 @@ test("lesson reads and edits require the rule and authority fields even when nul
     ];
 
     for (const row of [lesson, { ...lesson, rule: "Tie up.", authority_state: "superseded", superseded_by: 2 },
-        { ...lesson, authority_state: "archived" }]) {
+        { ...lesson, authority_state: "archived" }, { ...lesson, redirected_from: [2, 3] }]) {
         for (const reply of replies(row)) expect(serverResponse.parse(reply) as object).toEqual(reply);
     }
     for (const change of [
         { rule: undefined }, { rule: 3 }, { authority_state: undefined }, { authority_state: "retired" },
-        { superseded_by: undefined }, { superseded_by: 0 }, { superseded_by: 1.5 }, { archive: true },
+        { superseded_by: undefined }, { superseded_by: 0 }, { superseded_by: 1.5 }, { archive: true }, { redirected_from: [0] },
     ]) {
         for (const reply of replies({ ...lesson, ...change })) expect(serverResponse.safeParse(reply).success).toBe(false);
     }
@@ -142,7 +142,9 @@ test("Orihon and lesson evaluation replies refuse unknown states and stray field
         lesson_id: 4, family: "project", title: "Moor", body: "Tie up first.", urgency: "block",
         pattern_kind: "regex", matched_pattern: "tide", fires: 1,
     } as const;
-    const evaluated = { type: "commons", action: "lessons_evaluate", fired: [fire], ast_unavailable: 0 } as const;
+    const evaluated = {
+        type: "commons", action: "lessons_evaluate", fired: [fire], ast_unavailable: 0, active_project: null, stages: ["ship"],
+    } as const;
 
     for (const reply of [record, replayed, status, view, evaluated, wake]) {
         expect(serverResponse.parse(reply) as object).toEqual(reply);
@@ -158,6 +160,7 @@ test("Orihon and lesson evaluation replies refuse unknown states and stray field
         { ...view, view_mode: "folded" }, { ...view, folded_spans: [{ ...span, text: "both" }] },
         { ...view, tail: [{ seq: 2, text: "two" }] },
         { ...evaluated, type: "research" }, { ...evaluated, ast_unavailable: [[4, 0]] },
+        { ...evaluated, active_project: undefined }, { ...evaluated, stages: ["deploy"] },
         ...[{ urgency: "warn" }, { pattern_kind: "glob" }, { lesson_id: 0 }, { surface_index: 0 }]
             .map(change => ({ ...evaluated, fired: [{ ...fire, ...change }] })),
     ]) expect(serverResponse.safeParse(invalid).success, JSON.stringify(invalid)).toBe(false);

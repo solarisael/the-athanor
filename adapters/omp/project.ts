@@ -1,7 +1,44 @@
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { slug } from "../core/src/inputs.ts";
+import { slug, specialty, workStage } from "../core/src/inputs.ts";
+import { boundedSessionId } from "../core/src/turns.ts";
+
+export function lessonSessionId(ctx: ExtensionContext) {
+  const id = ctx.sessionManager.getSessionId();
+  if (ctx.agent.kind !== "sub") return boundedSessionId(id);
+
+  // Advisors share their runner's ID but not its lesson cooldowns.
+  const execution = JSON.stringify([id, ctx.agent.kind, ctx.agent.id]);
+  return `sub:${createHash("sha256").update(execution).digest("hex")}`;
+}
+
+export function projectSessionId(ctx: ExtensionContext) {
+  if (ctx.agent.kind === "sub") {
+    if ("rootSessionId" in ctx.agent && typeof ctx.agent.rootSessionId === "string" && ctx.agent.rootSessionId) {
+      return boundedSessionId(ctx.agent.rootSessionId);
+    }
+    // Persisted OMP tasks point at the parent's session file. Nested tasks live under
+    // its extensionless artifact directory; ordinary forks must not inherit that pin.
+    const header = ctx.sessionManager.getHeader();
+    if (header?.forkTrigger === "task" && header.parentSession) {
+      const root = header.parentSession.match(/(?:^|[/\\])\d{4}-\d\d-\d\dT[\d-]+Z_([^/\\]+?)(?:\.jsonl$|[/\\])/);
+      if (root) return boundedSessionId(root[1]);
+    }
+  }
+
+  return boundedSessionId(ctx.sessionManager.getSessionId());
+}
+
+export function lessonHints(ctx: ExtensionContext) {
+  const agent = ctx.agent;
+  return {
+    specialty: "specialty" in agent ? specialty.safeParse(agent.specialty).data : undefined,
+    stage: "stage" in agent ? workStage.safeParse(agent.stage).data : undefined,
+  };
+}
 
 const maxParents = 16;
 const cacheLimit = 1024;

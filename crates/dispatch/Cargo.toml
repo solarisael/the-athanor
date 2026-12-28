@@ -28,6 +28,7 @@ origami = { path = "../origami" }
 orihon = { path = "../orihon" }
 presence = { path = "../presence" }
 protocol = { path = "../protocol" }
+project-context = { path = "../project-context" }
 recording = { path = "../recording" }
 restart = { path = "../restart" }
 serde.workspace = true

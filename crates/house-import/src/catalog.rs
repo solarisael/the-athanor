@@ -48,7 +48,7 @@ pub const TARGET: &str = "
     giga_turn_identities hallway_channels
     hallway_invitations hallway_knock_admission hallway_knocks hallway_members hallway_messages
     hallway_read_positions insula_observations insula_transition_houses insula_transitions
-    insula_transitions_daily lesson_embeddings lesson_trigger_events lessons memories memory_amendments
+    insula_transitions_daily lesson_embeddings lesson_projects lesson_trigger_events lessons memories memory_amendments
     memory_thread_archive memory_thread_links memory_thread_members memory_thread_refs
     memory_threads named_entities operators orihon_nodes orihon_units paper_boats
     restart_capabilities restart_intent_events restart_intents room_settings spell_casts

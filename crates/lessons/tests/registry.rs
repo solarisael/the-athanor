@@ -1,8 +1,8 @@
-use hearth_ids::{CommonsOrRoomKey, LessonTag, PositiveId, Slug};
+use hearth_ids::{CommonsOrRoomKey, LessonTag, PositiveId, Slug, ToolName};
 use lessons::store::{self, Family};
 use lessons::triggers::{Match, Outcome, Surface, TriggerScope, TriggerSpec};
 use protocol::commands::{
-    commons::{LessonFamily, LessonGuard, LessonPatch, LessonUpdate, LessonsQuery, ToolName},
+    commons::{LessonFamily, LessonGuard, LessonPatch, LessonUpdate, LessonsQuery},
     memory::LessonWrite,
 };
 use serde_json::{Value, json};

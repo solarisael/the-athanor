@@ -227,6 +227,43 @@ test("post-edit failures reach the room and arbitrary children, with independent
   }
 });
 
+test("retries compare with the original file until the new violation is fixed", async () => {
+  const { runner, auth } = await open(SANDBOX_DIR);
+  const path = resolve(SANDBOX_DIR, "inherited.ts");
+  const source = (branches: number) => [
+    "function legacyFoo() {", "  work();\n".repeat(178) + "}",
+    "function newBar() {", "  if (ready) work();\n".repeat(branches) + "}",
+  ].join("\n");
+  const edit = (oldText: string, newText: string) => runner.emitToolResult({
+    type: "tool_result", toolName: "edit", toolCallId: crypto.randomUUID(), input: { path },
+    content: [], details: { path, oldText, newText }, isError: false,
+  });
+
+  try {
+    await runner.emit({ type: "session_start" });
+    for (const [before, after] of [[1, 17], [17, 16]]) {
+      const failure = await edit(source(before), source(after));
+      expect(failure?.isError).toBe(true);
+      const report = failure?.content?.at(-1);
+
+      if (report?.type !== "text") throw new Error("Missing structural retry");
+      expect(report.text).toContain("newBar");
+      expect(report.text).not.toContain("legacyFoo");
+    }
+
+    expect(await edit(source(16), source(1))).toBeUndefined();
+    // Once the old debt is removed, reintroducing it must start a fresh retry sequence.
+    const clean = "function legacyFoo() {}\nfunction newBar() {}";
+    expect(await edit(source(1), clean)).toBeUndefined();
+    expect(await edit(clean, source(1))).toMatchObject({
+      isError: true, content: [{ type: "text", text: expect.stringContaining("legacyFoo") }],
+    });
+  } finally {
+    await runner.emit({ type: "session_shutdown" });
+    auth.close();
+  }
+});
+
 test("write, mixed edit and resolved AST changes check the applied files, not previews", async () => {
   const cwd = resolve(SANDBOX_DIR, "structural-worker");
   const path = resolve(cwd, "port.ts");

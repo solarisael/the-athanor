@@ -14,6 +14,7 @@ type Door = {
 // Leave space for envelope metadata. Never send a partial file or split a syntax tree.
 const frameBudget = 2 * 1024 * 1024 - 16_384;
 const retryLimit = 2;
+const maxBaselines = 16;
 const sourceTools = new Set(["edit", "write", "ast_edit", "resolve", "bash"]);
 
 async function readSource(path: string, signal: AbortSignal) {
@@ -27,6 +28,7 @@ async function readSource(path: string, signal: AbortSignal) {
 /** A retry reports a failed quality check, not a failed write. The changes are already on disk. */
 export class StructureGuard {
   readonly #attempts = new Map<string, number>();
+  readonly #baselines = new Map<string, string>();
   readonly #projects = new ProjectFinder();
 
   async result(event: ToolResultEvent, ctx: ExtensionContext, door: Door): Promise<ToolResultEventResult | undefined> {
@@ -47,15 +49,16 @@ export class StructureGuard {
 
     for (const [path, snapshot] of files) {
       const key = JSON.stringify([session, ctx.agent.kind, ctx.agent.id, path]);
-      const before = this.#attempts.has(key) ? undefined : snapshot.before;
+      // A retry's oldText is the broken edit, not the debt the agent inherited.
+      const before = this.#attempts.has(key) ? this.#baselines.get(key) : snapshot.before;
 
       try {
         const check = this.#inspect(door, path, snapshot.source, before, signal);
-        const reply = await Promise.race([check, expired]);
+        const { reply, baseline } = await Promise.race([check, expired]);
 
         if (session !== ctx.sessionManager.getSessionId()) return;
 
-        const feedback = this.#feedback(key, reply, path, door.config.token);
+        const feedback = this.#feedback(key, reply, baseline, path, door.config.token);
 
         if (feedback.message) messages.push(feedback.message);
         retry ||= feedback.retry;
@@ -74,9 +77,10 @@ export class StructureGuard {
   }
 
   // Count consecutive failures, not identical prose: moving a line must not restart the loop.
-  #feedback(key: string, reply: { message: string; retry: boolean }, path: string, token: string) {
+  #feedback(key: string, reply: { message: string; retry: boolean }, baseline: string | undefined, path: string, token: string) {
     if (!reply.retry) {
       this.#attempts.delete(key);
+      this.#baselines.delete(key);
 
       return reply;
     }
@@ -84,6 +88,12 @@ export class StructureGuard {
     const attempts = this.#attempts.get(key) ?? 0;
 
     if (attempts > retryLimit) return { retry: false, message: "" };
+
+    // Retain only redacted snapshots that fit the wire. Eviction never resets a retry budget.
+    if (attempts === 0 && baseline !== undefined) {
+      if (this.#baselines.size >= maxBaselines) this.#baselines.delete(this.#baselines.keys().next().value!);
+      this.#baselines.set(key, baseline);
+    }
 
     this.#attempts.set(key, attempts + 1);
 
@@ -129,7 +139,7 @@ async function inspect(
 
   if (reply.type !== "commons" || reply.action !== "structural_check") throw new Error("Unexpected structural response");
 
-  return reply;
+  return { reply, baseline: request.before };
 }
 
 function optionalLimit(value: string | undefined) {

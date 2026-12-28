@@ -43,7 +43,7 @@ export class LessonGuard {
       : [];
     const blocked = fired.some(({ urgency }) => urgency === "block");
     const notice = showLessons(ctx, fired.filter(({ urgency }) => urgency === "remind"), "info");
-    const skills = contacts && hints?.(ctx, event, actions, contacts);
+    const skills = contacts && await hints?.(ctx, event, actions, contacts);
 
     // Blocked calls never emit tool_result. Deliver the entire decision in the refusal.
     if (blocked) {

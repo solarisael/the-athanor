@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AgentHints } from "../frontmatter.ts";
 import { commandDirectory, ProjectFinder } from "../project.ts";
 
 let home: string;
@@ -49,6 +50,23 @@ test("a worktree without an origin is named for its main repository", async () =
   const { worktree } = repositoryWithWorktree("harbor");
 
   expect(await new ProjectFinder({}, home).find(worktree)).toBe("harbor");
+});
+
+test("agent hints follow the nearest OMP directory, then the user profile, without merging definitions", async () => {
+  const user = directory(".omp/agent");
+  const cwd = directory("project/src");
+  const agent = { kind: "sub", name: "lookout", id: "0-Watch", depth: 1 } as const;
+  const profile = () => new AgentHints(user).get({ agent, cwd });
+  const local = join(directory("project/.omp/agents"), "lookout.md");
+  writeFileSync(join(directory(".omp/agent/agents"), "lookout.md"), "---\nspecialty: design\nstage: prove\n---");
+  expect(await profile()).toEqual({ specialty: "design", stage: "prove" });
+
+  writeFileSync(local, "---\nspecialty: 3d\nstage: [invalid]\n---");
+  expect(await profile()).toEqual({ specialty: "3d", stage: undefined });
+  writeFileSync(local, "---\nspecialty: [broken\n---");
+  expect(await profile()).toEqual({ specialty: undefined, stage: undefined });
+  writeFileSync(join(directory("project/.omp"), "outside.md"), "---\nstage: build\n---");
+  expect(await new AgentHints(user).get({ cwd, agent: { ...agent, name: "../outside" } })).toBeUndefined();
 });
 
 test("a marker file names its subtree, and an invalid one leaves the repository name", async () => {

@@ -106,6 +106,10 @@ test("session and new turn inject context, but Stop only allows the agent to sto
     expect(child.text).toContain("Riverkestrel inspection");
     expect(child.text).toContain("Estuary rules");
     expect(child.text).not.toContain(evidence);
+    const malformed = await run({ ...turn, rootConversationId: " parent ", specialty: ["3d"], stage: "unknown" });
+    expect(malformed.text).toContain("Estuary rules");
+    expect(malformed.text).not.toContain("Inspect mesh topology");
+    expect(malformed.text).not.toContain(evidence);
     const start = await run({ hookEventName: "SessionStart", rootConversationId: "parent", specialty: "3d" });
     expect(start.text).toContain("Estuary rules");
     expect(start.text).toContain("Inspect mesh topology");

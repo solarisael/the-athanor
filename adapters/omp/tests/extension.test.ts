@@ -50,6 +50,8 @@ async function open(cwd: string, agent?: ExtensionAgentIdentity) {
 test("arbitrary subagents receive shared, project and task lessons instead of personal Recall", async () => {
   const cwd = resolve(SANDBOX_DIR, "context-worktree");
   await Bun.write(resolve(cwd, ".athanor-project"), "door-harbour\n");
+  await Bun.write(resolve(cwd, ".omp/agents/worker-alpha.md"),
+    "---\nname: worker-alpha\ndescription: Pilot\nspecialty: 3d\nstage: ship\n---\nPrivate instructions.");
 
   async function wake(agent?: ExtensionAgentIdentity) {
     const { runner, auth, invoke } = await open(cwd, agent);
@@ -73,6 +75,14 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
             kind: "lesson", family: "project", project: "door-harbour", slug: "door-harbour-marker",
             title: "Follow the buoy", body: "Follow the buoy into port.",
           });
+          await invoke("remember", {
+            kind: "lesson", family: "coding", slug: "door-volume", tags: ["specialty-3d"],
+            title: "Preserve volume", body: "Inspect the hull geometry.",
+          });
+          await invoke("remember", {
+            kind: "lesson", family: "coding", slug: "door-launch", tags: ["stage-ship"],
+            title: "Raise the pennant", body: "Check the manifest.",
+          });
         }
       }
       const query = agent ? "Complete assignment thoroughly:\n\nRepair the frostpetrel sextant" : "frostpetrel";
@@ -84,6 +94,10 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
         expect(explicit.details).toMatchObject({ text: expect.stringContaining("Share the watch") });
         expect(explicit.details).toMatchObject({ text: expect.stringContaining("Follow the buoy") });
         expect(explicit.details).toMatchObject({ text: expect.not.stringContaining("private logbook") });
+        if (agent.name) {
+          expect(explicit.details).toMatchObject({ text: expect.stringContaining("Preserve volume") });
+          expect(explicit.details).toMatchObject({ text: expect.stringContaining("Raise the pennant") });
+        }
       }
 
       const message = prepared?.messages?.[0];
@@ -110,6 +124,8 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
     expect(worker).toContain("Share the watch");
     expect(worker).toContain("Survey the shore");
     expect(worker).toContain("Follow the buoy");
+    expect(worker).toContain("Preserve volume");
+    expect(worker).toContain("Raise the pennant");
   } else {
     expect(worker).toBeUndefined();
   }
@@ -117,6 +133,8 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
   if (SANDBOX_MODE === "postgres") {
     expect(unnamed).toContain("Follow the buoy");
     expect(unnamed).not.toContain("private logbook");
+    expect(unnamed).not.toContain("Preserve volume");
+    expect(unnamed).not.toContain("Raise the pennant");
   } else {
     expect(unnamed).toBeUndefined();
   }
@@ -138,6 +156,11 @@ test.skipIf(SANDBOX_MODE !== "postgres")("a persisted task reads its primary's p
 
     const packet = await task.invoke("prepare_context", { query: "Check the chart", max_bytes: 8192, session_id: "foreign" });
     expect(packet.details).toMatchObject({ text: expect.stringContaining("Take the long route") });
+    const contact = await task.invoke("lessons_evaluate", {
+      session_id: "foreign", project_session_id: "foreign",
+      surfaces: [{ surface: "tool", name: "bash", text: "cargo test" }],
+    });
+    expect(contact.details).toMatchObject({ active_project: project });
     await expect(task.invoke("set_active_project", { project: null })).rejects.toThrow("primary agent");
     expect((await primary.invoke("active_project", {})).details).toMatchObject({ active_project: project });
   } finally {

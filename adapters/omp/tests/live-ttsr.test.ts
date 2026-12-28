@@ -188,13 +188,15 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
     const dir = join(reef, "skills");
     for (const [name, selector] of [
       ["tide", "extensions: [.sql]"], ["port", "projects: [door-shoal]"], ["trial", "stages: [prove]"],
-      ["compass", "commands: [cargo fmt]"], ["chart", "specialties: [design]"], ["plain", ""],
+      ["compass", "commands: [cargo fmt]"], ["chart", "specialties: [design]"], ["launch", "stages: [ship]"], ["plain", ""],
     ]) {
       await Bun.write(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: Private description\n${selector}\n---\nSecret prose.`);
     }
     const { skills } = await loadSkillsFromDir({ dir, source: "custom:user" });
+    const advisor: ExtensionAgentIdentity = { kind: "sub", id: "watch", name: "worker-alpha", depth: 0, parentId: "Main" };
+    await Bun.write(join(reef, ".omp/agents/worker-alpha.md"),
+      "---\nname: worker-alpha\ndescription: Private description\nspecialty: design\nstage: ship\n---\nSecret prose.");
     const { runner, hidden, close } = await open(reef, skills);
-    const advisor = { kind: "sub", id: "watch", name: "worker-alpha", depth: 0, specialty: "design" } as const;
 
     async function contact(toolName: string, input: Record<string, unknown>, actor?: ExtensionAgentIdentity) {
       const call = { toolName, input, toolCallId: crypto.randomUUID() };
@@ -208,18 +210,20 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
 
     try {
       expect(skills.some(skill => skill.name === "plain")).toBe(true);
-      expect(hidden).toEqual(new Set(["tide", "port", "trial", "compass", "chart"]));
+      expect(hidden).toEqual(new Set(["tide", "port", "trial", "compass", "chart", "launch"]));
       const path = "ssh://tower/work/door-shoal/harbour.sql:5-7";
       const first = await contact("read", { path });
       expect(first).toContain("read skill://tide");
       expect(first).toContain("read skill://port");
-      expect(first).not.toMatch(/description|prose|compass|chart|trial/i);
+      expect(first).not.toMatch(/description|prose|compass|chart|trial|launch/i);
       expect(await contact("read", { path })).toBeUndefined();
       expect(await contact("browser_snapshot", {})).toContain("read skill://trial");
       expect(await contact("bash", { command: "ssh tower 'cd /work/door-shoal && cargo fmt'" })).toContain("read skill://compass");
       const sub = await contact("read", { path }, advisor);
       expect(sub).toContain("read skill://tide");
       expect(sub).toContain("read skill://chart");
+      expect(sub).toContain("read skill://launch");
+      expect(sub).not.toMatch(/description|prose/i);
       expect(await contact("read", { path }, advisor)).toBeUndefined();
     } finally {
       await close();

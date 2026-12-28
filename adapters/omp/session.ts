@@ -5,8 +5,9 @@ import { resolveEnv } from "../core/src/env.ts";
 import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/src/mirrors.ts";
 import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
+import { AgentHints } from "./frontmatter.ts";
 import { chooseMode, ompSession, type Fold } from "./orihon.ts";
-import { familiarFor, lessonHints, lessonSessionId, ProjectFinder, projectSessionId } from "./project.ts";
+import { familiarFor, lessonSessionId, ProjectFinder, projectSessionId } from "./project.ts";
 import type { TaskBook } from "./task-book.ts";
 import { contextMessage, promptQuery, showStatus } from "./transcript.ts";
 import { LessonGuard } from "./ttsr.ts";
@@ -39,6 +40,7 @@ export class Session {
   }
 
   readonly guards = new Map<string, LessonGuard>();
+  readonly hints = new AgentHints();
   prose?: { key: string; text: string };
 
   proseKey(ctx: ExtensionContext) {
@@ -48,6 +50,7 @@ export class Session {
   // Parked subagents reopen the same branch but get a fresh extension instance.
   restoreLessons(ctx: ExtensionContext) {
     this.guards.clear();
+    this.hints.clear();
     const key = this.proseKey(ctx);
     const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "custom" && entry.customType === key);
 
@@ -112,9 +115,9 @@ export class Session {
   private async prepareContext(query: string, ctx: ExtensionContext, openingId?: string) {
     const familiar = familiarFor(ctx);
     const session_id = projectSessionId(ctx);
-    const project = await this.#projects.find(ctx.cwd);
+    const [project, hints] = await Promise.all([this.#projects.find(ctx.cwd), this.hints.get(ctx)]);
     const opening = openingId ? ompSession(openingId) : undefined;
-    return this.request("prepare_context", { query, max_bytes: 8192, familiar, project, opening, session_id, ...lessonHints(ctx) });
+    return this.request("prepare_context", { query, max_bytes: 8192, familiar, project, opening, session_id, ...hints });
   }
 
   async tool(name: string, raw: unknown, ctx: ExtensionContext, callId: string) {
@@ -150,7 +153,8 @@ export class Session {
 
     // Explicit calls cannot opt a child into room Recall or another familiar's continuity.
     const familiar = familiarFor(ctx);
-    return this.request(name, { ...lessonHints(ctx), ...raw, project, session_id, opening: undefined, ...(familiar && { familiar }) });
+    const hints = await this.hints.get(ctx);
+    return this.request(name, { ...hints, ...raw, project, session_id, opening: undefined, ...(familiar && { familiar }) });
   }
 
   #scopedCommand(name: string, raw: unknown) {

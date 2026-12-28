@@ -67,7 +67,7 @@ export default function athanor(pi: ExtensionAPI) {
     structure = new StructureGuard();
     current.restoreLessons(ctx);
     skills = undefined;
-    skills = await discoverSkills(ctx, pi);
+    skills = await discoverSkills(ctx, pi, current.hints);
     current.fold = undefined;
     current.context = { state: "Idle" };
     showStatus(ctx, current.context);

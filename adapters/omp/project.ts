@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { slug, specialty, workStage } from "../core/src/inputs.ts";
+import { slug } from "../core/src/inputs.ts";
 import { boundedSessionId } from "../core/src/turns.ts";
 
 export function lessonSessionId(ctx: ExtensionContext) {
@@ -36,14 +36,6 @@ export function familiarFor(ctx: ExtensionContext) {
   if (ctx.agent.kind !== "sub") return;
 
   return ctx.agent.name.trim() || lessonSessionId(ctx);
-}
-
-export function lessonHints(ctx: ExtensionContext) {
-  const agent = ctx.agent;
-  return {
-    specialty: "specialty" in agent ? specialty.safeParse(agent.specialty).data : undefined,
-    stage: "stage" in agent ? workStage.safeParse(agent.stage).data : undefined,
-  };
 }
 
 const maxParents = 16;

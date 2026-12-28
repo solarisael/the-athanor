@@ -133,7 +133,9 @@ In OMP, `/magus` sets Work mode and shows the current project. `/magus <project>
 
 Other clients can call `active_project` and `set_active_project` with a `session_id`. Send `project: null` to clear. Omit the session for a room default. Use the same session on `prepare_context` and `lessons_evaluate`. A worker can send `project_session_id` on tool calls to share a project while keeping its own reminder history.
 
-A known repository or tool path, including a remote path, takes priority. Otherwise a pin wins over a project named in a prompt. For ambiguous work the Host can ask Jev to choose from visible projects, `same` or `none`. If Jev is off or does not answer in time, the Host keeps the local selection. Conversation alone does not load project cards.
+OMP checks `.athanor-project` first, then the local Git origin, falling back to the checkout name when there is no origin. A known local repository takes priority. Remote paths and shell text never select a project. Without a selection, the first edit outside Quiet mode reminds the primary agent once per session of the available projects.
+
+Otherwise a pin wins over a project named in a prompt. For ambiguous work the Host can ask Jev to choose from visible projects, `same` or `none`. If Jev is off or does not answer in time, the Host keeps the local selection. Conversation alone does not load project cards.
 
 The first work turn for a project shows up to 16 live titles and the start map, within the request budget. Use `lessons` for full bodies. To make a map, tag a project card `type-project-map` and `stage-start`.
 

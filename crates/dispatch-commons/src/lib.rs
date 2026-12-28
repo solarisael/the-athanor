@@ -52,15 +52,25 @@ pub async fn execute(
             project,
             surfaces,
         } => {
-            let groups = project_context::groups(
+            let (active, choices) = project_context::resolve(
                 ctx,
                 session_id,
                 project_session_id.as_ref(),
                 project.as_ref(),
-                surfaces,
             )
             .await?;
-            evaluation::evaluate(ctx, session_id.as_str(), groups).await
+            evaluation::evaluate(
+                ctx,
+                session_id.as_str(),
+                active,
+                surfaces,
+                if project_session_id.is_none() {
+                    choices
+                } else {
+                    Vec::new()
+                },
+            )
+            .await
         }
     }
 }

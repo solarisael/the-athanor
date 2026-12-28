@@ -155,8 +155,22 @@ export default function athanor(pi: ExtensionAPI) {
     // OMP blocks a call whose hook times out, so the guard must not wait behind slow House requests.
     const current = session;
 
-    return current?.guard(ctx).tool(event, ctx, current.request.bind(current), current.config.token, skills);
+    const suggest = ctx.agent.kind === "main" && ["edit", "write", "ast_edit"].includes(event.toolName)
+      ? projectReminder(ctx) : undefined;
+    return current?.guard(ctx).tool(event, ctx, current.request.bind(current), current.config.token, skills, suggest);
   });
+
+  function projectReminder(ctx: ExtensionContext) {
+    const id = ctx.sessionManager.getSessionId();
+    const key = "athanor.project-reminder";
+    return (choices: string[]) => {
+      if (id !== ctx.sessionManager.getSessionId()) return;
+      if (ctx.sessionManager.getEntries().some(e => e.type === "custom" && e.customType === key && e.data === id)) return;
+
+      pi.appendEntry(key, id);
+      return `No active project set. Call set_active_project if this belongs to: ${choices.join(", ")}.`;
+    };
+  }
 
   pi.on("tool_result", (event, ctx) => session?.guards.get(execution(ctx))?.result(event));
 

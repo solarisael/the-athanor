@@ -203,7 +203,7 @@ function commons<Tag extends z.ZodRawShape>(tag: Tag) {
     z.strictObject({ ...tag, type, action: z.literal("structural_check"), retry: z.boolean(), message: z.string() }),
     z.strictObject({
       ...tag, type, action: z.literal("lessons_evaluate"), ast_unavailable: z.uint32(),
-      active_project: slug.nullable(), stages: workStage.array(),
+      active_project: slug.nullable(), project_choices: slug.array().optional(), stages: workStage.array(),
       fired: z.strictObject({
         lesson_id: positiveId, family: lessonFamily, title: z.string(), body: z.string(), urgency,
         pattern_kind: z.enum(["regex", "ast", "surface"]), matched_pattern: z.string(), fires: integer.positive(),

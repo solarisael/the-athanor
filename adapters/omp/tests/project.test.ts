@@ -38,18 +38,28 @@ function repositoryWithWorktree(name: string, origin?: string) {
   return { main, worktree };
 }
 
-test("a clone is named for its directory and a worktree for its origin", async () => {
+test("a clone and its linked worktree share the origin name", async () => {
   const { main, worktree } = repositoryWithWorktree("Lamp_Checkout", "git@example.com:sol/The.Lantern.git");
   const projects = new ProjectFinder({}, home);
 
-  expect(await projects.find(join(main, "not/created/yet"))).toBe("lamp-checkout");
+  expect(await projects.find(join(main, "not/created/yet"))).toBe("the-lantern");
   expect(await projects.find(join(worktree, "src"))).toBe("the-lantern");
 });
 
-test("a worktree without an origin is named for its main repository", async () => {
-  const { worktree } = repositoryWithWorktree("harbor");
+test("without an origin each checkout uses its own basename", async () => {
+  const { main, worktree } = repositoryWithWorktree("harbor");
+  const projects = new ProjectFinder({}, home);
+  expect(await projects.find(main)).toBe("harbor");
+  expect(await projects.find(worktree)).toBe("clean-core");
+});
 
-  expect(await new ProjectFinder({}, home).find(worktree)).toBe("harbor");
+test("a relative submodule pointer follows its origin unless a marker overrides it", async () => {
+  const root = directory("site");
+  writeFileSync(join(root, ".git"), "gitdir: ../modules/site\n");
+  writeFileSync(join(directory("modules/site"), "config"), '[remote "origin"]\n url = https://example.org/team/Harbour.git\n');
+  expect(await new ProjectFinder({}, home).find(root)).toBe("harbour");
+  writeFileSync(join(root, ".athanor-project"), "lagoon");
+  expect(await new ProjectFinder({}, home).find(root)).toBe("lagoon");
 });
 
 test("agent hints follow the nearest OMP directory, then the user profile, without merging definitions", async () => {

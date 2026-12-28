@@ -136,22 +136,20 @@ async function rootAt(dir: string): Promise<{ project: string | undefined } | un
 
   if (!git) return undefined;
 
-  return { project: toSlug(git.isFile() ? await linkedRepository(dir) : basename(dir)) };
+  const gitDir = git.isFile() ? await linkedDirectory(dir) : join(dir, ".git");
+  const config = gitDir && await readSmall(join(gitDir, "config"));
+  const origin = originUrl(config ?? "");
+  return { project: toSlug(origin ? repositoryName(origin) : basename(dir)) };
 }
 
-/** Worktrees and submodules keep a .git file. Their repository names the project, not their own directory. */
-async function linkedRepository(root: string): Promise<string> {
+async function linkedDirectory(root: string) {
   const pointer = await readSmall(join(root, ".git"));
   const target = pointer?.match(/^gitdir:[ \t]*(.+?)\s*$/m)?.[1];
-
-  if (!target) return basename(root);
+  if (!target) return;
 
   const gitDir = resolve(root, target);
-  // Only a worktree has a commondir file. It points at the main repository.
-  const common = resolve(gitDir, (await readSmall(join(gitDir, "commondir")))?.trim() ?? ".");
-  const config = await readSmall(join(common, "config"));
-
-  return repositoryName(originUrl(config ?? "") ?? common);
+  // Only a worktree has a commondir file. A submodule has its own config.
+  return resolve(gitDir, (await readSmall(join(gitDir, "commondir")))?.trim() || ".");
 }
 
 function originUrl(config: string): string | undefined {

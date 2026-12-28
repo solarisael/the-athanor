@@ -7,7 +7,7 @@ import { lessonSessionId } from "./project.ts";
 const keys = ["extensions", "stages", "commands", "specialties", "projects"] as const;
 type Selectors = Partial<Record<typeof keys[number], string[]>>;
 type Skill = ExtensionContext["skills"][number];
-export type Contacts = { projects: Set<string>; stages: Set<string> };
+export type Contacts = { projects: Set<string>; stages: Set<string>; choices?: string[] };
 
 /** OMP exposes the live registry (including collision-resolved names), but not custom frontmatter. */
 async function selectors(skill: Skill): Promise<Selectors | undefined> {

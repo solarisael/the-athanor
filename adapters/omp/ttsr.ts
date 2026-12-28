@@ -32,26 +32,28 @@ export class LessonGuard {
   /** Blocks a call that breaks a `block` lesson. Shows `remind` lessons without blocking. */
   async tool(
     event: ToolCallEvent, ctx: ExtensionContext, request: Request, token: string, hints?: SkillHints,
+    suggest?: (choices: string[]) => string | undefined,
   ): Promise<{ block: true; reason: string } | undefined> {
     const actions = plannedActions(event, ctx.cwd);
 
     if (!actions.length && !hints) return;
 
-    const contacts: Contacts | undefined = hints && { projects: new Set(), stages: new Set() };
+    const contacts: Contacts | undefined = hints || suggest ? { projects: new Set(), stages: new Set() } : undefined;
     const fired = actions.length
       ? await this.#check(ctx, request, () => this.#surfaces(actions, event.toolName, ctx.cwd, token), contacts)
       : [];
     const blocked = fired.some(({ urgency }) => urgency === "block");
     const notice = showLessons(ctx, fired.filter(({ urgency }) => urgency === "remind"), "info");
     const skills = contacts && await hints?.(ctx, event, actions, contacts);
+    const nudge = contacts?.choices && !contacts.projects.size ? suggest?.(contacts.choices) : undefined;
 
     // Blocked calls never emit tool_result. Deliver the entire decision in the refusal.
     if (blocked) {
-      const reason = [`Athanor blocked this call.`, describe(fired), skills].filter(Boolean).join("\n\n");
+      const reason = [`Athanor blocked this call.`, describe(fired), skills, nudge].filter(Boolean).join("\n\n");
       return { block: true, reason };
     }
 
-    const reminder = [notice, skills].filter(Boolean).join("\n\n");
+    const reminder = [notice, skills, nudge].filter(Boolean).join("\n\n");
     if (!reminder) return;
 
     // Nested calls return to their caller, not the model. Keep their reminders on the outer result.
@@ -123,6 +125,7 @@ export class LessonGuard {
 
           for (const fire of reply.fired) fired.set(fire.lesson_id, fire);
           if (reply.active_project) contacts?.projects.add(reply.active_project);
+          if (contacts) contacts.choices = reply.project_choices;
           for (const stage of reply.stages) contacts?.stages.add(stage);
 
           this.#warned = false;
@@ -168,10 +171,8 @@ export class LessonGuard {
       this.#first = false;
       if (action.named) this.#lastPath = action.path;
 
-      // Distinct SSH paths can resolve to different projects even though neither has a local project.
       const previous = groups.at(-1);
-      const separate = action.named && (!action.directory || !project);
-      if (!previous || separate || previous[0] !== project) groups.push([project, []]);
+      if (!previous || previous[0] !== project) groups.push([project, []]);
       const group = groups[groups.length - 1][1];
 
       // Redact before any cut, because a cut token no longer matches.

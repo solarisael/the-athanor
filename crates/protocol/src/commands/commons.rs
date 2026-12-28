@@ -285,6 +285,8 @@ pub enum Reply {
     },
     LessonsEvaluate {
         active_project: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        project_choices: Vec<Slug>,
         stages: Vec<String>,
         /// New fires in surface order, then blocks repeated inside their cooldown.
         fired: Vec<LessonFire>,

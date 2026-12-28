@@ -214,7 +214,8 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
       const path = "ssh://tower/work/door-shoal/harbour.sql:5-7";
       const first = await contact("read", { path });
       expect(first).toContain("read skill://tide");
-      expect(first).toContain("read skill://port");
+      expect(first).not.toContain("read skill://port");
+      expect(await contact("read", { path: depth })).toContain("read skill://port");
       expect(first).not.toMatch(/description|prose|compass|chart|trial|launch/i);
       expect(await contact("read", { path })).toBeUndefined();
       expect(await contact("browser_snapshot", {})).toContain("read skill://trial");
@@ -229,6 +230,42 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
       await close();
     }
   });
+
+  for (const toolName of ["edit", "write", "ast_edit"]) {
+    test(`${toolName} suggests live projects only once to an unassigned primary outside Quiet`, async () => {
+      const { runner, use, close } = await open(reef);
+      const path = "ssh://tower/home/door-reef/door-shoal/file.txt";
+      async function contact(name: string, actor?: ExtensionAgentIdentity) {
+        const input = { path, paths: [path], content: "text", new_string: "text", ops: [{ out: "text" }] };
+        const call = { toolName: name, input, toolCallId: crypto.randomUUID() };
+        expect(await runner.emitToolCall({ type: "tool_call", ...call }, undefined, actor)).toBeUndefined();
+        const result = await runner.emitToolResult({
+          type: "tool_result", ...call, content: [], isError: false, details: undefined,
+        }, actor);
+        return JSON.stringify(result?.content ?? []);
+      }
+      const cue = "No active project set";
+      try {
+        expect(await contact("read")).not.toContain(cue);
+        expect(await contact(toolName, { kind: "sub", id: "A", name: "worker", depth: 1 })).not.toContain(cue);
+        await use("set_active_project", { project: "door-reef" });
+        expect(await contact(toolName)).not.toContain(cue);
+        await use("set_active_project", { project: null });
+        await use("set_recall_policy", { mode: "quiet" });
+        expect(await contact(toolName)).not.toContain(cue);
+        await use("set_recall_policy", { mode: "auto" });
+        const first = await contact(toolName);
+        expect(first).toContain(cue);
+        expect(first).toContain("door-reef");
+        expect(first).toContain("door-shoal");
+        await runner.emit({ type: "session_switch", reason: "resume", previousSessionFile: undefined });
+        expect(await contact(toolName)).not.toContain(cue);
+      } finally {
+        await use("set_recall_policy", { mode: "auto" });
+        await close();
+      }
+    });
+  }
 
   test("a relative path belongs to the repository OMP runs in", async () => {
     const result = await omp.call("edit", { path: "reef.wgsl", old_string: clean, new_string: violation });

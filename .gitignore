@@ -11,6 +11,7 @@ __pycache__/
 # to this folder in the checkout (issue #37).
 /C:/
 dist/
+/dist-rc[0-9]*/
 .venv/
 .pytest_cache/
 # Mutable substrate state never belongs in the product tree; development

@@ -21,7 +21,11 @@ static GENERATED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap_or_else(|error| unreachable!("invalid generator pattern: {error}"))
 });
 
-pub fn parse(path: &str, source: &str) -> Option<Tree> {
+pub fn supports_path(path: &str) -> bool {
+    grammar(path).is_some()
+}
+
+fn grammar(path: &str) -> Option<tree_sitter::Language> {
     let (_, extension) = path.rsplit_once('.')?;
     let grammar = match extension {
         "rs" => tree_sitter_rust::LANGUAGE,
@@ -32,10 +36,14 @@ pub fn parse(path: &str, source: &str) -> Option<Tree> {
         _ => return None,
     };
 
+    (!EXCLUDED.is_match(path)).then(|| grammar.into())
+}
+
+pub fn parse(path: &str, source: &str) -> Option<Tree> {
+    let grammar = grammar(path)?;
     // Bend emits its runtime prelude, not a generator comment.
     let header = source.trim_start();
-    if EXCLUDED.is_match(path)
-        || header.lines().take(5).any(|line| GENERATED.is_match(line))
+    if header.lines().take(5).any(|line| GENERATED.is_match(line))
         || header.contains("throw \"bend: a Nat past")
             && header.contains("throw \"bend: runtime fail-stop")
     {
@@ -43,7 +51,7 @@ pub fn parse(path: &str, source: &str) -> Option<Tree> {
     }
 
     let mut parser = Parser::new();
-    parser.set_language(&grammar.into()).ok()?;
+    parser.set_language(&grammar).ok()?;
     parser.parse(source, None)
 }
 

@@ -1,0 +1,17 @@
+[package]
+name = "proof-gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+chrono.workspace = true
+globset = "0.4"
+proof-tree = { path = "../proof-tree" }
+serde.workspace = true
+serde_json.workspace = true
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"

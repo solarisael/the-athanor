@@ -63,6 +63,9 @@ async fn bearer_precedes_room_lookup_upgrade_and_body_parsing() -> Result<()> {
     for request in [
         Request::get("/room/unknown/spirits"),
         Request::post("/room/attic/session"),
+        Request::post("/v1/proof/record"),
+        Request::post("/v1/proof/query"),
+        Request::post("/v1/proof/status"),
         Request::get("/room/attic/insula/status"),
         Request::get(ws),
         Request::get(ws).header(header::AUTHORIZATION, format!("Bearer {TOKEN}x")),
@@ -98,6 +101,55 @@ async fn bearer_precedes_room_lookup_upgrade_and_body_parsing() -> Result<()> {
     );
 
     house.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn proof_writes_are_bounded_and_fenced_by_house_shutdown() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (house, app) = vault(&dir).await?;
+    let post = |path: &str, body: String| {
+        Request::post(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+    };
+    let target = serde_json::json!({"repo_key": "project", "git_tree_sha": "a".repeat(40)});
+    let mut record = serde_json::json!({
+        "repo_key": "project", "git_tree_sha": "a".repeat(40), "proof_kind": "tests",
+        "command": "cargo test", "verdict": "pass", "artifact_paths": [],
+        "base_commit_sha": "b".repeat(40), "base_tree_sha": "c".repeat(40),
+    });
+    let path = "/v1/proof/record";
+    let oversized = format!("{record}{}", " ".repeat(2 * 1024 * 1024));
+    http(&app, post(path, oversized)?, StatusCode::PAYLOAD_TOO_LARGE).await?;
+
+    let body = http(&app, post(path, record.to_string())?, StatusCode::OK).await?;
+    let receipt = serde_json::from_str::<proof_gate::Receipt>(&body)?;
+    assert_eq!(receipt.record.verdict, proof_gate::Verdict::Pass);
+    assert!(!receipt.red_to_green);
+
+    house.shutdown().await;
+    record["verdict"] = "fail".into();
+    let body = http(
+        &app,
+        post(path, record.to_string())?,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await?;
+    assert_eq!(
+        serde_json::from_str::<Failure>(&body)?.class(),
+        FailureClass::OutcomeUnknown
+    );
+
+    let (reopened, app) = vault(&dir).await?;
+    let request = post("/v1/proof/status", target.to_string())?;
+    let body = http(&app, request, StatusCode::OK).await?;
+    assert_eq!(
+        serde_json::from_str::<Vec<proof_gate::Receipt>>(&body)?,
+        [receipt]
+    );
+    reopened.shutdown().await;
     Ok(())
 }
 

@@ -18,7 +18,9 @@ jev-config = { path = "../jev-config" }
 getrandom = { version = "0.3", features = ["std"] }
 hearth-ids = { path = "../hearth-ids" }
 house-runtime = { path = "../house-runtime" }
+proof-gate = { path = "../proof-gate" }
 protocol = { path = "../protocol" }
+serde.workspace = true
 serde_json.workspace = true
 sessions = { path = "../sessions" }
 sha2 = "0.10"

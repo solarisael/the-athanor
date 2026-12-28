@@ -28,6 +28,47 @@ Most tools need PostgreSQL mode. [Vault mode](#vault-mode) lists the exceptions.
 
 Say what you want in plain words, such as "Recall why we chose PostgreSQL." The agent selects the tool.
 
+## Check a Git tree
+
+Put `athanor` on `PATH`. Set `ATHANOR_URL` and `ATHANOR_TOKEN` for the local Host. Both Vault and PostgreSQL store proof receipts. For an existing PostgreSQL installation, apply `crates/proof-receipts/sql/install.sql` before use.
+
+```sh
+athanor gate run --kind tests -- bun test
+athanor gate record --kind ui --verdict pass --artifact evidence/page.png
+athanor gate record --kind verifier --verdict pass --command 'independent review'
+athanor gate status --worktree
+athanor gate check --staged
+athanor gate install-hook
+```
+
+`run` records the command and its result. Do not put secrets in command arguments. It checks the working tree before and after the command. Keep build output and evidence outside Git or in an ignored folder. A change during the run prevents a receipt. `record` is a manual statement, not proof that the Host ran a command. Use `--tree SHA` to identify a reviewed tree, or omit it for the working tree. Use `--exit-code` for a known result.
+
+Each repository, Git tree and proof kind has one latest receipt. A new failure replaces a pass. If the same kind failed on the base tree, a pass on a different tree shows `red→green`. A staged check reads only the index. A working-tree check includes untracked, non-ignored files. If you stage only part of a change, test those exact contents before you commit. `gate check --tree HEAD` checks the last commit against its first parent, not the entire push history.
+
+The pre-commit hook does not replace an existing hook. In a linked worktree the hooks directory can be shared. OMP also checks `git commit` and `git push` before execution. Run staging, commit and push as separate commands. OMP and Antigravity warn about unverified edits at turn end. Only an operator can request the explicit override in a separate shell: `ATHANOR_GATE_BYPASS=1 athanor gate check --staged`. It prints a warning and creates no proof. Local checks are not a server-side access control.
+
+Without a contract, `check` still blocks new or worse hard [structural violations](docs/LESSONS.md#structural-checks-after-edits). `status` exits nonzero for unverified changes. To require more evidence, add `.athanor-proof.toml` at the repository root:
+
+```toml
+[[surfaces]]
+name = "web"
+paths = ["**/*.css", "**/*.astro"]
+require = ["ui"]
+artifact_paths = ["evidence/page.png"]
+
+[verifier]
+min_files = 3
+core_paths = ["src/core/**"]
+
+[mutation]
+required = true
+command = ["cargo", "mutants", "--in-diff", "{diff}"]
+```
+
+Every matching surface applies. Each required receipt must list the declared artifacts. Each listed file must exist. Relative paths start at the repository root. Artifact contents are not hashed. Use `--surface web` to limit a receipt to one surface. Omit it to cover multiple surfaces with one proof of the same kind.
+
+Either verifier condition requires a repository-wide `verifier` receipt. Changes to an existing contract also require review. Use `athanor gate run --kind mutation` to run the configured argument list from the repository root. The CLI replaces `{diff}` with a temporary Git diff file. A missing command fails the proof. `check` never runs code from the contract. Set `required = false` to require mutation only on surfaces that list `mutation`.
+
 ## Keep the right record
 
 | You have | Use |
@@ -216,6 +257,7 @@ It adds no context automatically, so ask for `wake` and `recall`.
 
 The [Antigravity hooks](adapters/antigravity/src/hook.ts) add context when a session starts and before the first model call of a turn. When a turn stops, they save it to Orihon if the room records.
 Antigravity uses the same MCP server for tools. Its hooks do not fold the prompt or check lessons.
+`Stop` writes [unverified edit warnings](#check-a-git-tree) to standard error. It still allows the turn to end. The first invocation of the next turn checks the workspace again and includes any warning in the model context.
 
 ## Tools
 

@@ -1,0 +1,19 @@
+[package]
+name = "proof-receipts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+chrono = { workspace = true, features = ["clock"] }
+proof-gate = { path = "../proof-gate" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+sqlx.workspace = true
+tempfile = "3"
+tokio.workspace = true
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["macros", "migrate"] }

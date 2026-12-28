@@ -157,6 +157,7 @@ if (!$BinDir) {
 $BinDir = (Get-Item -LiteralPath $BinDir).FullName
 $assets = & git -C $repo ls-files --error-unmatch -- 'pulse/src/*' 'adapters/*.ts' 'crates/*/sql/install.sql' ':(exclude)adapters/*/tests/*'
 if ($LASTEXITCODE) { throw 'Could not enumerate tracked runtime assets.' }
+if ($assets -cnotcontains 'crates/proof-receipts/sql/install.sql') { throw 'Missing proof receipt SQL.' }
 
 # Do not interpolate an unvalidated version into paths or preprocessor directives.
 $stage = (New-Item -ItemType Directory -Path (Join-Path $outDir ([guid]::NewGuid().ToString('N')))).FullName

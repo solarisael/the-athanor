@@ -12,12 +12,14 @@ import { fit, originTag } from "../../core/src/turns.ts";
 import { serverEnvelope } from "../../core/src/wire.ts";
 
 const entry = resolve(import.meta.dir, "../index.ts");
-const { SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_ROOM } = process.env;
+const { SANDBOX_DIR, SANDBOX_TOKEN, SANDBOX_MODE, ATHANOR_URL, ATHANOR_ROOM } = process.env;
 
-if (!SANDBOX_TOKEN || !ATHANOR_URL || !ATHANOR_ROOM) {
+if (!SANDBOX_DIR || !SANDBOX_TOKEN || !ATHANOR_URL || !ATHANOR_ROOM) {
   throw new Error("Run the OMP archive proof through substrate/verify_doors.sh");
 }
 
+// A dirty developer checkout would add a real proof warning to the model's context.
+const cwd = SANDBOX_DIR;
 const { tail_units } = foldWindow;
 // Nothing listens on port 1, so the connection is refused at once.
 const unreachable = "http://127.0.0.1:1";
@@ -37,7 +39,7 @@ afterEach(() => withOmp(newSession(), async omp => {
 }));
 
 function newSession() {
-  return SessionManager.inMemory(process.cwd());
+  return SessionManager.inMemory(cwd);
 }
 
 /** Close the real connection on the first matching reply, after the Host has committed. */
@@ -73,7 +75,6 @@ function loseReply(which: "record" | "context" | "fold" | "status") {
 
 /** One OMP process over `session`, with the real extension, runner and Host. */
 async function open(session: SessionManager, url: string, child?: string) {
-  const cwd = process.cwd();
   const { extensions, runtime, errors } = await loadExtensions([entry], cwd);
   expect(errors).toEqual([]);
 

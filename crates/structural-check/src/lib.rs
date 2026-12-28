@@ -3,6 +3,7 @@ mod metrics;
 mod source;
 
 use metrics::{Decisions, Flags};
+pub use source::supports_path;
 use std::collections::{HashMap, VecDeque};
 use tree_sitter::Node;
 

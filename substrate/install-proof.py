@@ -73,6 +73,8 @@ def build(version, dest):
     run('tar', '-xzf', archive, '-C', extracted)
     run(work / 'bin/athanor', 'manifest', 'verify', '--bundle', bundle)
     run('sha256sum', '--quiet', '-c', out / 'SHA256SUMS', cwd=bundle)
+    proof_sql = Path('crates/proof-receipts/sql/install.sql')
+    require(sha(bundle / proof_sql) == sha(proof_sql), 'wrong proof receipt SQL in release')
     for unit in ['host', 'pulse']:
         require((bundle / f'systemd/athanor-{unit}.service').is_file(), 'missing service template')
     return bundle, archive

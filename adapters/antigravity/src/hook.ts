@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 import { parseTool } from "../../core/src/catalog.ts";
 import { HostClient } from "../../core/src/client.ts";
 import { resolveEnv } from "../../core/src/env.ts";
+import { unverifiedEdits } from "../../core/src/gate.ts";
 import { slug, specialty, workStage } from "../../core/src/inputs.ts";
 import { boundedSessionId, type HarnessSession } from "../../core/src/turns.ts";
 import { record } from "./recorder.ts";
@@ -19,6 +20,8 @@ const event = z.object({
   terminationReason: z.string().default("NO_TOOL_CALL"),
   artifactDirectoryPath: z.string().optional(),
   lastUserInput: z.string().optional(),
+  cwd: z.string().optional().catch(undefined),
+  workspacePaths: z.array(z.string()).catch([]),
 });
 
 type Hook = z.infer<typeof event>;
@@ -86,6 +89,17 @@ function isStop(raw: unknown) {
   return typeof raw === "object" && raw !== null && "hookEventName" in raw && raw.hookEventName === "Stop";
 }
 
+/** Stop has no model-visible output unless it continues the run. The next turn's first hook checks again. */
+async function proofWarning({ cwd, workspacePaths }: Hook): Promise<string> {
+  const directories = new Set([cwd, ...workspacePaths].filter(path => path !== undefined));
+  if (!directories.size) directories.add(process.cwd());
+  const { unverified, problems } = await unverifiedEdits(Array.from(directories, directory => ({ directory })));
+
+  for (const problem of problems) console.error(problem);
+
+  return unverified.map(({ warning }) => warning).join("\n\n");
+}
+
 async function handleHook(raw: unknown): Promise<Output> {
   const stop = isStop(raw);
   const output: Output = stop ? { decision: "allow" } : {};
@@ -98,6 +112,23 @@ async function handleHook(raw: unknown): Promise<Output> {
     if (child && stop) return output;
     if (input.hookEventName === "PreInvocation" && input.invocationNum !== 0) return output;
 
+    // The House can be down while the work is still unproved, so the two reports stay independent.
+    const [warning] = await Promise.all([
+      child || input.hookEventName === "SessionStart" ? "" : proofWarning(input),
+      houseHook(input, output, stop, child),
+    ]);
+
+    if (stop && warning) console.error(warning);
+    else if (warning) (output.injectSteps ??= []).push({ systemMessage: { systemMessage: warning } });
+  } catch {
+    console.error("Antigravity hook degraded: unreadable event.");
+  }
+
+  return output;
+}
+
+async function houseHook(input: Hook, output: Output, stop: boolean, child: boolean) {
+  try {
     const room = process.argv[2];
     const config = resolveEnv(room ? { ...process.env, ATHANOR_ROOM: room } : process.env);
     const session = { harness: "antigravity", harness_session_id: input.conversationId };
@@ -107,7 +138,7 @@ async function handleHook(raw: unknown): Promise<Output> {
     try {
       if (stop) {
         await record(host, session, input, config.token);
-        return output;
+        return;
       }
 
       const text = await contextFor(host, input, session, config.token, child);
@@ -121,8 +152,6 @@ async function handleHook(raw: unknown): Promise<Output> {
   } catch {
     console.error(stop ? "Antigravity hook degraded: archive unavailable." : "Antigravity hook degraded: House context unavailable.");
   }
-
-  return output;
 }
 
 async function readEvent(): Promise<unknown> {

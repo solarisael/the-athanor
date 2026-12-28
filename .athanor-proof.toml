@@ -1,0 +1,19 @@
+[[surfaces]]
+name = "logic"
+paths = ["**/*.rs", "**/*.ts", "**/*.tsx", "**/*.mjs", "**/Cargo.toml", "Cargo.lock", "package.json", "bun.lock", ".athanor-proof.toml"]
+require = ["tests"]
+
+[[surfaces]]
+name = "ui"
+paths = ["**/*.css", "**/*.astro", "pulse/**/*.html"]
+require = ["ui"]
+artifact_paths = [".scratch/proof/ui.png"]
+
+[[surfaces]]
+name = "postgres"
+paths = ["**/*.sql"]
+require = ["sql"]
+
+[verifier]
+min_files = 3
+core_paths = ["crates/hearth/**", "crates/proof-gate/**", "crates/proof-tree/**"]

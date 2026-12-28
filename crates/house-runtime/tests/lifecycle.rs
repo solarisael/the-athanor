@@ -84,6 +84,9 @@ async fn retiring_room_fences_its_replacement_without_blocking_its_sibling(
     origami::install(&pool).await?;
     giga::Store::new(pool.clone()).install().await?;
     insula::install(&pool).await?;
+    sqlx::raw_sql(proof_receipts::INSTALL_SQL)
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO operators(operator_key,display_name) VALUES ('reader','Reader')")
         .execute(&pool)
         .await?;

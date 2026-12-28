@@ -27,6 +27,18 @@ missing = sql('TABLE proof.baseline EXCEPT TABLE proof.current_guards;')
 if missing:
     raise SystemExit(f'v1 guards changed or disabled: {missing}')
 
+# The receipt organ must support one replaceable row per repository, Git tree and proof kind.
+sql("""
+    BEGIN;
+    INSERT INTO proof_receipts(repo_key, git_tree_sha, proof_kind, verdict, command, surface,
+                               exit_code, artifact_paths, base_commit_sha, base_tree_sha,
+                               red_to_green, recorded_at)
+    VALUES ('fixture', repeat('a', 40), 'tests', 'pass', 'cargo test', 'rust', 0, '{}',
+            repeat('b', 40), repeat('c', 40), true, now())
+    ON CONFLICT (repo_key, git_tree_sha, proof_kind) DO UPDATE SET recorded_at = now();
+    ROLLBACK;
+""")
+
 # Reuse every negative assertion, transition and append-only probe verbatim.
 # Fail on fixture drift rather than silently skipping part of the v1 proof.
 script = Path('substrate/verify_schema_v1.sh').read_text()

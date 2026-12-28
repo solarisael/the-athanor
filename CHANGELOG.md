@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Added
+- `athanor gate` records proof against exact Git trees in Vault or PostgreSQL, checks structural regressions and project requirements, and installs an optional pre-commit hook. OMP checks commits and pushes; OMP and Antigravity warn about unverified edits (#181).
+
 ## [0.8.0-rc.9] — 2026-12-28
 
 ### Fixed

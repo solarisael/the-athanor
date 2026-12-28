@@ -4,8 +4,10 @@ import { catalog } from "../core/src/catalog.ts";
 import { orihonMode } from "../core/src/inputs.ts";
 import { redact } from "../core/src/turns.ts";
 import { registerCommands } from "./commands.ts";
+import { registerGate } from "./gate.ts";
 import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
+import { reminderMessage } from "./reminder.ts";
 import { execution, Session } from "./session.ts";
 import { discoverSkills, type SkillHints } from "./skills.ts";
 import { StructureGuard } from "./structure.ts";
@@ -134,11 +136,7 @@ export default function athanor(pi: ExtensionAPI) {
 
     if (!text) return fold ? { messages: folded } : undefined;
 
-    // Lesson text can be agent-authored. OMP's additionalContext would elevate it to developer authority.
-    return { messages: [...folded, {
-      role: "user" as const, synthetic: true, attribution: "agent" as const,
-      content: [{ type: "text" as const, text }], timestamp: Date.now(),
-    }] };
+    return { messages: [...folded, reminderMessage(text)] };
   });
 
   pi.on("before_agent_start", (event, ctx) => {
@@ -252,6 +250,9 @@ export default function athanor(pi: ExtensionAPI) {
       }
     },
   });
+
+  // Last, so that a folded history already stands when the gate adds its warning.
+  registerGate(pi);
 
   registerCommands(pi, {
     pipeline,

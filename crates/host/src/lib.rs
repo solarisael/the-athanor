@@ -1,6 +1,7 @@
-//! One House listener. Only the room resolved from the route grants access to a backend.
+//! One House listener. Room routes only grant access to the room resolved from the path.
 
 mod access;
+mod proof;
 mod socket;
 
 use std::sync::Arc;
@@ -29,6 +30,9 @@ pub fn router(house: Arc<House>, token: String) -> Router {
         .route("/room/{room}/session", post(session))
         .route("/room/{room}/spirits", get(spirits))
         .route("/room/{room}/insula/status", get(status))
+        .route("/v1/proof/record", post(proof::record))
+        .route("/v1/proof/status", post(proof::query))
+        .route("/v1/proof/query", post(proof::query))
         .route_layer(middleware::from_fn_with_state(digest, access::authenticate))
         .route("/health", get(health))
         .fallback(access::not_found)
@@ -62,37 +66,50 @@ async fn status(active: ActiveRoom) -> Result<Json<ServerResponse>, Rejection> {
         .map_err(reject)
 }
 
-async fn session(active: ActiveRoom, request: Request) -> Result<Json<PortableReply>, Rejection> {
-    let room = &active.room;
-    let body = Json::<PortableRequest>::from_request(request, &());
-    let bounded = tokio::time::timeout(Duration::from_secs(15), body);
-    let body = room
-        .cancel
-        .run_until_cancelled(bounded)
+async fn read_json<T: serde::de::DeserializeOwned>(
+    request: Request,
+    kind: &str,
+    code: &str,
+    expected: &str,
+) -> Result<T, Rejection> {
+    let body = Json::<T>::from_request(request, &());
+    let Json(input) = tokio::time::timeout(Duration::from_secs(15), body)
         .await
-        .ok_or_else(access::inactive)?;
-    let Json(command) = body
         .map_err(|_| {
             reject(Failure::new(
                 FailureClass::Timeout,
                 "body_timeout",
                 "host",
-                "Session body timed out",
+                format!("{kind} body timed out"),
             ))
         })?
         .map_err(|error| {
             if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
                 return (
                     error.status(),
-                    Json(invalid("body_limit", "Session body exceeds 2 MiB")),
+                    Json(invalid("body_limit", &format!("{kind} body exceeds 2 MiB"))),
                 );
             }
 
-            reject(invalid(
-                "invalid_session",
-                "Expected a portable session JSON request",
-            ))
+            reject(invalid(code, expected))
         })?;
+
+    Ok(input)
+}
+
+async fn session(active: ActiveRoom, request: Request) -> Result<Json<PortableReply>, Rejection> {
+    let room = &active.room;
+    let body = read_json::<PortableRequest>(
+        request,
+        "Session",
+        "invalid_session",
+        "Expected a portable session JSON request",
+    );
+    let command = room
+        .cancel
+        .run_until_cancelled(body)
+        .await
+        .ok_or_else(access::inactive)??;
 
     let sessions = room.sessions.clone();
     finish_write(room, async move { sessions.portable(command).await })

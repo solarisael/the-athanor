@@ -83,6 +83,45 @@ async function reception() {
     }
 }
 
+async function proofReceipts() {
+    const record = '/v1/proof/record';
+    const status = '/v1/proof/status';
+    const lookup = '/v1/proof/query';
+    const target = {
+        repo_key: 'sandbox/project', git_tree_sha: 'b'.repeat(40), base_commit_sha: 'c'.repeat(40),
+    };
+    const green = {
+        ...target, proof_kind: 'tests', verdict: 'pass', command: 'cargo test', surface: 'rust',
+        exit_code: 0, artifact_paths: ['target/report.txt'], base_tree_sha: 'a'.repeat(40),
+    };
+
+    for (const path of [record, status, lookup]) {
+        failure(await http(path, 401, {}, {}), ['unauthorized']);
+    }
+    failure(await http(record, 400, auth, { ...green, red_to_green: true }), ['invalid_input']);
+    failure(await http(record, 400, auth, { ...green, exit_code: 2 }), ['invalid_input']);
+    failure(await http(lookup, 400, auth, { ...target, git_tree_sha: 'HEAD' }), ['invalid_input']);
+    assert.deepEqual(await http(status, 200, auth, target), []);
+
+    const red = await http(record, 200, auth, {
+        ...green, git_tree_sha: green.base_tree_sha, verdict: 'fail', exit_code: 1,
+    });
+    assert.equal(red.red_to_green, false);
+    const receipt = await http(record, 200, auth, green);
+    assert(Number.isFinite(Date.parse(receipt.recorded_at)));
+    assert.deepEqual(receipt, { ...green, red_to_green: true, recorded_at: receipt.recorded_at });
+
+    for (const field of [{ command: 'cargo\0test' }, { surface: 'a\0b' }, { artifact_paths: ['a\0b'] },
+        { repo_key: 'a\0b' }, { repo_key: 'a'.repeat(2049) }, { proof_kind: 'b'.repeat(129) }]) {
+        failure(await http(record, 400, auth, { ...green, verdict: 'fail', ...field }), ['invalid_input']);
+    }
+
+    assert.deepEqual(await http(status, 200, auth, target), [receipt]);
+    assert.deepEqual(await http(lookup, 200, auth, { ...target, base_commit_sha: null }), [receipt]);
+    assert.deepEqual(await http(lookup, 200, auth, { ...target, base_commit_sha: 'd'.repeat(40) }), []);
+    assert.deepEqual(await http(status, 200, auth, { ...target, git_tree_sha: 'e'.repeat(40) }), []);
+}
+
 async function bounded(promise, label) {
     let timer;
     const deadline = new Promise((_, reject) => {
@@ -378,6 +417,7 @@ if (mode === 'postgres') {
 
 try {
     await reception();
+    await proofReceipts();
     const study = await connect('study');
     const garden = await connect('garden');
     const id = await memory(study);

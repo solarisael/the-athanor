@@ -28,7 +28,8 @@ function sandbox() {
 
 async function run(event: Record<string, unknown>, env = sandbox()) {
   const child = Bun.spawn([process.execPath, "--no-env-file", hook], {
-    env, stdin: new Blob([JSON.stringify({ conversationId: "root", ...event })]),
+    cwd: tmpdir(), env: { ...env, PATH: process.env.PATH },
+    stdin: new Blob([JSON.stringify({ conversationId: "root", ...event })]),
     stdout: "pipe", stderr: "pipe", timeout: event.hookEventName === "Stop" ? 23_000 : 4000,
   });
   const [code, stdout, stderr] = await Promise.all([

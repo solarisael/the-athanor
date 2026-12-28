@@ -17,6 +17,8 @@ hearth-ids = { path = "../hearth-ids" }
 insula = { path = "../insula" }
 jev-client = { path = "../jev-client" }
 origami = { path = "../origami" }
+proof-gate = { path = "../proof-gate" }
+proof-receipts = { path = "../proof-receipts" }
 protocol = { path = "../protocol" }
 sessions = { path = "../sessions" }
 sqlx.workspace = true

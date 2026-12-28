@@ -1,6 +1,7 @@
 //! One Host owns a House. Room handles are valid only until their cancellation signal.
 
 mod background;
+mod proof;
 mod spirits;
 
 use akasha::EmbedClient;
@@ -8,10 +9,15 @@ use anyhow::{Result, bail};
 use dispatch::{HouseBackend, RoomIdentity, VaultHouse};
 use hearth_ids::RoomKey;
 use jev_client::JevClient;
+use proof_receipts::Store;
 use protocol::HouseMode;
 use sessions::Sessions;
 use sqlx::PgPool;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::{Notify, RwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -46,6 +52,7 @@ pub enum RoomSource {
 pub struct House {
     runtime: Arc<Runtime>,
     pool: Option<PgPool>,
+    proofs: Store,
 }
 
 struct Runtime {
@@ -76,12 +83,11 @@ impl House {
             tasks: TaskTracker::new(),
             reconcile: Arc::default(),
         });
-        let mut house = Self {
-            runtime,
-            pool: None,
-        };
-        let result = match config.mode {
-            Mode::Vault { root, rooms } => house.runtime.open_vault(root, rooms).await,
+        let (pool, proofs, result) = match config.mode {
+            Mode::Vault { root, rooms } => {
+                let result = runtime.open_vault(&root, rooms).await;
+                (None, Store::vault(root), result)
+            }
             Mode::Postgres {
                 database_url,
                 nats_url,
@@ -90,18 +96,23 @@ impl House {
                 jev_client,
             } => {
                 let pool = PgPool::connect(&database_url).await?;
-                house.pool = Some(pool.clone());
-                spirits::start(
-                    house.runtime.clone(),
-                    pool,
+                let result = spirits::start(
+                    runtime.clone(),
+                    pool.clone(),
                     &nats_url,
                     config.secret,
                     source,
                     embed_client,
                     jev_client,
                 )
-                .await
+                .await;
+                (Some(pool.clone()), Store::postgres(pool), result)
             }
+        };
+        let house = Self {
+            runtime,
+            pool,
+            proofs,
         };
 
         if let Err(error) = result {
@@ -156,7 +167,7 @@ impl Runtime {
         self.room_root.cancel();
     }
 
-    async fn open_vault(&self, root: PathBuf, rooms: Vec<RoomKey>) -> Result<()> {
+    async fn open_vault(&self, root: &Path, rooms: Vec<RoomKey>) -> Result<()> {
         if rooms.is_empty() {
             bail!("Vault requires a configured room");
         }
@@ -170,7 +181,7 @@ impl Runtime {
                 room,
                 operator: None,
             };
-            let backend = HouseBackend::Vault(VaultHouse::open(&root, identity)?);
+            let backend = HouseBackend::Vault(VaultHouse::open(root, identity)?);
             self.publish(self.prepare(backend).await?).await;
         }
 

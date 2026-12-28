@@ -78,6 +78,7 @@ stage() {
 while IFS= read -r -d '' path; do
     stage "$path" "$path"
 done < "$work/assets"
+[[ -s $bundle/crates/proof-receipts/sql/install.sql ]] || die "missing proof receipt SQL"
 
 stage installer/keeper-session.ts installer/keeper-session.ts
 stage installer/install.sh install.sh 0755

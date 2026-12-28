@@ -7,7 +7,7 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/athanor-m4-target}
 bun install --frozen-lockfile --ignore-scripts
 bun run typecheck
 bun --no-env-file substrate/door-boundaries.ts
-cargo build --locked --quiet --bin pulse-proxy
+cargo build --locked --quiet --bin pulse-proxy --bin athanor
 # Build outside the House. Run inside it with the sandbox's private HOME.
 proxy_test=$(cargo test --locked --no-run -p pulse-proxy --test proxy --message-format=json |
     jq -er 'select(.reason=="compiler-artifact" and .target.name=="proxy" and .executable) | .executable')

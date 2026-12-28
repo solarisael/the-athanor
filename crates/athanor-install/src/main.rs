@@ -1,3 +1,4 @@
+mod gate;
 mod keeper;
 mod launch;
 mod paths;
@@ -18,6 +19,9 @@ use serde::Serialize;
 enum Cli {
     #[command(flatten)]
     Manage(Manage),
+    /// Record evidence and check a Git tree against its proof contract.
+    #[command(subcommand)]
+    Gate(gate::Gate),
     /// Build or verify an unpacked release without opening an installation.
     #[command(subcommand)]
     Manifest(Manifest),
@@ -101,6 +105,7 @@ enum Service {
 
 fn main() -> Result<()> {
     match Cli::parse() {
+        Cli::Gate(command) => gate::execute(command),
         Cli::Manage(command) => {
             // Even a status read can recover an interrupted journal. Let the
             // transaction settle and report its real outcome before exiting.

@@ -50,7 +50,7 @@ pub const TARGET: &str = "
     hallway_read_positions insula_observations insula_transition_houses insula_transitions
     insula_transitions_daily lesson_embeddings lesson_projects lesson_trigger_events lessons memories memory_amendments
     memory_thread_archive memory_thread_links memory_thread_members memory_thread_refs
-    memory_threads named_entities operators orihon_nodes orihon_units paper_boats
+    memory_threads named_entities operators orihon_nodes orihon_units paper_boats proof_receipts
     restart_capabilities restart_intent_events restart_intents room_settings spell_casts
     spell_eval_runs spell_tier_chains spellbook_pages spells spirit_texts spirits units
     worker_instances worker_notebooks worker_orihon_books worker_orihon_nodes worker_orihon_units

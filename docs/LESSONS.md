@@ -163,6 +163,8 @@ For work that spans several passes, a room and its subagents can share a noteboo
 
 ## Structural checks after edits
 
+The retry limit and environment overrides apply to mid-edit feedback only. The [commit gate](../USAGE.md#check-a-git-tree) compares changed files with their Git baseline using the default limits.
+
 OMP checks the complete result of a write, edit or applied AST rewrite for the room and its subagents. The check runs on Vault and PostgreSQL. It is separate from Recall and lesson triggers. It supports Rust, TypeScript, TSX, JavaScript and Python. It skips generated files, dependencies and test fixtures.
 
 - Review functions above 10 decision points. Correct functions above 15 and modules above 60.

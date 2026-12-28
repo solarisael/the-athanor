@@ -68,6 +68,7 @@ ROWS
 status=0
 {
     "$proxy_test" &&
+    bash substrate/gate-proof.sh &&
     bun --no-env-file test --isolate --timeout 15000 ./adapters/core/tests ./adapters/house-mcp/tests \
         ./adapters/antigravity/tests ./adapters/omp/tests ./pulse/tests &&
     if [[ $SANDBOX_MODE == postgres ]]; then check_firing_ledger; fi

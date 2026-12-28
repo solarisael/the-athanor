@@ -1,0 +1,13 @@
+[package]
+name = "proof-tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+structural-check = { path = "../structural-check" }
+tempfile = "3"
+
+[dev-dependencies]
+serde_json.workspace = true

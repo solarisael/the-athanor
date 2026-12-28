@@ -84,9 +84,9 @@ require(receipt['ignored_extra_tables'] == extras, 'wrong extra table report')
 require(receipt['embedding_model'] == os.environ['ATHANOR_IMPORT_EMBEDDING_MODEL'], 'wrong embedding model')
 
 busy = json.loads((work / 'busy.json').read_text())
-walked = {'name': 'public.gym_walk_ledger', 'row_count': 1}
-require(walked in busy['ignored_extra_tables'], 'replay reported a stale extra table count')
-require(busy | {'ignored_extra_tables': extras} == receipt, 'extra table changed the verified import')
+busy_extras = [{'name': name, 'row_count': 1 if name == 'public.gym_walk_ledger' else count}
+               for name, count in EXTRAS]
+require(busy == receipt | {'ignored_extra_tables': busy_extras}, 'replay changed more than the extra table count')
 
 # The migrated tables, listed before the fixture added anything beside them.
 legacy = (work / 'legacy_tables').read_text().split()

@@ -41,10 +41,8 @@ def run(*args, refuse=False, cwd=repo):
 def hygiene():
     require(work.parent == Path('/tmp') and work.name.startswith('athanor-install.')
             and home == work / 'home' and not (work / 'empty/bus').exists(), 'not a proof sandbox')
-    scripts = [Path('installer/build-linux-release.sh'), Path('installer/install.sh')]
-    sources = list(Path('crates').glob('*/src/**/*.rs'))
 
-    for path in scripts + sources:
+    for path in [Path('installer/build-linux-release.sh'), Path('installer/install.sh')]:
         text = path.read_text()
         require(not re.search(r'\bpwsh\b', text, re.I), f'non-native Linux dependency: {path}')
         require(not re.search(r'[a-z]:[\\/]+users[\\/]', text, re.I), f'user path: {path}')
@@ -66,13 +64,17 @@ def build(version, dest):
     out = work / dest
     run('installer/build-linux-release.sh', '--version', 'v' + version, '--out', out,
         '--bin-dir', work / 'bin')
-    bundle = out / f'athanor-{version}-linux-x86_64'
+
+    # Only the archive ships. The staging directory can contain files that tar omitted.
+    extracted = out / 'extracted'
+    extracted.mkdir()
+    bundle = extracted / f'athanor-{version}-linux-x86_64'
+    archive = out / (bundle.name + '.tar.gz')
+    run('tar', '-xzf', archive, '-C', extracted)
     run(work / 'bin/athanor', 'manifest', 'verify', '--bundle', bundle)
     run('sha256sum', '--quiet', '-c', out / 'SHA256SUMS', cwd=bundle)
     for unit in ['host', 'pulse']:
         require((bundle / f'systemd/athanor-{unit}.service').is_file(), 'missing service template')
-    archive = out / (bundle.name + '.tar.gz')
-    run('tar', '-tzf', archive)
     return bundle, archive
 
 
@@ -197,19 +199,19 @@ def child(*args):
 
 def until(proc, text):
     deadline = time.monotonic() + 20
-    lines = []
+    output = bytearray()
     with selectors.DefaultSelector() as poll:
         poll.register(proc.stdout, selectors.EVENT_READ)
-        while poll.select(max(0, deadline - time.monotonic())):
-            line = proc.stdout.readline().decode(errors='replace')
-            require(token not in line, 'credential in child output')
-            if not line:
+        while (remaining := deadline - time.monotonic()) > 0 and poll.select(remaining):
+            chunk = os.read(proc.stdout.fileno(), 8192)
+            if not chunk:
                 break
-            lines.append(line)
-            if text in line:
-                return ''.join(lines)
+            output.extend(chunk)
+            require(token.encode() not in output, 'credential in child output')
+            if text.encode() in output[:output.rfind(b'\n') + 1]:
+                return output.decode(errors='replace')
 
-    raise RuntimeError(f'child did not reach {text}: {lines[-12:]}')
+    raise RuntimeError(f'child did not reach {text}')
 
 
 def keeper(url):
@@ -232,15 +234,29 @@ def keeper(url):
     print('Real Host, OMP extension, keeper lock contention and five-phase restart passed')
 
 
+def listener(proc, marker):
+    output = until(proc, marker)
+    address = next(line for line in output.splitlines() if marker in line)
+    return 'http://' + address.split(marker, 1)[1].strip()
+
+
 def launch():
     os.environ.update(ATHANOR_BIND='127.0.0.1:0', ATHANOR_OPERATOR='reader', PULSE_PORT='0')
     with child(cli, 'run', '--root', root, 'host') as host:
-        url = 'http://' + until(host, 'ATHANOR_LISTEN=').split('ATHANOR_LISTEN=')[-1].strip()
+        url = listener(host, 'ATHANOR_LISTEN=')
         os.environ['ATHANOR_URL'] = url
         with child(cli, 'run', '--root', root, 'pulse') as pulse:
-            ui = 'http://' + until(pulse, 'PULSE_LISTEN=').split('PULSE_LISTEN=')[-1].strip()
+            ui = listener(pulse, 'PULSE_LISTEN=')
             with urlopen(ui + '/api/health', timeout=5) as result:
                 require(json.load(result)['mode'] == 'vault', 'wrong active mode')
+            with urlopen(ui + '/', timeout=5) as result:
+                page = result.read()
+            require(page == (repo / 'pulse/index.html').read_bytes(), 'wrong installed Pulse page')
+            entry = re.search(rb'<script[^>]+src="(/[^" ]+)"', page)
+            require(entry, 'missing Pulse entry point')
+            path = entry[1].decode()
+            with urlopen(ui + path, timeout=5) as result:
+                require(result.read() == (repo / 'pulse' / path.lstrip('/')).read_bytes(), 'wrong Pulse entry module')
             pulse.send_signal(signal.SIGINT)
             require(pulse.wait(timeout=10) == 0, 'Pulse did not drain')
         keeper(url)

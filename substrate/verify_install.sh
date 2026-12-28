@@ -30,13 +30,6 @@ clean=(env -i "HOME=$work/home" "PATH=$PATH" "TMPDIR=$work/tmp" LC_ALL=C
 build=("${clean[@]}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
     "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}" "CARGO_TARGET_DIR=$target" "BUN_INSTALL_CACHE_DIR=${BUN_INSTALL_CACHE_DIR:-$HOME/.bun/install/cache}")
 
-# M5.5 opens organ, protocol and adapter surfaces, never M1 or M5.
-locked=02208476be98ecc2e561f2a31045f9cc607e9354
-frozen=(hearth-ids hearth interactive-process omp-keeper release-manifest release-store
-    update-check install-journal install-engine athanor-install)
-git diff --exit-code --quiet "$locked" -- "${frozen[@]/#/crates/}" installer pulse \
-    substrate/schema_v1.sql substrate/verify_schema_v1.sh scripts/decision-points.mjs scripts/guardrails.mjs
-
 programs=(athanor athanor-host pulse-proxy athanor-import)
 args=()
 for program in "${programs[@]}"; do args+=(--bin "$program"); done

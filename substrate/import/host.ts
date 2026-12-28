@@ -42,9 +42,12 @@ try {
     assert.equal(await door('study'), 200);
     assert(closed >= 400 && closed < 500);
 
-    for (const id of ['408', shared.id]) {
-        assert.equal(await door(scalar(`SELECT room FROM memories WHERE id=${id}`)), closed);
-    }
+    const importedRoom = scalar('SELECT room FROM memories WHERE id=408');
+    const writableRoom = scalar('SELECT room FROM akasha_commons_rooms WHERE writable');
+    assert.equal(scalar('SELECT m.id FROM memories m JOIN akasha_commons_rooms c USING (room) WHERE c.writable'), shared.id);
+    assert.notEqual(importedRoom, writableRoom);
+    assert.equal(await door(importedRoom), closed);
+    assert.equal(await door(writableRoom), closed);
 
     const wake = await client.request({ type: 'continuity', action: 'wake' });
     assert(wake.type === 'continuity' && wake.action === 'wake');
@@ -53,12 +56,24 @@ try {
     assert.equal(wake.boat.body, 'Relieve the watch.');
     assert.deepEqual(wake.unboated, [], 'shared writes must not enter a room handoff');
 
-    const familiar = await client.request({ type: 'prepare_context', query: 'lighthouse',
-        familiar: 'cisma-kitten', project: 'tidebook', max_bytes: 8192 });
-    assert(familiar.type === 'context_prepared');
-    assert.match(familiar.text, /Check the tide before writing/);
-    assert.match(familiar.text, /Use the tidebook/);
-    assert.doesNotMatch(familiar.text, /Recall|Past conversation notes/);
+    // Prove each private source is retrievable before checking the same query as a worker.
+    const context = async (query: string, familiar?: string) => {
+        const reply = await client.request({ type: 'prepare_context', query, familiar, project: 'tidebook', max_bytes: 8192 });
+        assert(reply.type === 'context_prepared');
+        return reply.text;
+    };
+    const worker = 'import-reader';
+    const tide = await context('tide', worker);
+    const light = await context('lighthouse', worker);
+
+    assert.match(await context('tide'), /Check the tide\./);
+    assert.match(await context('lighthouse'), /The lighthouse flashes twice/);
+    assert.match(tide, /Check the tide before writing/);
+    assert.doesNotMatch(light, /Check the tide before writing/);
+    for (const text of [tide, light]) {
+        assert.match(text, /Use the tidebook/);
+        assert.doesNotMatch(text, /The lighthouse flashes twice|Check the tide\./);
+    }
 
     const registry = await client.request({ type: 'commons', action: 'lessons_query',
         family: 'coding', ids: [3003], trigger_only: true });

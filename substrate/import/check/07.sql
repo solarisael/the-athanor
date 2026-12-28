@@ -17,7 +17,7 @@ DO $$ BEGIN
         JOIN spell_casts c ON c.room=r.room AND c.registry_scope=r.room
         CROSS JOIN LATERAL effective_spells(r.room) s
         CROSS JOIN LATERAL effective_spell_tiers(r.room) t
-        WHERE r.spirit_name='Navigator' AND r.room LIKE 'legacy-room-%'
+        WHERE r.spirit_name='Navigator' AND r.room LIKE 'legacy-room-%' AND r.room <> 'legacy-room-1'
           AND b.body_json='{"spells":["survey"]}' AND n.id=7201 AND n.term_key='Compass'
           AND s.scope=r.room AND s.spell_id='survey' AND NOT s.definition ? 'gitSha'
           AND t.scope=r.room AND t.tier='scout' AND NOT t.strict_models

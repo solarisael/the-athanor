@@ -52,6 +52,7 @@ BEGIN
        OR EXISTS (SELECT FROM akasha_recallable('garden', 'former'))
        OR EXISTS (SELECT FROM memories m JOIN akasha_commons_rooms c USING (room)
                   JOIN akasha_recallable(c.room, 'reader') r ON true)
+       OR EXISTS (SELECT FROM akasha_commons_rooms WHERE writable)
        OR (SELECT array_agg(c.room || ':' || s.status) FROM akasha_commons_rooms c JOIN spirits s USING (room))
            IS DISTINCT FROM (SELECT ARRAY[room || ':retired'] FROM memories WHERE id = 408) THEN
         RAISE EXCEPTION 'House commons missing, too wide or open to its own room';

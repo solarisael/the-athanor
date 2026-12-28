@@ -33,6 +33,8 @@ BEGIN
     ) OR NOT EXISTS (
         SELECT FROM room_settings WHERE room = 'legacy-house-1' AND key = 'archive' AND value_json = 'null'::jsonb
     ) OR NOT EXISTS (
+        SELECT FROM room_settings WHERE room = 'legacy-room-1' AND key = 'archive' AND value_json = 'false'::jsonb
+    ) OR NOT EXISTS (
         SELECT FROM room_settings WHERE room = 'study' AND key = 'recall' AND updated_at = '2024-02-07T00:00Z'
           AND value_json = '{"enabled":false,"limit":4}'
     ) THEN RAISE EXCEPTION 'room settings lost JSON types or reserved bridge collided'; END IF;

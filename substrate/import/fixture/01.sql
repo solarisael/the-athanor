@@ -21,7 +21,8 @@ FROM (VALUES
 INSERT INTO room_settings (room_key, key, value, updated_at) VALUES
     ('study', 'recall', '{"enabled":false,"limit":4}', '2024-02-07T00:00Z'),
     ('house', 'archive', '"commons"', '2024-02-08T00:00Z'),
-    ('legacy-house-1', 'archive', 'null', '2024-02-09T00:00Z');
+    ('legacy-house-1', 'archive', 'null', '2024-02-09T00:00Z'),
+    ('legacy-room-1', 'archive', 'false', '2024-02-10T00:00Z');
 
 INSERT INTO spellbook_pages (scope, page, updated_at) VALUES
     ('house', '{"spells":["light","wind"]}', '2024-02-10T00:00Z'),

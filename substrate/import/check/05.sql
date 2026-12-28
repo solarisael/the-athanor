@@ -46,8 +46,10 @@ BEGIN
     IF EXISTS (SELECT FROM restart_intents WHERE requester_session = 'unbound')
        OR NOT EXISTS (SELECT FROM import_archive WHERE rel = 'restart.intents' AND doc->>'requester_session' = 'unbound')
        OR EXISTS (SELECT FROM restart_capabilities)
-       OR EXISTS (SELECT FROM docket_capabilities c JOIN import_archive a
-            ON a.rel='docket.room_capabilities' AND c.digest=decode(a.doc->>'capability_hash','hex'))
+       OR NOT EXISTS (SELECT FROM import_archive WHERE rel='docket.room_capabilities'
+            AND doc->>'room'='study' AND doc->>'capability_hash'=repeat('a',64))
+       OR NOT EXISTS (SELECT FROM docket_capabilities WHERE room='study')
+       OR EXISTS (SELECT FROM docket_capabilities WHERE digest=decode(repeat('a',64),'hex'))
        OR NOT EXISTS (SELECT FROM import_archive WHERE rel='restart.principal_capabilities'
             AND doc->>'principal'='study' AND doc->>'capability_hash'=repeat('d',64))
        OR (SELECT count(*) FROM import_archive WHERE rel = 'restart.principal_capabilities'

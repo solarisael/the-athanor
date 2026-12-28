@@ -14,20 +14,18 @@ use protocol::commands::commons::{LessonFamily, LessonFire, LessonSurface, Patte
 pub async fn evaluate(
     ctx: &Context<'_>,
     session: &str,
+    turn: Option<u32>,
     project: Option<Slug>,
     inputs: &[LessonSurface],
     choices: Vec<Slug>,
 ) -> F<Reply> {
     let active_project = project.as_ref().map(|p| p.as_str().to_owned());
-    let quiet: Option<String> = sqlx::query_scalar(
-        "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='recall-mode'",
-    )
-    .bind(ctx.actor.room.as_str())
-    .fetch_optional(ctx.pool)
-    .await
-    .map_err(sql)?;
 
-    if quiet.as_deref() == Some("quiet") {
+    if is_quiet(ctx).await? {
+        firing::advance_turn(ctx.pool, &ctx.actor.room, session, turn)
+            .await
+            .map_err(failure)?;
+
         return Ok(Reply::LessonsEvaluate {
             active_project,
             project_choices: Vec::new(),
@@ -38,15 +36,18 @@ pub async fn evaluate(
     }
 
     let surfaces: Vec<_> = inputs.iter().map(surface).collect();
+
     let report = firing::match_and_record(
         ctx.pool,
         &ctx.actor.room,
         session,
+        turn,
         project.as_ref(),
         &surfaces,
     )
     .await
     .map_err(failure)?;
+
     let mut fired = report
         .fired
         .into_iter()
@@ -54,15 +55,9 @@ pub async fn evaluate(
         .collect::<F<Vec<_>>>()?;
     let repeated = repeated_blocks(ctx, session, project.as_ref(), &surfaces, &fired).await?;
     fired.extend(repeated);
-    let editing = surfaces.iter().any(|s| {
-        matches!(
-            s,
-            Surface::Tool {
-                name: "edit" | "write" | "ast_edit",
-                ..
-            }
-        )
-    });
+
+    let editing = surfaces.iter().any(is_edit);
+
     Ok(Reply::LessonsEvaluate {
         project_choices: if editing && active_project.is_none() {
             choices
@@ -74,6 +69,28 @@ pub async fn evaluate(
         fired,
         ast_unavailable: u32::try_from(report.ast_unavailable.len()).map_err(storage)?,
     })
+}
+
+fn is_edit(surface: &Surface<'_>) -> bool {
+    matches!(
+        surface,
+        Surface::Tool {
+            name: "edit" | "write" | "ast_edit",
+            ..
+        }
+    )
+}
+
+async fn is_quiet(ctx: &Context<'_>) -> F<bool> {
+    let mode: Option<String> = sqlx::query_scalar(
+        "SELECT value_json->>'mode' FROM room_settings WHERE room=$1 AND key='recall-mode'",
+    )
+    .bind(ctx.actor.room.as_str())
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(sql)?;
+
+    Ok(mode.as_deref() == Some("quiet"))
 }
 
 #[derive(sqlx::FromRow)]

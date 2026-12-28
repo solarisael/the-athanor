@@ -18,6 +18,11 @@ type Surface =
   | { surface: "tool"; name: string; path: string | undefined; text?: string };
 type ProjectSurfaces = [string | undefined, Surface[]][];
 
+export function savedTurn(ctx: ExtensionContext, clock: string) {
+  const entry = ctx.sessionManager.getBranch().findLast(item => item.type === "custom" && item.customType === clock);
+  return entry?.type === "custom" && typeof entry.data === "number" ? entry.data : 1;
+}
+
 /** Checks agent output against the House lessons. Keep one guard per agent and session. */
 export class LessonGuard {
   #session?: string;
@@ -27,7 +32,15 @@ export class LessonGuard {
   #warned = false;
   readonly #pending = new Map<string, string>();
 
-  constructor(private readonly timeoutMs = 5_000) {}
+  constructor(private readonly timeoutMs = 5_000, private nextTurn = 1) {}
+
+  get turn() {
+    return this.nextTurn;
+  }
+
+  endTurn() {
+    return ++this.nextTurn;
+  }
 
   /** Blocks a call that breaks a `block` lesson. Shows `remind` lessons without blocking. */
   async tool(
@@ -89,7 +102,7 @@ export class LessonGuard {
       const surfaces: Surface[] = Array.from(pieces(text), text => ({ surface: "prose", text }));
 
       return [[await project, surfaces]];
-    });
+    }, undefined, Math.max(1, this.nextTurn - 1));
 
     return showLessons(ctx, fired, fired.some(({ urgency }) => urgency === "block") ? "warning" : "info");
   }
@@ -97,6 +110,7 @@ export class LessonGuard {
   /** OMP blocks the call when a hook throws or hangs. A failure here must never do that, so it becomes a notice. */
   async #check(
     ctx: ExtensionContext, request: Request, collect: () => Promise<ProjectSurfaces>, contacts?: Contacts,
+    completedTurn?: number,
   ): Promise<Fire[]> {
     // A universal lesson can fire once for each project in a single edit.
     const fired = new Map<number, Fire>();
@@ -109,12 +123,14 @@ export class LessonGuard {
       const session_id = lessonSessionId(ctx);
       const project_session_id = ctx.agent.kind === "sub" ? projectSessionId(ctx) : undefined;
       this.#enter(session_id);
+      // agent_end supplies final prose after turn_end advanced the counter.
+      const turn = completedTurn ?? this.nextTurn;
 
       for (const [project, surfaces] of await Promise.race([collect(), expired])) {
         for (let at = 0; at < surfaces.length; at += surfacesPerRequest) {
           const reply = await Promise.race([
             request("lessons_evaluate", {
-              session_id, project_session_id, project, surfaces: surfaces.slice(at, at + surfacesPerRequest),
+              session_id, project_session_id, project, turn, surfaces: surfaces.slice(at, at + surfacesPerRequest),
             }),
             expired,
           ]);
@@ -150,8 +166,10 @@ export class LessonGuard {
   #enter(session: string) {
     if (session === this.#session) return;
 
+    if (this.#session !== undefined) this.nextTurn = 1;
     this.#session = session;
     this.#pending.clear();
+
     this.#projects = new ProjectFinder();
     this.#lastPath = undefined;
     this.#first = true;

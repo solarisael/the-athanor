@@ -236,6 +236,7 @@ export const lessonTrigger = z.strictObject({
     trigger_scope: triggerScope.array().optional(),
     language_keys: slug.array().optional(),
     urgency: urgency.optional(),
+    repeat_cooldown_turns: z.uint32().positive().nullish(),
     repeat_cooldown_secs: z.uint32().positive().nullish(),
 });
 

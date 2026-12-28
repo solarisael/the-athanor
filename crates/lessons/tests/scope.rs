@@ -559,11 +559,11 @@ async fn stored_path_scopes_fire_and_refused_ones_leave_the_trigger_intact(
         edit(Some("docs/a.md")),
         Surface::Prose("danger"),
     ];
-    let quiet = lessons::firing::match_and_record(&pool, &alpha, "s", None, &missed).await?;
+    let quiet = lessons::firing::match_and_record(&pool, &alpha, "s", None, None, &missed).await?;
     assert!(quiet.fired.is_empty(), "{:?}", quiet.fired);
 
     let surfaces = [edit(Some("docs/a.md")), edit(Some(r"C:\repo\src\a.wgsl"))];
-    let loud = lessons::firing::match_and_record(&pool, &alpha, "s", None, &surfaces).await?;
+    let loud = lessons::firing::match_and_record(&pool, &alpha, "s", None, None, &surfaces).await?;
     assert_eq!(
         loud.fired
             .iter()

@@ -16,8 +16,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            function_lines: 150,
-            file_lines: 700,
+            function_lines: 60,
+            file_lines: 350,
         }
     }
 }

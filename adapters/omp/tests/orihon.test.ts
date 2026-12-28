@@ -689,7 +689,8 @@ test.if(SANDBOX_MODE === "postgres")("a task retries a complete batch with its o
   try {
     await worker.assignment("Check the river mouth.");
     await worker.step(0, "shoal");
-    const last = session.getLeafEntry();
+    // Turn-end metadata follows the result but must never become the archive origin.
+    const last = session.getBranch().findLast(entry => entry.type === "message");
     if (last?.type !== "message" || last.message.role !== "toolResult") throw new Error("Expected a saved result");
     await worker.endRun();
     await worker.endRun();

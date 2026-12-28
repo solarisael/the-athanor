@@ -1,5 +1,8 @@
 //! Lesson evaluation through the typed door, against the real store and ledger.
 
+#[path = "evaluation/turns.rs"]
+mod turns;
+
 use anyhow::{Result, bail};
 use dispatch_context::Context;
 use hearth_ids::{CommonsOrRoomKey, OperatorKey, PositiveId, RoomKey, Slug};
@@ -55,7 +58,17 @@ impl Desk {
         project: Option<&str>,
         surfaces: Value,
     ) -> Result<Value> {
-        let frame: ClientEnvelope = serde_json::from_value(json!({
+        self.evaluate_turn(session, None, project, surfaces).await
+    }
+
+    async fn evaluate_turn(
+        &self,
+        session: &str,
+        turn: Option<u32>,
+        project: Option<&str>,
+        surfaces: Value,
+    ) -> Result<Value> {
+        let mut request = json!({
             "meta": {"room": "north", "request_id": "550e8400-e29b-41d4-a716-446655440000"},
             "command": {
                 "type": "commons",
@@ -64,7 +77,12 @@ impl Desk {
                 "project": project,
                 "surfaces": surfaces,
             },
-        }))?;
+        });
+        if let Some(turn) = turn {
+            request["command"]["turn"] = json!(turn);
+        }
+
+        let frame: ClientEnvelope = serde_json::from_value(request)?;
         let ClientCommand::Commons(command) = &frame.command else {
             bail!("expected a commons command")
         };
@@ -207,14 +225,18 @@ async fn a_repeated_block_still_obeys_its_scope_and_current_policy(pool: PgPool)
     sqlx::query("UPDATE lessons SET trigger_spec = trigger_spec #- '{trigger,urgency}'")
         .execute(&desk.pool)
         .await?;
-    let reply = desk.evaluate("watch", Some("demo"), shader.clone()).await?;
+    let reply = desk
+        .evaluate_turn("watch", Some(3), Some("demo"), shader.clone())
+        .await?;
     assert_eq!(fired(&reply), blocked);
 
     let house = CommonsOrRoomKey::Commons;
     let reminder = serde_json::from_value(trigger("remind"))?;
     for policy in [Some(&reminder), None] {
         store::set_trigger(&desk.pool, &house, id, policy).await?;
-        let reply = desk.evaluate("watch", Some("demo"), shader.clone()).await?;
+        let reply = desk
+            .evaluate_turn("watch", Some(3), Some("demo"), shader.clone())
+            .await?;
         assert!(fired(&reply).is_empty(), "{reply}");
     }
     assert_eq!(desk.ledger_rows("watch").await?, 1);

@@ -191,7 +191,7 @@ for (const agent of [undefined, { kind: "sub", id: "8-Sun", name: "worker-alpha"
         const { details } = await invoke("remember", { kind: "lesson", family: "coding", slug, title, body: title });
         await invoke("update_lesson", {
           target: { family: "coding", id: Number((details as { id: number }).id), expected_title: title },
-          patch: { trigger: { condition: [slug], trigger_scope: [scope], urgency: "remind", repeat_cooldown_secs: 3600 } },
+          patch: { trigger: { condition: [slug], trigger_scope: [scope], urgency: "remind", repeat_cooldown_turns: 3 } },
         });
       }
 

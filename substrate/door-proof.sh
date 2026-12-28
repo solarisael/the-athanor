@@ -43,24 +43,36 @@ IFS= read -rt 10 ready <&5
 export SANDBOX_PROXY_URL=http://${BASH_REMATCH[1]}
 
 # No door returns lesson firing events, so compare the ledger with what live-ttsr.test.ts did
-# in its two OMP sessions. A blocked repeat inside the cooldown adds no row.
+# across OMP executions. A blocked repeat inside the cooldown adds no row.
 check_firing_ledger() {
-    local first second rows
+    local first second main kitten_a kitten_b rows
     { read -r first && read -r second; } <"$work/live-ttsr-sessions" || return
-    rows=$(psql -XqAt -v ON_ERROR_STOP=1 -v first="$first" -v second="$second" "$pg_url" <<'SQL'
-SELECT l.slug, CASE e.session_id WHEN :'first' THEN 'first' WHEN :'second' THEN 'second' END AS session,
-       e.room, e.surface, e.tool_name, substring(e.path from '[^/]+$'), e.pattern_kind, e.matched_pattern, e.urgency
+    { read -r main && read -r kitten_a && read -r kitten_b; } <"$work/live-ttsr-turns" || return
+    rows=$(psql -XqAt -v ON_ERROR_STOP=1 -v first="$first" -v second="$second" \
+        -v main="$main" -v a="$kitten_a" -v b="$kitten_b" "$pg_url" <<'SQL'
+SELECT l.slug, CASE e.session_id WHEN :'first' THEN 'first' WHEN :'second' THEN 'second'
+       WHEN :'main' THEN 'main' WHEN :'a' THEN 'a' WHEN :'b' THEN 'b' END AS session,
+       e.room, e.surface, e.tool_name, substring(e.path from '[^/]+$'), e.pattern_kind, e.matched_pattern, e.urgency, e.turn_seq
 FROM lesson_trigger_events e JOIN lessons l ON l.id = e.lesson_id
 WHERE l.slug LIKE 'live-ttsr-%' ORDER BY l.slug, session, e.id;
 SQL
     ) || return
     diff -u --label expected --label ledger - <(printf '%s\n' "$rows") <<'ROWS'
-live-ttsr-foam|first|study|tool|write|foam.wgsl|regex|\bfoam_passes\b|remind
-live-ttsr-foam|second|study|tool|edit|depth.wgsl|regex|\bfoam_passes\b|remind
-live-ttsr-lantern|first|study|tool|write|lantern.wgsl|regex|\bdoor_lantern_raw\b|block
-live-ttsr-reef|first|study|tool|edit|reef.wgsl|regex|\bdiscard\s*;|block
-live-ttsr-shoal|first|study|tool|edit|depth.wgsl|regex|\bdiscard\s*;|block
-live-ttsr-shoal|second|study|tool|edit|depth.wgsl|regex|\bdiscard\s*;|block
+live-ttsr-clock|a|study|tool|write|tidal-clock.sql|regex|tidal_epoch|remind|1
+live-ttsr-clock|a|study|tool|write|tidal-clock.sql|regex|tidal_epoch|remind|4
+live-ttsr-clock|b|study|tool|write|tidal-clock.sql|regex|tidal_epoch|remind|1
+live-ttsr-clock|b|study|tool|write|tidal-clock.sql|regex|tidal_epoch|remind|4
+live-ttsr-clock|main|study|tool|write|tidal-clock.sql|regex|tidal_epoch|remind|1
+live-ttsr-clock|main|study|tool|write|tidal-clock.sql|regex|tidal_epoch|remind|4
+live-ttsr-foam|first|study|tool|write|foam.wgsl|regex|\bfoam_passes\b|remind|1
+live-ttsr-foam|second|study|tool|edit|depth.wgsl|regex|\bfoam_passes\b|remind|1
+live-ttsr-lantern|first|study|tool|write|lantern.wgsl|regex|\bdoor_lantern_raw\b|block|1
+live-ttsr-reef|first|study|tool|edit|reef.wgsl|regex|\bdiscard\s*;|block|1
+live-ttsr-shoal|first|study|tool|edit|depth.wgsl|regex|\bdiscard\s*;|block|1
+live-ttsr-shoal|second|study|tool|edit|depth.wgsl|regex|\bdiscard\s*;|block|1
+live-ttsr-tables|a|study|tool|write|tidal-clock.sql|surface|sql|remind|1
+live-ttsr-tables|b|study|tool|write|tidal-clock.sql|surface|sql|remind|1
+live-ttsr-tables|main|study|tool|write|tidal-clock.sql|surface|sql|remind|1
 ROWS
 }
 

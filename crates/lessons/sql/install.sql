@@ -70,6 +70,17 @@ CREATE TABLE IF NOT EXISTS lesson_trigger_events (
     urgency text NOT NULL CHECK (urgency IN ('block', 'remind'))
 );
 
+-- Existing audit events have no execution turn. Keep their history intact.
+ALTER TABLE lesson_trigger_events
+    ADD COLUMN IF NOT EXISTS turn_seq bigint CHECK (turn_seq >= 0);
+
+CREATE TABLE IF NOT EXISTS lesson_evaluation_turns (
+    room text NOT NULL REFERENCES spirits(room),
+    session_id text NOT NULL CHECK (btrim(session_id) <> ''),
+    turn_seq bigint NOT NULL CHECK (turn_seq >= 0),
+    PRIMARY KEY (room, session_id)
+);
+
 ALTER TABLE lesson_trigger_events
     DROP CONSTRAINT IF EXISTS lesson_trigger_events_pattern_kind_check,
     ADD CONSTRAINT lesson_trigger_events_pattern_kind_check

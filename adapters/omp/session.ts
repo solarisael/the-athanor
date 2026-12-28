@@ -10,7 +10,7 @@ import { chooseMode, ompSession, type Fold } from "./orihon.ts";
 import { familiarFor, lessonSessionId, ProjectFinder, projectSessionId } from "./project.ts";
 import type { TaskBook } from "./task-book.ts";
 import { contextMessage, promptQuery, showStatus } from "./transcript.ts";
-import { LessonGuard } from "./ttsr.ts";
+import { LessonGuard, savedTurn } from "./ttsr.ts";
 
 export function execution(ctx: ExtensionContext) {
   return JSON.stringify([ctx.sessionManager.getSessionId(), ctx.agent.kind, ctx.agent.id]);
@@ -63,10 +63,14 @@ export class Session {
 
     if (existing) return existing;
 
-    const guard = new LessonGuard();
+    const guard = new LessonGuard(undefined, savedTurn(ctx, this.clockKey(ctx)));
     this.guards.set(key, guard);
 
     return guard;
+  }
+
+  clockKey(ctx: ExtensionContext) {
+    return `athanor.lesson-turn:${this.config.room}:${execution(ctx)}`;
   }
 
   readonly chat = new ChatMirror();
@@ -141,13 +145,17 @@ export class Session {
   private async lessonTool(name: string, raw: object, ctx: ExtensionContext) {
     const session_id = projectSessionId(ctx);
     const child = ctx.agent.kind === "sub";
+
     if (name === "set_active_project" && child) throw new Error("Only the primary agent can pin a project");
     if (name === "active_project" || name === "set_active_project") return this.request(name, { ...raw, session_id });
 
     const project = "project" in raw ? raw.project : await this.#projects.find(ctx.cwd);
+
     if (name === "lessons_evaluate") {
+      const turn = this.guard(ctx).turn;
+
       return this.request(name, {
-        ...raw, project, session_id: lessonSessionId(ctx), project_session_id: child ? session_id : undefined,
+        ...raw, project, turn, session_id: lessonSessionId(ctx), project_session_id: child ? session_id : undefined,
       });
     }
 

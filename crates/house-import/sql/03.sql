@@ -52,6 +52,7 @@ SELECT id, family,
                    'language_keys', doc->'language_keys',
                    'urgency', coalesce(doc->>'interrupt_mode', 'block'),
                    'repeat_cooldown_secs', doc->'repeat_cooldown_secs',
+                   'repeat_cooldown_turns', doc->'repeat_cooldown_turns',
                    'trigger_scope', ARRAY(
                        SELECT CASE WHEN path IS NOT NULL
                                    THEN jsonb_build_object('named_tool_path',

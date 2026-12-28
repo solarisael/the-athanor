@@ -199,6 +199,7 @@ export const organTools = [
     tool("lessons_evaluate", "Check 1 to 16 prose or tool inputs against active triggers. Pass tool paths even without text. Reuse session_id for cooldowns and project continuity. Workers can inherit project_session_id. Returns the resolved project, stages and new reminders or blocks.", context,
         { type: "commons", action: "lessons_evaluate" }, z.strictObject({
             session_id: text(128), project_session_id: text(128).optional(), project: slug.nullish(),
+            turn: z.uint32().nullish(),
             surfaces: lessonSurface.array().min(1).max(16),
         })),
 

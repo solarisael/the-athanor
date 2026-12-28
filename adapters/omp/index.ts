@@ -105,6 +105,7 @@ export default function athanor(pi: ExtensionAPI) {
   });
 
   pi.on("turn_end", (event, ctx) => {
+    if (session) pi.appendEntry(session.clockKey(ctx), session.guard(ctx).endTurn());
     if (ctx.agent.kind === "sub") return session?.task?.turn(event);
   });
 

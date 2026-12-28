@@ -263,7 +263,7 @@ test("an Orihon search, an even fold budget and a full batch without paths or a 
     const search = { mode: "search", query: "tide", limit: 3 };
     const even = { budget_bytes: 2_048, target_bytes: 2_048, tail_units: 1 };
     const batch = {
-        session_id: "s", project: null,
+        session_id: "s", project: null, turn: 4,
         surfaces: Array.from({ length: 16 }, () => ({ surface: "tool", name: "bash", path: null, text: "ls" })),
     };
 

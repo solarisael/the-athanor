@@ -49,6 +49,7 @@ pub async fn match_and_record(
     pool: &PgPool,
     room: &RoomKey,
     session: &str,
+    turn: Option<u32>,
     project: Option<&Slug>,
     surfaces: &[Surface<'_>],
 ) -> Result<Report, Error> {
@@ -75,8 +76,10 @@ pub async fn match_and_record(
         }
     }
 
-    if !hits.is_empty() {
-        report.fired = record(pool, room, session, &hits).await?;
+    if hits.is_empty() {
+        advance_turn(pool, room, session, turn).await?;
+    } else {
+        report.fired = record(pool, room, session, turn, &hits).await?;
     }
 
     Ok(report)
@@ -174,16 +177,48 @@ impl<'a> Hit<'a> {
     }
 }
 
+/// Advance a session even when matching is disabled. An explicit turn raises
+/// the fallback watermark but remains the turn used for that evaluation.
+pub async fn advance_turn<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    room: &RoomKey,
+    session: &str,
+    turn: Option<u32>,
+) -> Result<i64, Error> {
+    if session.trim().is_empty() {
+        return Err(Error::InvalidInput("expected a session"));
+    }
+
+    let turn = sqlx::query_scalar(
+        "INSERT INTO lesson_evaluation_turns AS t (room, session_id, turn_seq)
+         VALUES ($1, $2, coalesce($3, 1::bigint))
+         ON CONFLICT (room, session_id) DO UPDATE
+         SET turn_seq = CASE WHEN $3 IS NULL THEN t.turn_seq + 1
+                             ELSE greatest(t.turn_seq, $3) END
+         RETURNING coalesce($3, turn_seq)",
+    )
+    .bind(room.as_str())
+    .bind(session)
+    .bind(turn.map(i64::from))
+    .fetch_one(executor)
+    .await?;
+
+    Ok(turn)
+}
+
 async fn record(
     pool: &PgPool,
     room: &RoomKey,
     session: &str,
+    turn: Option<u32>,
     hits: &[Hit<'_>],
 ) -> Result<Vec<Fire>, Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
+
+    let turn = advance_turn(&mut *tx, room, session, turn).await?;
 
     // Shared locks fence edits without excluding other rooms. Serialize room
     // counts in lesson order, then read history in a fresh statement snapshot.
@@ -203,33 +238,13 @@ async fn record(
         return Err(Error::Changed);
     }
 
-    let fires = sqlx::query_as(
-        "WITH hits AS (
-            SELECT * FROM jsonb_to_recordset($1) AS h(
-                lesson_id bigint, surface_index int, surface text, tool_name text, path text,
-                pattern_kind text, matched_pattern text, match_start bigint, urgency text)
-         ), history AS (
-            SELECT lesson_id, count(*) AS fires, max(fired_at) FILTER (WHERE session_id = $3) AS last_fire
-            FROM lesson_trigger_events JOIN hits USING (lesson_id) WHERE room = $2 GROUP BY lesson_id
-         ), recorded AS (
-            INSERT INTO lesson_trigger_events
-                (lesson_id,room,session_id,surface,tool_name,path,pattern_kind,matched_pattern,urgency)
-            SELECT lesson_id,$2,$3,surface,tool_name,path,pattern_kind,matched_pattern,urgency
-            FROM hits LEFT JOIN history USING (lesson_id) JOIN lessons ON id = lesson_id
-            WHERE last_fire IS NULL OR (pattern_kind <> 'surface'
-                AND extract(epoch FROM clock_timestamp() - last_fire)
-                    >= (trigger_spec #>> '{trigger,repeat_cooldown_secs}')::bigint)
-            RETURNING lesson_id
-         )
-         SELECT l.*, surface_index, pattern_kind, matched_pattern, match_start, coalesce(fires,0)+1 AS fires
-         FROM recorded JOIN hits USING (lesson_id) LEFT JOIN history USING (lesson_id)
-         JOIN lessons l ON l.id = lesson_id ORDER BY surface_index, l.id",
-    )
-    .bind(Json(hits))
-    .bind(room.as_str())
-    .bind(session)
-    .fetch_all(&mut *tx)
-    .await?;
+    let fires = sqlx::query_as(include_str!("../../sql/record.sql"))
+        .bind(Json(hits))
+        .bind(room.as_str())
+        .bind(session)
+        .bind(turn)
+        .fetch_all(&mut *tx)
+        .await?;
 
     tx.commit().await?;
     Ok(fires)

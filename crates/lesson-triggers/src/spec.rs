@@ -79,6 +79,8 @@ pub struct TriggerSpec {
     pub language_keys: Vec<Slug>,
     pub urgency: Urgency,
     pub repeat_cooldown_secs: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_cooldown_turns: Option<NonZeroU32>,
 }
 
 impl From<LessonTrigger> for TriggerSpec {
@@ -90,6 +92,7 @@ impl From<LessonTrigger> for TriggerSpec {
             language_keys: wire.language_keys,
             urgency: wire.urgency,
             repeat_cooldown_secs: wire.repeat_cooldown_secs,
+            repeat_cooldown_turns: wire.repeat_cooldown_turns,
         }
     }
 }
@@ -103,6 +106,7 @@ impl From<TriggerSpec> for LessonTrigger {
             language_keys: spec.language_keys,
             urgency: spec.urgency,
             repeat_cooldown_secs: spec.repeat_cooldown_secs,
+            repeat_cooldown_turns: spec.repeat_cooldown_turns,
         }
     }
 }

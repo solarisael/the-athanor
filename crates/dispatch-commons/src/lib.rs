@@ -48,6 +48,7 @@ pub async fn execute(
         Command::StructuralCheck(request) => structural_check(request).await,
         Command::LessonsEvaluate {
             session_id,
+            turn,
             project_session_id,
             project,
             surfaces,
@@ -62,6 +63,7 @@ pub async fn execute(
             evaluation::evaluate(
                 ctx,
                 session_id.as_str(),
+                *turn,
                 active,
                 surfaces,
                 if project_session_id.is_none() {

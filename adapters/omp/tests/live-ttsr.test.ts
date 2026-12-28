@@ -9,6 +9,7 @@ import { loadSkillsFromDir, type Skill } from "@oh-my-pi/pi-coding-agent/extensi
 import { normalizeToolEventInput } from "@oh-my-pi/pi-coding-agent/extensibility/tool-event-input";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { proveLessonTurns } from "./lesson-turns.ts";
 
 const entry = resolve(import.meta.dir, "../index.ts");
 const { SANDBOX_DIR, SANDBOX_MODE } = process.env;
@@ -39,13 +40,15 @@ async function open(cwd: string, skills: Skill[] = []) {
   const session = SessionManager.inMemory(cwd);
   runtime.appendEntry = session.appendCustomEntry.bind(session);
   const hidden = new Set<string>();
-  const runner = new ExtensionRunner(extensions, runtime, cwd, session, models);
+  const create = (agent?: ExtensionAgentIdentity) =>
+    new ExtensionRunner(extensions, runtime, cwd, session, models, undefined, undefined, undefined, undefined, agent);
+  const runner = create();
   const notices: { message: string; level: string }[] = [];
   const ui = Object.assign(Object.create(runner.getUIContext()), {
     notify: (message: string, level = "info") => { notices.push({ message, level }); },
   });
 
-  runner.initialize(runtime, {
+  const initialize = (actor: ExtensionRunner) => actor.initialize(runtime, {
     getModel: () => undefined,
     isIdle: () => true,
     abort: () => {},
@@ -57,10 +60,16 @@ async function open(cwd: string, skills: Skill[] = []) {
     getSkills: () => skills,
     setSkillHidden: async (name, hide) => { if (hide) hidden.add(name); else hidden.delete(name); },
   }, undefined, ui, "tui");
+  initialize(runner);
   await runner.emit({ type: "session_start" });
 
   return {
     notices, hidden, runner,
+    kitten(id: string) {
+      const actor = create({ kind: "sub", id, name: "worker-alpha", depth: 0, parentId: "Main" });
+      initialize(actor);
+      return actor;
+    },
     sessionId: session.getSessionId(),
     /** Emit the event that OMP derives from these raw arguments. The runner blocks when a hook throws. */
     call: (toolName: string, input: Record<string, unknown>) => runner.emitToolCall({
@@ -172,6 +181,15 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
   });
 
   afterAll(() => omp.close());
+
+  test("main and two kittens share a session but count their own completed turns", async () => {
+    const group = await open(reef);
+    try {
+      await proveLessonTurns(group, shoal, join(SANDBOX_DIR, "live-ttsr-turns"));
+    } finally {
+      await group.close();
+    }
+  });
 
   test("an edit is blocked by the lesson of the repository it touches, not the one OMP runs in", async () => {
     // Hashline is OMP's default edit format.

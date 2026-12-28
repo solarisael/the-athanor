@@ -106,7 +106,7 @@ Arm a lesson with `update_lesson`:
       "condition": ["\\bTODO\\b"],
       "trigger_scope": [{ "named_tool_path": { "tool": "edit", "glob": "**/*.{ts,tsx}" } }],
       "urgency": "remind",
-      "repeat_cooldown_secs": 3600
+      "repeat_cooldown_turns": 3
     }
   }
 }
@@ -119,7 +119,9 @@ Arm a lesson with `update_lesson`:
 | `trigger_scope` | `"text"`, `"tool"`, `{"named_tool": "bash"}` or the path form above. Empty means everywhere |
 | `language_keys` | Limits tool checks to languages such as `rust` or `typescript` |
 | `urgency` | `block` or `remind`. **The default is `block`** |
-| `repeat_cooldown_secs` | Time before a reminder can repeat in a session. Without it, a reminder appears once per session |
+| `repeat_cooldown_turns` | Positive number of turns before a pattern can repeat. Default: 3. Legacy `repeat_cooldown_secs` is accepted but ignored. |
+
+OMP counts turns separately for the main agent and each worker. A pattern that fires on turn 1 can fire again on turn 4. First-contact primers still fire once per agent session. Callers of `lessons_evaluate` can pass `turn`. Without it, the Host advances the room and session counter once per evaluation.
 
 A cooldown never lets a repeated `block` through. To disarm a lesson, send `"trigger": {}`.
 
@@ -168,7 +170,7 @@ The retry limit and environment overrides apply to mid-edit feedback only. The [
 OMP checks the complete result of a write, edit or applied AST rewrite for the room and its subagents. The check runs on Vault and PostgreSQL. It is separate from Recall and lesson triggers. It supports Rust, TypeScript, TSX, JavaScript and Python. It skips generated files, dependencies and test fixtures.
 
 - Review functions above 10 decision points. Correct functions above 15 and modules above 60.
-- Keep functions within 150 lines and files within 700. To change these limits, set `ATHANOR_FUNCTION_LINES` and `ATHANOR_FILE_LINES` to positive integers up to 65,535 before starting OMP.
+- Keep functions within 60 lines and files within 350. To change these limits, set `ATHANOR_FUNCTION_LINES` and `ATHANOR_FILE_LINES` to positive integers up to 65,535 before starting OMP.
 - Separate a long sequence of reads, guards and actions with blank lines (lesson 200).
 - Review groups of flags that change in separate branches. Make the allowed states and transitions explicit (lessons 687 and 114).
 

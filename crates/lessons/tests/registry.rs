@@ -108,8 +108,8 @@ async fn firing_is_project_bound_and_serializes_same_session(
         Surface::Prose("forbidden"),
     ];
     let (one, two) = tokio::try_join!(
-        match_and_record(&pool, &alpha, "shared", None, &surfaces),
-        match_and_record(&pool, &alpha, "shared", None, &surfaces)
+        match_and_record(&pool, &alpha, "shared", None, None, &surfaces),
+        match_and_record(&pool, &alpha, "shared", None, None, &surfaces),
     )?;
     let fired: Vec<_> = one.fired.into_iter().chain(two.fired).collect();
     assert_eq!(fired.len(), 1);
@@ -118,10 +118,10 @@ async fn firing_is_project_bound_and_serializes_same_session(
     assert_eq!(fired[0].surface_index, 0);
 
     lessons::install(&pool).await?;
-    let specific = match_and_record(&pool, &alpha, "shared", Some(&project), &surfaces).await?;
+    let specific = match_and_record(&pool, &alpha, "shared", None, Some(&project), &surfaces).await?;
     assert_eq!(specific.fired.len(), 1);
     assert_eq!(specific.fired[0].lesson.id, ids[1]);
-    let next = match_and_record(&pool, &alpha, "new", None, &surfaces[1..]).await?;
+    let next = match_and_record(&pool, &alpha, "new", None, None, &surfaces[1..]).await?;
     assert_eq!(next.fired[0].fires, 2);
     let mut reader = pool.begin().await?;
     sqlx::query("SELECT id FROM lessons WHERE id = $1 FOR SHARE")
@@ -130,7 +130,7 @@ async fn firing_is_project_bound_and_serializes_same_session(
         .await?;
     let other = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        match_and_record(&pool, &beta, "shared", None, &surfaces),
+        match_and_record(&pool, &beta, "shared", None, None, &surfaces),
     )
     .await
     .expect("a shared lesson reader must not block another room")?;
@@ -146,7 +146,7 @@ async fn firing_is_project_bound_and_serializes_same_session(
 
     let id = PositiveId::parse(ids[0]).unwrap();
     let timed = TriggerSpec {
-        repeat_cooldown_secs: std::num::NonZeroU32::new(60),
+        repeat_cooldown_turns: std::num::NonZeroU32::new(2),
         ..spec
     };
     let revision = || {
@@ -156,21 +156,20 @@ async fn firing_is_project_bound_and_serializes_same_session(
     store::set_trigger(&pool, &house, id, Some(&timed)).await?;
     assert!(revision().fetch_one(&pool).await? > previous);
     assert!(
-        match_and_record(&pool, &alpha, "new", None, &surfaces)
+        match_and_record(&pool, &alpha, "new", None, None, &surfaces)
             .await?
             .fired
             .is_empty()
     );
     sqlx::query(
         "INSERT INTO lesson_trigger_events
-            (lesson_id, room, session_id, fired_at, surface, pattern_kind, matched_pattern, urgency)
-         VALUES ($1, 'alpha', 'elapsed', clock_timestamp() - interval '2 minutes',
-                 'prose', 'regex', 'forbidden', 'block')",
+            (lesson_id, room, session_id, surface, pattern_kind, matched_pattern, urgency)
+         VALUES ($1, 'alpha', 'legacy', 'prose', 'regex', 'forbidden', 'block')",
     )
     .bind(id.get())
     .execute(&pool)
     .await?;
-    let repeat = match_and_record(&pool, &alpha, "elapsed", None, &surfaces).await?;
+    let repeat = match_and_record(&pool, &alpha, "legacy", None, None, &surfaces).await?;
     assert_eq!(repeat.fired[0].fires, 4);
 
     for mutation in [
@@ -198,7 +197,7 @@ async fn firing_is_project_bound_and_serializes_same_session(
     assert_eq!(remaining, 4);
 
     assert!(matches!(
-        match_and_record(&pool, &alpha, " ", None, &surfaces).await,
+        match_and_record(&pool, &alpha, " ", None, None, &surfaces).await,
         Err(lessons::Error::InvalidInput(_))
     ));
     // A trigger that rotted in storage is not the caller's bad input.
@@ -210,7 +209,7 @@ async fn firing_is_project_bound_and_serializes_same_session(
     .execute(&pool)
     .await?;
     assert!(matches!(
-        match_and_record(&pool, &alpha, "rotten", None, &surfaces).await,
+        match_and_record(&pool, &alpha, "rotten", None, None, &surfaces).await,
         Err(lessons::Error::Storage(_))
     ));
     Ok(())

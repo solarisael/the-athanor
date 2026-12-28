@@ -1,8 +1,7 @@
 //! Shared House surfaces: Hallway access and reading, and the lesson registry.
 
 use hearth_ids::{
-    CommonsOrRoomKey, LessonTag, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug,
-    ToolName, UuidLower,
+    LessonTag, NonEmptyText, PositiveId, Rfc3339Timestamp, RoomKey, Slug, ToolName, UuidLower,
 };
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU16, NonZeroU32};
@@ -34,6 +33,8 @@ pub enum Command {
     StructuralCheck(std::sync::Arc<StructuralCheck>),
     LessonsEvaluate {
         session_id: NonEmptyText<128>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_session_id: Option<NonEmptyText<128>>,
         #[serde(default)]
@@ -241,6 +242,8 @@ pub struct LessonTrigger {
     pub language_keys: Vec<Slug>,
     pub urgency: Urgency,
     pub repeat_cooldown_secs: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_cooldown_turns: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -323,43 +326,5 @@ pub struct WaitingKnock {
     pub expires_at: Rfc3339Timestamp,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LessonView {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub redirected_from: Vec<i64>,
-    pub rule: Option<String>,
-    pub authority_state: String,
-    pub superseded_by: Option<i64>,
-    pub id: PositiveId,
-    pub scope: CommonsOrRoomKey,
-    pub project: Option<String>,
-    pub slug: String,
-    pub title: String,
-    pub body: String,
-    pub tags: Vec<LessonTag>,
-    pub stage: Option<Slug>,
-    pub trigger: Option<LessonTrigger>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PatternKind {
-    Regex,
-    Ast,
-    Surface,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LessonFire {
-    pub lesson_id: PositiveId,
-    pub family: LessonFamily,
-    pub title: String,
-    pub body: String,
-    pub urgency: Urgency,
-    pub pattern_kind: PatternKind,
-    pub matched_pattern: String,
-    /// Fires in this room's ledger. A block repeated inside its cooldown adds none.
-    pub fires: i64,
-}
+mod lesson_reply;
+pub use lesson_reply::{LessonFire, LessonView, PatternKind};

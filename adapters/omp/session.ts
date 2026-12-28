@@ -6,7 +6,7 @@ import { ChatMirror, KnockMirror, OrihonMirror, type PanelState } from "../core/
 import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
 import { chooseMode, ompSession, type Fold } from "./orihon.ts";
-import { lessonHints, lessonSessionId, ProjectFinder, projectSessionId } from "./project.ts";
+import { familiarFor, lessonHints, lessonSessionId, ProjectFinder, projectSessionId } from "./project.ts";
 import type { TaskBook } from "./task-book.ts";
 import { contextMessage, promptQuery, showStatus } from "./transcript.ts";
 import { LessonGuard } from "./ttsr.ts";
@@ -15,10 +15,7 @@ export function execution(ctx: ExtensionContext) {
   return JSON.stringify([ctx.sessionManager.getSessionId(), ctx.agent.kind, ctx.agent.id]);
 }
 
-function familiarFor(ctx: ExtensionContext) {
-  if (ctx.agent.kind !== "sub") return;
-  return ctx.agent.name.trim() || lessonSessionId(ctx);
-}
+const lessonTools = new Set(["active_project", "set_active_project", "prepare_context", "lessons_evaluate"]);
 
 export class Session {
   startedAt = new Date().toISOString();
@@ -125,9 +122,7 @@ export class Session {
 
     if (raw && typeof raw === "object") {
       if (name === "wake") return this.request(name, { session: ompSession(id), ...raw });
-      if (name === "active_project" || name === "set_active_project" || name === "prepare_context" || name === "lessons_evaluate") {
-        return this.lessonTool(name, raw, ctx);
-      }
+      if (lessonTools.has(name)) return this.lessonTool(name, raw, ctx);
       if (name === "orihon_record" && "text" in raw && typeof raw.text === "string") {
         if (!this.task && !("book_id" in raw && raw.book_id) && await chooseMode(this, "status") === "off") {
           throw new Error("orihon_off: orihon recording is off");
@@ -140,21 +135,22 @@ export class Session {
     return this.request(name, raw);
   }
 
-  private lessonTool(name: string, raw: object, ctx: ExtensionContext) {
+  private async lessonTool(name: string, raw: object, ctx: ExtensionContext) {
     const session_id = projectSessionId(ctx);
+    const child = ctx.agent.kind === "sub";
+    if (name === "set_active_project" && child) throw new Error("Only the primary agent can pin a project");
+    if (name === "active_project" || name === "set_active_project") return this.request(name, { ...raw, session_id });
+
+    const project = "project" in raw ? raw.project : await this.#projects.find(ctx.cwd);
     if (name === "lessons_evaluate") {
       return this.request(name, {
-        ...raw, session_id: lessonSessionId(ctx), project_session_id: ctx.agent.kind === "sub" ? session_id : undefined,
+        ...raw, project, session_id: lessonSessionId(ctx), project_session_id: child ? session_id : undefined,
       });
     }
-    if (name === "prepare_context") {
-      // Explicit calls cannot opt a child into room Recall or another familiar's continuity.
-      const familiar = familiarFor(ctx);
-      return this.request(name, { ...lessonHints(ctx), ...raw, session_id, opening: undefined, ...(familiar && { familiar }) });
-    }
-    if (name === "set_active_project" && ctx.agent.kind === "sub") throw new Error("Only the primary agent can pin a project");
 
-    return this.request(name, { ...raw, session_id });
+    // Explicit calls cannot opt a child into room Recall or another familiar's continuity.
+    const familiar = familiarFor(ctx);
+    return this.request(name, { ...lessonHints(ctx), ...raw, project, session_id, opening: undefined, ...(familiar && { familiar }) });
   }
 
   #scopedCommand(name: string, raw: unknown) {

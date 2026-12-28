@@ -32,6 +32,12 @@ export function projectSessionId(ctx: ExtensionContext) {
   return boundedSessionId(ctx.sessionManager.getSessionId());
 }
 
+export function familiarFor(ctx: ExtensionContext) {
+  if (ctx.agent.kind !== "sub") return;
+
+  return ctx.agent.name.trim() || lessonSessionId(ctx);
+}
+
 export function lessonHints(ctx: ExtensionContext) {
   const agent = ctx.agent;
   return {

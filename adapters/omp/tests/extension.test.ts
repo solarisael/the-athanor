@@ -82,6 +82,7 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
         await expect(invoke("set_active_project", { project: "door-harbour" })).rejects.toThrow("primary agent");
         const explicit = await invoke("prepare_context", { query: "frostpetrel", max_bytes: 8192 });
         expect(explicit.details).toMatchObject({ text: expect.stringContaining("Share the watch") });
+        expect(explicit.details).toMatchObject({ text: expect.stringContaining("Follow the buoy") });
         expect(explicit.details).toMatchObject({ text: expect.not.stringContaining("private logbook") });
       }
 

@@ -337,6 +337,19 @@ async fn search_ranks_and_pages_and_updates_keep_the_other_metadata(
     );
     assert_eq!(metadata.trigger.unwrap().condition, ["wick"]);
 
+    request.patch = serde_json::from_value(json!({"trigger":{"language_keys":["astro"]}})).unwrap();
+    assert!(matches!(
+        store::update(&pool, &scope, &request).await,
+        Err(lessons::Error::InvalidInput(_))
+    ));
+    request.patch = serde_json::from_value(json!({
+        "trigger": {"language_keys":["astro"], "urgency":"remind"}
+    }))
+    .unwrap();
+    let reminder = store::update(&pool, &scope, &request).await?.unwrap();
+    let trigger = reminder.trigger_spec.unwrap().trigger.unwrap();
+    assert_eq!(trigger.language_keys, [Slug::parse("astro").unwrap()]);
+
     request.patch = serde_json::from_value(json!({"title":"Renamed","trigger":{}})).unwrap();
     let disarmed = store::update(&pool, &scope, &request).await?.unwrap();
     assert!(disarmed.trigger_spec.unwrap().trigger.is_none());

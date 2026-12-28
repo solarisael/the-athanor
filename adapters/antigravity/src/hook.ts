@@ -11,9 +11,9 @@ import { latestPrompt, userRequest } from "./transcript.ts";
 const event = z.object({
   hookEventName: z.enum(["SessionStart", "PreInvocation", "Stop"]),
   conversationId: z.string().trim().min(1),
-  rootConversationId: z.string().optional(),
-  specialty: specialty.optional(),
-  stage: workStage.optional(),
+  rootConversationId: z.string().trim().optional(),
+  specialty: z.unknown().optional(),
+  stage: z.unknown().optional(),
   invocationNum: z.int().nonnegative().default(0),
   transcriptPath: z.string().optional(),
   terminationReason: z.string().default("NO_TOOL_CALL"),
@@ -70,8 +70,8 @@ async function contextFor(host: HostClient, input: Hook, session: HarnessSession
   const session_id = boundedSessionId(redact(input.rootConversationId || input.conversationId, token));
   const response = await host.request(parseTool("prepare_context", {
     query, max_bytes: contextBytes, project, familiar, opening, session_id,
-    specialty: input.specialty ?? specialty.safeParse(process.env.ATHANOR_SPECIALTY).data,
-    stage: input.stage ?? workStage.safeParse(process.env.ATHANOR_STAGE).data,
+    specialty: specialty.safeParse(input.specialty ?? process.env.ATHANOR_SPECIALTY).data,
+    stage: workStage.safeParse(input.stage ?? process.env.ATHANOR_STAGE).data,
   }));
 
   if (response.type !== "context_prepared") throw new Error("Expected House context");

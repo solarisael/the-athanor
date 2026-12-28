@@ -100,7 +100,7 @@ test("session and new turn inject context, but Stop only allows the agent to sto
   expect(before.text).toContain(evidence);
   expect((await run({ ...turn, invocationNum: 1 })).reply).toEqual({});
   const childEnv = { ...env, ATHANOR_PROJECT: "estuary" };
-  const child = await run({ ...turn, rootConversationId: "parent" }, childEnv);
+  const child = await run({ ...turn, rootConversationId: "other" }, childEnv);
 
   if (pg) {
     expect(child.text).toContain("Riverkestrel inspection");

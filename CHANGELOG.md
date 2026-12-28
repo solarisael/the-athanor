@@ -20,6 +20,11 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.11] — 2026-12-28
+
+### Fixed
+- OMP now requires the Athanor pre-commit hook for eval commits in local proof-gated repositories. Run `athanor gate install-hook` there first. Remote edits no longer affect local drafts. Use Bash for remote commits and pushes so the gate can check the target (#181).
+
 ## [0.8.0-rc.10] — 2026-12-28
 
 ### Changed

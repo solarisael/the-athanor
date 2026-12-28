@@ -20,6 +20,8 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.8] — 2026-12-28
+
 ### Added
 - Select a live project with `/magus` or `/project`. Work turns show its lesson index and start map. Old lesson IDs lead to their active replacements. OMP gives file, stage and skill reminders on first contact. Workers can add a specialty and receive at most eight lesson cards (#180).
 

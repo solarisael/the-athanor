@@ -17,7 +17,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             function_lines: 60,
-            file_lines: 350,
+            file_lines: 500,
         }
     }
 }

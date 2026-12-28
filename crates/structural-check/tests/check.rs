@@ -25,9 +25,9 @@ fn default_line_limits_are_inclusive() {
     assert!(issue.retry && issue.message.contains("61 lines (limit 60)"));
 
     let file = |n| "// note\n".repeat(n);
-    assert!(inspect("save.rs", &file(350)).is_empty());
-    let issue = single("save.rs", &file(351));
-    assert!(issue.retry && issue.message.contains("351 lines (limit 350)"));
+    assert!(inspect("save.rs", &file(500)).is_empty());
+    let issue = single("save.rs", &file(501));
+    assert!(issue.retry && issue.message.contains("501 lines (limit 500)"));
 }
 
 #[test]

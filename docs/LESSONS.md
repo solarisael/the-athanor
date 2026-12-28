@@ -170,7 +170,7 @@ The retry limit and environment overrides apply to mid-edit feedback only. The [
 OMP checks the complete result of a write, edit or applied AST rewrite for the room and its subagents. The check runs on Vault and PostgreSQL. It is separate from Recall and lesson triggers. It supports Rust, TypeScript, TSX, JavaScript and Python. It skips generated files, dependencies and test fixtures.
 
 - Review functions above 10 decision points. Correct functions above 15 and modules above 60.
-- Keep functions within 60 lines and files within 350. To change these limits, set `ATHANOR_FUNCTION_LINES` and `ATHANOR_FILE_LINES` to positive integers up to 65,535 before starting OMP.
+- Keep functions within 60 lines and files within 500. To change these limits, set `ATHANOR_FUNCTION_LINES` and `ATHANOR_FILE_LINES` to positive integers up to 65,535 before starting OMP.
 - Separate a long sequence of reads, guards and actions with blank lines (lesson 200).
 - Review groups of flags that change in separate branches. Make the allowed states and transitions explicit (lessons 687 and 114).
 

@@ -311,12 +311,38 @@ describe("the private draft index needs the repository's own hook", () => {
     }
   });
 
-  test.each(["work", "draft", "variable", "remote"])("remembers %s across turns outside cwd", async source => {
+  test.each([`sh("ssh tower git commit -m hi")`, `sh("git -C ssh://tower/repo commit")`])(
+    "routes remote commits to bash: %s", async code => {
+      expect(await refusal(cell(code), plain)).toMatch(/bash.*remote host/);
+    },
+  );
+
+  test("interleaved options still check the target and route pushes", async () => {
+    const command = `git --no-pager -C '${gated}' --no-optional-locks`;
+
+    expect(await refusal(cell(`sh("${command} commit -m hi")`), plain)).toContain(gated);
+    expect(await refusal(cell(`sh("${command} push")`), plain)).toMatch(/bash.*HEAD/);
+  });
+
+  test("remote work and eval literals never dial SSH for local drafts", async () => {
+    const { emit, end } = session(repo);
+    const path = `ssh://tower${gated}/a.ts`;
+    await emit("tool_result", { toolName: "write", input: { path, content: "1" } });
+
+    await end();
+    rmSync(join(root, "dialled"), { force: true });
+
+    await emit("tool_call", cell(`remote = "ssh://tower${gated}"`));
+    expect(await emit("tool_call", cell(submit))).toBeUndefined();
+    expect(existsSync(join(root, "dialled"))).toBe(false);
+  });
+
+  test.each(["work", "draft", "variable"])("remembers %s across turns outside cwd", async source => {
     const { emit, end } = session(plain);
     const run = (code: string) => emit("tool_call", cell(code));
 
-    if (source === "work" || source === "remote") {
-      const path = (source === "remote" ? "ssh://tower" : "") + join(gated, "a.ts");
+    if (source === "work") {
+      const path = join(gated, "a.ts");
       await emit("tool_result", { toolName: "write", input: { path, content: "1" } });
     } else if (source === "variable") {
       await run(`root = '${gated}'`);

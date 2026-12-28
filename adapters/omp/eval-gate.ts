@@ -23,7 +23,7 @@ function refuseEvalBypass(code: string) {
 function committing(code: string): boolean {
   refuseEvalBypass(code);
   const words = code.replace(/["'`]?\s*,\s*["'`]?/g, " ").replace(/\\\r?\n/g, " ");
-  const commands = /\bgit(?:\.exe)?["'`]?\s+(?:-[Cc]\s+[^;]*?\s+|(?:--\S+\s+)*)(commit|push)\b/g;
+  const commands = /\bgit(?:\.exe)?["'`]?\s+(?:(?:-[Cc]\s+(?:"[^"]+"|'[^']+'|\S+)|-(?![Cc]\s)\S+)\s+)*(commit|push)\b/g;
 
   let commit = /\.\s*commit\s*\(/.test(code);
 
@@ -33,6 +33,10 @@ function committing(code: string): boolean {
 
     if (/--no-veri/.test(args) || (!push && /(?:^|[\s"'`])-[aqv]*n/.test(args))) throw new Refusal(selfBypass);
     if (push) throw new Refusal("Athanor blocked git push in eval. Use the bash tool so the gate checks HEAD and refspecs.");
+
+    if (/\bssh\b/i.test(code)) {
+      throw new Refusal("Athanor blocked a remote git commit in eval. Use the bash tool so the proof gate checks the remote host.");
+    }
 
     commit = true;
   }
@@ -46,7 +50,7 @@ function* paths(code: string) {
     const path = value.replaceAll("\\\\", "\\");
     yield path;
 
-    const target = /\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(path);
+    const target = /\bgit\s+(?:(?:-c\s+\S+|-(?![Cc]\s)\S+)\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(path);
     if (target) yield target[1] ?? target[2] ?? target[3];
   }
 }
@@ -56,11 +60,7 @@ function* directories(code: string, cwd: string): Generator<Site> {
   for (const path of paths(code)) {
     const { host, directory } = into({ directory: cwd }, path);
 
-    if (!directory || path.includes("\0")) continue;
-    if (host) {
-      yield { host, directory };
-      continue;
-    }
+    if (host || !directory || path.includes("\0")) continue;
 
     if (!existsSync(directory)) continue;
     const stat = statSync(directory, { throwIfNoEntry: false });
@@ -74,6 +74,7 @@ export class EvalGate {
   readonly #sites = new Map<string, Site>();
 
   remember(site: Site) {
+    if (site.host) return;
     this.#sites.set(siteName(site), site);
   }
 

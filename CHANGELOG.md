@@ -20,6 +20,8 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.10] — 2026-12-28
+
 ### Changed
 - Structural checks now default to 60 lines per function and 500 per file.
 - Pattern reminders repeat after three turns by default, separately for each agent. Use `repeat_cooldown_turns` instead of seconds. First-contact primers still appear once per session. Apply `crates/lessons/sql/install.sql` to existing PostgreSQL installations.

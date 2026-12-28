@@ -149,3 +149,112 @@ async fn project_choices_are_live_scoped_and_fail_closed(pool: PgPool) -> Result
     assert!(project(&local, "desk", status).await?["active_project"].is_null());
     Ok(())
 }
+
+#[sqlx::test(migrations = false)]
+async fn project_paths_only_fall_back_for_dev_directories(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    sqlx::raw_sql(
+        "INSERT INTO lessons(family,scope,project,slug,title,body) VALUES
+        ('project','house','the-athanor','routes','Routes','Map the ship.'),
+        ('project','house','quay','ferry','Ferry','Check the tides.'),
+        ('project','house','quay-dev','drill','Drill','Walk the pier.'),
+        ('project','house','solarisael','charts','Charts','Read the charts.')",
+    )
+    .execute(&pool)
+    .await?;
+    let identity = RoomIdentity {
+        room: RoomKey::parse("north")?,
+        operator: Some(OperatorKey::parse("reader")?),
+    };
+    let house = HouseBackend::Postgres(PgHouse::new(
+        pool,
+        identity,
+        Slug::parse("harbour")?,
+        [9; 32],
+    ));
+    let bash = |text: &str| json!({"surface":"tool", "name":"bash", "text":text});
+    let read = |path: &str| json!({"surface":"tool", "name":"read", "path":path});
+
+    for (index, (surface, expected)) in [
+        (
+            bash("ssh tower 'cd ~/Projects/the-athanor-dev/clean-core && git status'"),
+            Some("the-athanor"),
+        ),
+        (
+            bash("ssh tower 'cd ~/Projects/the-athanor-dev && git status'"),
+            Some("the-athanor"),
+        ),
+        (
+            bash(r#"cd -- "/work/the-athanor-dev""#),
+            Some("the-athanor"),
+        ),
+        (
+            read("ssh://tower:2222/work/quay-dev/src/lib.rs"),
+            Some("quay-dev"),
+        ),
+        (read("/work/quay-dev-dev/"), Some("quay-dev")),
+        (read("/work/quay/the-athanor-dev/src/lib.rs"), Some("quay")),
+        (
+            bash("rg needle /work/the-athanor-dev/lib.rs /work/quay/lib.rs"),
+            Some("quay"),
+        ),
+        (read("/work/the-athanor-devel/src/lib.rs"), None),
+        (read("/work/not-the-athanor-dev/src/lib.rs"), None),
+        (read("/work/the-athanor-dev-dev/src/lib.rs"), None),
+        (read("/work/the-athanor-dev"), None),
+        (read("/work/quay-dev"), None),
+        (bash("cat /work/the-athanor-dev"), None),
+        (bash("ssh the-athanor-dev 'pwd'"), None),
+        (read("ssh://the-athanor-dev/work/lib.rs"), None),
+        (read("ssh://quay-dev/work/lib.rs"), None),
+        (
+            read("/home/solarisael/Projects/solarisael/src/lib.rs"),
+            Some("solarisael"),
+        ),
+        (
+            read("/home/solarisael/Projects/the-athanor-dev/clean-core/src/lib.rs"),
+            Some("the-athanor"),
+        ),
+        (
+            read("/home/solarisael/.local/state/athanor/rooms/kintsu/session.json"),
+            None,
+        ),
+        (read("/home/solarisael-dev/notes.txt"), None),
+        (
+            bash("cargo test --manifest-path=/home/solarisael/src/Cargo.toml"),
+            None,
+        ),
+        (
+            bash("git -C /home/solarisael/Projects/quay status"),
+            Some("quay"),
+        ),
+        (read("/Users/solarisael/notes.txt"), None),
+        (
+            read("/Users/solarisael/Projects/quay-dev/src/lib.rs"),
+            Some("quay-dev"),
+        ),
+        (read(r"C:\Users\solarisael\notes.txt"), None),
+        (
+            read(r"C:\Users\solarisael\Projects\the-athanor-dev\lib.rs"),
+            Some("the-athanor"),
+        ),
+        (read("d:/Users/solarisael/notes.txt"), None),
+        (read("ssh://tower/home/solarisael/notes.txt"), None),
+        (
+            read("ssh://tower/home/solarisael/Projects/the-athanor-dev/clean-core/lib.rs"),
+            Some("the-athanor"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = project(
+            &house,
+            &format!("path-case-{index}"),
+            json!({"action":"lessons_evaluate","surfaces":[surface]}),
+        )
+        .await?;
+        assert_eq!(reply["active_project"], json!(expected), "{surface}");
+    }
+    Ok(())
+}

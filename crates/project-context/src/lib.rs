@@ -82,9 +82,21 @@ impl<'a> Projects<'a> {
         candidate.filter(|slug| self.live.contains(slug)).cloned()
     }
 
-    fn path(&self, path: &str) -> Option<Slug> {
-        path.rsplit(['/', '\\'])
-            .find_map(|part| self.live.iter().find(|p| p.as_str() == part).cloned())
+    fn match_paths<'p>(&self, paths: impl IntoIterator<Item = (&'p str, bool)>) -> Option<Slug> {
+        let mut fallback = None;
+        for (path, is_directory) in paths {
+            for part in directories(path, is_directory) {
+                if let Some(project) = self.live.iter().find(|p| p.as_str() == part) {
+                    return Some(project.clone());
+                }
+                if fallback.is_none()
+                    && let Some(slug) = part.strip_suffix("-dev")
+                {
+                    fallback = self.live.iter().find(|p| p.as_str() == slug);
+                }
+            }
+        }
+        fallback.cloned()
     }
 
     fn surface(&self, surface: &LessonSurface) -> Option<Slug> {
@@ -93,22 +105,15 @@ impl<'a> Projects<'a> {
         };
         if name.as_str() == "bash"
             && let Some(command) = text
+            && let Some(found) = self.match_paths(command_paths(command.as_str()))
         {
-            let paths = command
-                .as_str()
-                .split(|c: char| c.is_whitespace() || "\"'`;|&()<>".contains(c));
-            if let Some(found) = paths
-                .filter(|word| word.contains(['/', '\\']))
-                .find_map(|word| self.path(word))
-            {
-                return Some(found);
-            }
+            return Some(found);
         }
         let path = path.as_ref()?.as_str();
         if path.ends_with('/') && !matches!(name.as_str(), "read" | "edit" | "write" | "ast_edit") {
             return None;
         }
-        self.path(path)
+        self.match_paths([(path, false)])
     }
 
     async fn save(&mut self, next: Option<Slug>, source: Source) -> F<()> {
@@ -163,6 +168,64 @@ impl<'a> Projects<'a> {
             Some(slug) => self.live.iter().find(|p| p.as_str() == slug).cloned(),
         }
     }
+}
+
+fn directories(path: &str, is_directory: bool) -> impl Iterator<Item = &str> {
+    // URI authorities and untyped leaf names are not repository directories.
+    let path = path.split_once("://").map_or(path, |(_, remote)| {
+        remote.find('/').map_or("", |root| &remote[root..])
+    });
+    strip_home(path)
+        .rsplit(['/', '\\'])
+        .skip(usize::from(!is_directory))
+}
+
+fn strip_home(path: &str) -> &str {
+    // The account name is not a project; the same name deeper in the path can be.
+    let mut parts = path.splitn(4, ['/', '\\']);
+    let home = match (parts.next(), parts.next()) {
+        (Some(""), Some("home" | "Users")) => true,
+        (Some(drive), Some("Users")) => {
+            matches!(drive.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':'])
+        }
+        _ => false,
+    };
+    if home && parts.next().is_some_and(|user| !user.is_empty()) {
+        parts.next().unwrap_or_default()
+    } else {
+        path
+    }
+}
+
+fn command_paths(command: &str) -> impl Iterator<Item = (&str, bool)> {
+    command
+        .split([';', '|', '&', '(', ')', '<', '>', '`', '\n'])
+        .flat_map(|statement| {
+            let words = statement.split_whitespace();
+            let ssh = words.clone().next() == Some("ssh");
+            let mut next_is_directory = false;
+
+            words.enumerate().filter_map(move |(index, word)| {
+                // A directory operand need not have a trailing separator, including over SSH.
+                if word == "-C"
+                    || (index == 0 && word == "cd")
+                    || (ssh && matches!(word, "'cd" | "\"cd"))
+                {
+                    next_is_directory = true;
+                    return None;
+                }
+                if next_is_directory && word == "--" {
+                    return None;
+                }
+                let is_directory = std::mem::take(&mut next_is_directory);
+                let path = word
+                    .split_once('=')
+                    .filter(|(key, _)| !key.contains(['/', '\\']))
+                    .map_or(word, |(_, value)| value)
+                    .trim_matches(['\'', '"']);
+                (is_directory || path.contains(['/', '\\'])).then_some((path, is_directory))
+            })
+        })
 }
 
 /// Read the live completion set, or pin/clear a selection after validation.

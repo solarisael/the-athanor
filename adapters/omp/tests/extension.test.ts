@@ -166,6 +166,100 @@ for (const agent of [undefined, { kind: "sub", id: "8-Sun", name: "worker-alpha"
   });
 }
 
+test("post-edit failures reach the room and arbitrary children, with independent retry budgets", async () => {
+  const cwd = resolve(SANDBOX_DIR, "post-edit");
+  const path = resolve(cwd, "pier.rs");
+  const child = { kind: "sub", id: "7-Pier", name: "worker-alpha", depth: 1, parentId: "Main" } as const;
+  const source = (n: number) => `// ${"x".repeat(66_000)}\nfn launch() {\n${"    if open { sail(); }\n".repeat(n)}}\n`;
+  await Bun.write(resolve(cwd, ".athanor-project"), "door-pier\n");
+  await Bun.write(path, source(16));
+  const { runner, auth } = await open(cwd);
+
+  function result(agent?: ExtensionAgentIdentity) {
+    return runner.emitToolResult({
+      type: "tool_result", toolName: "edit", toolCallId: crypto.randomUUID(),
+      input: { input: "@@:open pier.rs\n@@:find\n    sail();\n@@:rep\n    if open { sail(); }" },
+      content: [{ type: "text", text: "Applied one hunk" }], details: undefined, isError: false,
+    }, agent);
+  }
+
+  try {
+    await runner.emit({ type: "session_start" });
+
+    for (const agent of [undefined, child]) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const failure = await result(agent);
+        expect(failure?.isError).toBe(true);
+        expect(failure?.content?.[0]).toEqual({ type: "text", text: "Applied one hunk" });
+        const body = failure?.content?.at(-1);
+
+        if (body?.type !== "text") throw new Error("Missing model-visible retry");
+        for (const part of [path, "launch", "2-19", "16", "15", "Retry", "before moving on", "full lessons",
+          "door-pier", "family: project", "Judge", "stage/step", "scouting", "shipping"]) {
+          expect(body.text).toContain(part);
+        }
+      }
+
+      expect((await result(agent))?.isError).toBe(false);
+      expect(await result(agent)).toBeUndefined();
+    }
+
+    await Bun.write(path, source(11));
+    expect(await result()).toMatchObject({
+      isError: false, content: [expect.anything(), { type: "text", text: expect.stringContaining("11 decision points") }],
+    });
+    await Bun.write(path, source(10));
+    expect(await result()).toBeUndefined();
+    await Bun.write(path, source(16));
+    expect((await result())?.isError).toBe(true);
+    expect(await result(child)).toBeUndefined();
+  } finally {
+    await runner.emit({ type: "session_shutdown" });
+    auth.close();
+  }
+});
+
+test("write, mixed edit and resolved AST changes check the applied files, not previews", async () => {
+  const cwd = resolve(SANDBOX_DIR, "structural-worker");
+  const path = resolve(cwd, "port.ts");
+  const wall = `function unload() {\n  const cargo = read();\n  if (!cargo) return;\n${"  store(cargo);\n".repeat(32)}}`;
+  const flags = `function move(ok: boolean) {
+    if (ok) { ship.arriving = true; ship.docked = false; ship.status = "inbound"; }
+    else { ship.arriving = false; ship.docked = true; ship.status = "ready"; }
+  }`;
+  await Bun.write(path, wall);
+  const { runner, auth } = await open(cwd, { kind: "sub", id: "0-Port", name: "explore", depth: 0, parentId: "Main" });
+  const emit = (toolName: string, details: unknown, isError = false) => runner.emitToolResult({
+    type: "tool_result", toolName, toolCallId: crypto.randomUUID(), input: { path }, content: [], details, isError,
+  });
+  const applied = { files: ["port.ts"], applied: true };
+  const resolution = { action: "apply", sourceToolName: "ast_edit", sourceResultDetails: applied };
+
+  try {
+    await runner.emit({ type: "session_start" });
+    expect(await emit("write", {}, true)).toBeUndefined();
+    expect(await emit("ast_edit", { ...applied, applied: false })).toBeUndefined();
+    expect(await emit("resolve", { ...resolution, action: "discard" })).toBeUndefined();
+    expect(await emit("write", { resolvedPath: path })).toMatchObject({
+      isError: true, content: [{ type: "text", text: expect.stringContaining("#200") }],
+    });
+    await Bun.write(path, flags);
+    expect(await emit("bash", { toolCommands: [{ tool: "resolve", mode: "execute", exitCode: 0, inner: resolution }] }))
+      .toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("#687") }] });
+
+    await Bun.write(path, "function move() { return; }");
+    expect(await emit("resolve", resolution)).toBeUndefined();
+    const changed = { path, newText: wall, oldText: "function unload() {}" };
+    const mixed = await emit("edit", { perFileResults: [{ path: "other.ts", isError: true }, changed] }, true);
+    expect(mixed?.content).toMatchObject([{ type: "text", text: expect.stringContaining("#200") }]);
+    await Bun.write(path, flags);
+    expect((await emit("ast_edit", applied))?.isError).toBe(true);
+  } finally {
+    await runner.emit({ type: "session_shutdown" });
+    auth.close();
+  }
+});
+
 test("OMP runs the House hooks and dispatches catalog tools after a rejected call", async () => {
   const { runner, auth, session, commands, invoke } = await open(process.cwd());
 

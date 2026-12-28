@@ -23,6 +23,9 @@ the exact implementation record.
 ### Fixed
 - Subagents receive shared, project and task-related lessons regardless of name. OMP reminders reach the model as well as the operator. Natural work requests can now bring in lesson cards after a greeting or without embeddings (#178).
 
+### Added
+- OMP checks complete source after edits and writes. A failed check shows the location, measurement and project lesson instructions. Each agent gets at most two forced retries per file until it passes (#179).
+
 ## [0.8.0-rc.6] — 2026-12-27
 
 ### Fixed

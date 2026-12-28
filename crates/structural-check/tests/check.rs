@@ -1,0 +1,306 @@
+use structural_check::{Finding, Limits, check, regressions};
+
+fn inspect(path: &str, text: &str) -> Vec<Finding> {
+    check(path, text, Limits::default())
+}
+
+fn rust(name: &str, count: usize) -> String {
+    format!(
+        "fn {name}() {{ {} }}\n",
+        "if condition { run(); } ".repeat(count)
+    )
+}
+
+fn single(path: &str, text: &str) -> Finding {
+    let mut found = inspect(path, text);
+    assert_eq!(found.len(), 1, "{path}: {found:?}");
+    found.remove(0)
+}
+
+#[test]
+fn exact_boundaries_separate_nudges_from_retries() {
+    assert!(inspect("handler.rs", &rust("dispatch", 10)).is_empty());
+
+    for count in [11, 15, 16] {
+        let issue = single("handler.rs", &rust("dispatch", count));
+        assert_eq!(issue.retry, count > 15);
+        assert!(
+            issue
+                .message
+                .contains(&format!("fn dispatch lines 1-1: {count} decision points"))
+        );
+        assert!(issue.message.contains("15"));
+    }
+
+    let file = rust("consume", 10).repeat(6);
+    assert!(inspect("batch.rs", &file).is_empty());
+    let issue = single("batch.rs", &format!("{file}{}", rust("flush", 1)));
+    assert!(issue.retry);
+    assert_eq!(
+        issue.message,
+        "module lines 1-7: 61 decision points (limit 60)"
+    );
+}
+
+#[test]
+fn rust_matches_house_rules_including_let_else_guard_and_zero_arg_closure() {
+    // scripts/decision-points.mjs: conditional 3, letElse 1, loop 3,
+    // logical 3, matchesMacro 1, matchArms 2.
+    let source = r#"impl Worker for Processor {
+    fn eval() {
+        let Some(x) = load() else { return };
+        if ready && ok || done {}
+        loop { break; }
+        while ok {}
+        for _ in 0..3 {}
+        match x { 1 if ready => go(), 2 => stop(), _ => idle(), }
+        let y = if a { 1 } else { 2 };
+        let _ = matches!(x, 1 | 2);
+        let _ = || {};
+        /* match x { if => } */ log!("if else for while loop && || ::matches!");
+    }
+}"#;
+    let issue = single("runner.rs", source);
+    assert!(
+        issue
+            .message
+            .contains("Processor::eval lines 2-13: 13 decision points"),
+        "{issue:?}"
+    );
+    assert!(!issue.retry);
+}
+
+#[test]
+fn logical_operators_count_but_text_types_and_optional_chaining_do_not() {
+    let expression = "(a && b || c) ?? d; ".repeat(5);
+    for ext in ["js", "mjs", "cjs", "jsx", "ts", "tsx", "cts", "mts"] {
+        let source = format!(
+            "const fold = (a, b, c, d) => {{\n// if && ||\n'if for'; obj?.field; {expression}return ok ? 1 : 0;\n}};"
+        );
+        let issue = single(&format!("input.{ext}"), &source);
+        assert!(issue.retry);
+        assert!(
+            issue
+                .message
+                .contains("fn fold lines 1-4: 16 decision points"),
+            "{issue:?}"
+        );
+    }
+
+    let source = format!(
+        "class Picker {{ show(x?: string) {{ {} return <p>if x</p>; }} }}",
+        "if (x) render(); ".repeat(10)
+    );
+    assert!(inspect("picker.tsx", &source).is_empty());
+}
+
+#[test]
+fn python_counts_real_decisions_and_isolates_nested_functions() {
+    let source = format!(
+        "class Runner:\n    def run(self):\n        if ready: start()\n        def work():\n{}            return True if ok else False\n        work()\n",
+        "            if x and y or z: act()\n".repeat(5)
+    );
+    let issue = single("batch.py", &source);
+    assert!(issue.retry);
+    assert!(
+        issue
+            .message
+            .contains("fn Runner::run::work lines 4-10: 16 decision points"),
+        "{issue:?}"
+    );
+}
+
+#[test]
+fn limits_use_inclusive_source_lines_and_do_not_charge_nested_js_bodies_twice() {
+    let source =
+        "function install() {\r\n  function run() {\r\n    read();\r\n    act();\r\n  }\r\n}\r\n";
+    let limits = Limits {
+        function_lines: 3,
+        file_lines: 5,
+    };
+    let issues = check("entry.js", source, limits);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(issues.iter().all(|f| f.retry));
+    assert_eq!(
+        issues[0].message,
+        "fn install::run lines 2-5: 4 lines (limit 3)"
+    );
+    assert_eq!(issues[1].message, "module lines 1-6: 6 lines (limit 5)");
+    assert!(
+        check(
+            "entry.js",
+            source,
+            Limits {
+                function_lines: 4,
+                file_lines: 6
+            }
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn long_read_guard_act_needs_space_but_a_single_phase_does_not() {
+    for (path, start, guard, action, end) in [
+        (
+            "api.rs",
+            "fn save() {\n    let x = load();",
+            "    if !ok { return; }",
+            "    save(x);\n",
+            "}",
+        ),
+        (
+            "api.ts",
+            "function save() {\n    const x = load();",
+            "    if (!ok) return;",
+            "    save(x);\n",
+            "}",
+        ),
+        (
+            "api.py",
+            "def save():\n    x = load()",
+            "    if not ok: return",
+            "    save(x)\n",
+            "",
+        ),
+    ] {
+        let actions = action.repeat(27);
+        let wall = format!("{start}\n{guard}\n{actions}{end}");
+        let issue = single(path, &wall);
+        assert!(
+            issue.retry
+                && issue.message.contains("0 blank lines")
+                && issue.message.contains("#200")
+        );
+        assert!(inspect(path, &format!("{start}\n   \n{guard}\n{actions}{end}")).is_empty());
+        assert!(inspect(path, &format!("{start}\n{actions}{actions}{end}")).is_empty());
+    }
+    let guards = "    if invalid(data) {\n        return Err(Bad);\n    }\n".repeat(9);
+    let code = format!("fn validate() {{\n    let data = read();\n{guards}    Ok(())\n}}");
+    assert!(inspect("api.rs", &code).is_empty());
+}
+
+#[test]
+fn flag_clusters_need_writes_to_distinct_flags_in_distinct_branches() {
+    for (path, text) in [
+        (
+            "task.rs",
+            "fn advance() { if start { self.running = true; } else { self.done = true; } }",
+        ),
+        (
+            "task.js",
+            "function advance() { if (start) job.status = 'active'; else job.phase = 'finished'; }",
+        ),
+        (
+            "task.py",
+            "def advance():\n    if start: job.running = True\n    else: job.done = True",
+        ),
+    ] {
+        let issue = single(path, text);
+        assert!(
+            issue.retry
+                && issue.message.contains("2 state flags")
+                && issue.message.contains("#687")
+                && issue.message.contains("#114")
+        );
+    }
+
+    let same_case = "function f(x) { switch(x) { case 1: a = true; b = false; break; } }";
+    assert!(inspect("task.js", same_case).is_empty());
+
+    for clean in [
+        "if x { ready = true; done = false; }",
+        "if x { state = State::Active; } else { state = State::Done; }",
+        "if x { ready = true; } else { ready = false; }",
+        "if x { name = \"active\"; } else { description = \"done\"; }",
+        "if x { let ready = true; } else { let done = false; }",
+    ] {
+        assert!(inspect("task.rs", &format!("fn advance() {{ {clean} }}")).is_empty());
+    }
+}
+
+#[test]
+fn skips_generated_vendor_fixture_and_test_sources_and_unknown_formats() {
+    let limits = Limits {
+        function_lines: 0,
+        file_lines: 0,
+    };
+    for path in [
+        "NOTES.md",
+        "Cargo.lock",
+        "data.json",
+        "generated/mod.rs",
+        "vendor/module.py",
+        "app.min.js",
+        "node_modules/lib/mod.ts",
+        "client.generated.ts",
+        "src/types.d.ts",
+        "tests/api.rs",
+        "api.spec.ts",
+        "tests.rs",
+        "test_client.py",
+        "api_test.py",
+        r"src\__fixtures__\output.tsx",
+    ] {
+        assert!(check(path, "production()", limits).is_empty(), "{path}");
+    }
+
+    assert!(
+        check(
+            "client.ts",
+            "// Code generated by protoc. DO NOT EDIT.\nfn();",
+            limits
+        )
+        .is_empty()
+    );
+    assert!(check("model.py", "# @generated\nx = 42", limits).is_empty());
+    assert!(!check("contest.rs", "fn generate() {}", limits).is_empty());
+    assert!(!check("render_d.rs", "fn render() {}", limits).is_empty());
+}
+
+#[test]
+fn rust_test_items_are_excluded_without_shifting_production_coordinates() {
+    let heavy = rust("scenario", 70);
+    let source = format!(
+        "#[cfg(test)]\nmod specs {{\n{heavy}}}\n#[tokio::test]\n#[ignore]\n{heavy}#[cfg(not(test))]\n{}",
+        rust("dispatch", 16)
+    );
+    let issues = check(
+        "lib.rs",
+        &source,
+        Limits {
+            function_lines: 1,
+            file_lines: 2,
+        },
+    );
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(
+        issues[0]
+            .message
+            .contains("fn dispatch lines 9-9: 16 decision points")
+    );
+}
+
+#[test]
+fn regressions_only_suppress_same_symbol_same_rule_nonworsening_debt_once() {
+    let before = rust("dispatch", 17);
+    let run = |source: &str| regressions("host.rs", &before, source, Limits::default());
+    assert!(run(&format!("\n\n{before}")).is_empty());
+    assert!(run(&rust("dispatch", 16)).is_empty());
+    assert!(run(&rust("dispatch", 18))[0].retry);
+    assert!(run(&rust("record", 16))[0].retry);
+    assert!(run(&rust("dispatch", 15)).is_empty());
+    assert_eq!(run(&before.repeat(2)).len(), 1);
+    assert!(run("fn dispatch() { if x { a = true; } else { b = true; } }")[0].retry);
+
+    let decisions = "if (ok) save(); ".repeat(16);
+    let before = format!("function load() {{ {decisions} }}");
+    let after = format!("function load() {{ app.on('save', () => {{ {decisions} }}); }}");
+    let issues = regressions("task.js", &before, &after, Limits::default());
+    assert_eq!(issues.len(), 1);
+    assert!(
+        issues[0]
+            .message
+            .contains("fn load::app.on lines 1-1: 16 decision points")
+    );
+}

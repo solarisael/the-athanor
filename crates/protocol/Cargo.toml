@@ -8,5 +8,5 @@ version.workspace = true
 hearth = { path = "../hearth" }
 hearth-ids = { path = "../hearth-ids" }
 protocol-json = { path = "../protocol-json" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

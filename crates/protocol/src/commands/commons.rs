@@ -23,6 +23,7 @@ pub enum Command {
     LessonsQuery(LessonsQuery),
     LessonUpdate(LessonUpdate),
     LessonDelete(LessonGuard),
+    StructuralCheck(std::sync::Arc<StructuralCheck>),
     LessonsEvaluate {
         session_id: NonEmptyText<128>,
         #[serde(default)]
@@ -32,12 +33,26 @@ pub enum Command {
     },
 }
 
+/// Keep both snapshots verbatim: trimming even one newline changes reported locations.
+/// The transport bounds their combined size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructuralCheck {
+    pub path: NonEmptyText<4096>,
+    pub source: String,
+    pub before: Option<String>,
+    pub project: Option<Slug>,
+    pub function_lines: Option<NonZeroU16>,
+    pub file_lines: Option<NonZeroU16>,
+}
+
 impl Command {
     pub const fn receipt_operation(&self) -> Option<&'static str> {
         match self {
             Self::HallwayRead(_)
             | Self::HallwayInbox {}
             | Self::LessonsQuery(_)
+            | Self::StructuralCheck(_)
             | Self::LessonsEvaluate { .. } => None,
             Self::HallwayCreate(_) => Some("hallway_create"),
             Self::HallwayJoin { .. } => Some("hallway_join"),
@@ -266,6 +281,10 @@ pub enum Reply {
     },
     LessonDelete {
         id: PositiveId,
+    },
+    StructuralCheck {
+        retry: bool,
+        message: String,
     },
     LessonsEvaluate {
         /// New fires in surface order, then blocks repeated inside their cooldown.

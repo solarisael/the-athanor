@@ -138,6 +138,19 @@ OMP allows 8,192 bytes. Short cards can stand in for long lessons. The familiar 
 
 For work that spans several passes, a room and its subagents can share a notebook through `worker_notebook_append` and `worker_notebook_read`. It is optional and needs PostgreSQL.
 
+## Structural checks after edits
+
+OMP checks the complete result of a write, edit or applied AST rewrite for the room and its subagents. The check runs on Vault and PostgreSQL. It is separate from Recall and lesson triggers. It supports Rust, TypeScript, TSX, JavaScript and Python. It skips generated files, dependencies and test fixtures.
+
+- Review functions above 10 decision points. Correct functions above 15 and modules above 60.
+- Keep functions within 150 lines and files within 700. To change these limits, set `ATHANOR_FUNCTION_LINES` and `ATHANOR_FILE_LINES` to positive integers up to 65,535 before starting OMP.
+- Separate a long sequence of reads, guards and actions with blank lines (lesson 200).
+- Review groups of flags that change in separate branches. Make the allowed states and transitions explicit (lessons 687 and 114).
+
+A failed check does not undo the edit. Read the reported location and measurement. Check the full project lessons, identify your current step and fix the file before you continue. After two failed checks on the same file, OMP stops forcing retries for that agent until the file passes.
+
+When OMP has the original snapshot, it reports new or worse violations. The `structural_check` tool also accepts a full `source`, its `path` and an optional `before` snapshot. The Host never opens the path. If OMP cannot get the complete file, fit it in the 2 MiB request or reach the Host, it warns instead of checking a fragment.
+
 ## Repository lesson files
 
 This repository keeps one query file for each stage of work:

@@ -122,6 +122,9 @@ impl VaultHouse {
 
                 Ok(R::WorkerStep { phase })
             }
+            C::Commons(protocol::commands::commons::Command::StructuralCheck(request)) => {
+                dispatch_commons::structural_check(request).await.map(R::Commons)
+            }
             C::Library(command) => {
                 let raw = self.modes.recall_mode().await.map_err(storage)?;
                 let current = dispatch_library::parse_mode(&raw);

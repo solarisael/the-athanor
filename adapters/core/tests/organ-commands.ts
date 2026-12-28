@@ -55,6 +55,10 @@ export const organCommands = {
     },
     delete_lesson: { type: "commons", action: "lesson_delete", family: "coding", id: 1, expected_title: "Moor" },
 
+    structural_check: {
+        type: "commons", action: "structural_check", path: "port.ts", source: "\nfunction sail() {\n  return 1;\n}\n",
+        function_lines: 2, project: "harbour",
+    },
     lessons_evaluate: {
         type: "commons", action: "lessons_evaluate", session_id: "door-session", project: "harbour",
         surfaces: [{ surface: "tool", name: "edit", path: "shaders/tide.wgsl", text: "let tide = 1;" }, { surface: "prose", text: "Low tide" }],

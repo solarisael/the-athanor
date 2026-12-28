@@ -3,6 +3,7 @@
 mod evaluation;
 mod halls;
 mod registry;
+mod structure;
 
 use dispatch_context::Context;
 use protocol::{
@@ -13,6 +14,7 @@ use protocol::{
 type F<T> = Result<T, Failure>;
 
 pub use registry::{embed_lesson, refresh_lesson};
+pub use structure::structural_check;
 
 /// The caller holds the active operator binding until this returns.
 pub async fn execute(
@@ -36,6 +38,7 @@ pub async fn execute(
         Command::LessonsQuery(request) => registry::query(ctx, request, client).await,
         Command::LessonUpdate(request) => registry::update(ctx, request).await,
         Command::LessonDelete(target) => registry::delete(ctx, target).await,
+        Command::StructuralCheck(request) => structural_check(request).await,
         Command::LessonsEvaluate {
             session_id,
             project,

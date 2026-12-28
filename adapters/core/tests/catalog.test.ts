@@ -237,6 +237,8 @@ test("organ tools refuse half-formed writes, mixed modes and authority the House
         ["orihon_fold_view", { target_bytes: 4_097 }],
         ["orihon_fold_view", { target_bytes: 0 }],
         ["orihon_fold_view", { tail_units: 65_536 }],
+        ["structural_check", { function_lines: 0 }],
+        ["structural_check", { file_lines: 65_536 }],
         ["lessons_evaluate", { session_id: "x".repeat(129) }],
         ["lessons_evaluate", { project: "The Harbour" }],
         ["lessons_evaluate", { surfaces: [] }],
@@ -274,7 +276,7 @@ test("harness hooks and lifecycle controls reach OMP but never MCP", () => {
 
     expect(ompOnly.sort()).toEqual([
         "lessons_evaluate", "orihon_fold_view", "orihon_record", "orihon_status",
-        "restart_request", "restart_transition", "spirit_step", "worker_step",
+        "restart_request", "restart_transition", "spirit_step", "structural_check", "worker_step",
     ]);
 });
 

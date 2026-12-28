@@ -186,6 +186,11 @@ export const organTools = [
             family: lessonFamily, id: positiveId, expected_title: text(1_024),
         })),
 
+    tool("structural_check", "Check a complete source file. Supply the original text to report only new or worsened violations. Optional function_lines and file_lines override the line limits.", ompOnly,
+        { type: "commons", action: "structural_check" }, z.strictObject({
+            path: text(4_096), source: z.string(), before: z.string().nullish(), project: slug.nullish(),
+            function_lines: nonzeroU16.nullish(), file_lines: nonzeroU16.nullish(),
+        })),
     tool("lessons_evaluate", "Check 1 to 16 pieces of prose or tool input against active triggers and record what fires. Only the named project's lessons and universal lessons apply. Reminders return the rule or title as body; blocks return the full body.", ompOnly,
         { type: "commons", action: "lessons_evaluate" }, z.strictObject({
             session_id: text(128), project: slug.nullish(), surfaces: lessonSurface.array().min(1).max(16),

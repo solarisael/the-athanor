@@ -198,6 +198,7 @@ function commons<Tag extends z.ZodRawShape>(tag: Tag) {
     z.strictObject({ ...tag, type, action: z.literal("lessons_query"), lessons: lesson.array(), more: z.boolean() }),
     z.strictObject({ ...tag, type, action: z.literal("lesson_update"), lesson }),
     z.strictObject({ ...tag, type, action: z.literal("lesson_delete"), id: positiveId }),
+    z.strictObject({ ...tag, type, action: z.literal("structural_check"), retry: z.boolean(), message: z.string() }),
     z.strictObject({
       ...tag, type, action: z.literal("lessons_evaluate"), ast_unavailable: z.uint32(),
       fired: z.strictObject({

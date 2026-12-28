@@ -11,7 +11,7 @@ if (!url || !token || (mode !== "postgres" && mode !== "vault")) throw new Error
 type OrganReply = Extract<ServerResponse, { action: string }>;
 
 const names = Object.keys(organCommands) as OrganTool[];
-const vaultTools: OrganTool[] = ["room_state", "recall_policy", "set_recall_policy", "orihon", "orihon_status", "orihon_record", "orihon_fold_view"];
+const vaultTools: OrganTool[] = ["room_state", "recall_policy", "set_recall_policy", "orihon", "orihon_status", "orihon_record", "orihon_fold_view", "structural_check"];
 const study = new HostClient({ url, token, room: "study", operator: "reader" });
 const garden = new HostClient({ url, token, room: "garden", operator: "reader" });
 const called = new Set<string>();
@@ -87,6 +87,23 @@ test("a room's Orihon mode decides what is archived, folded and found", async ()
     } finally {
         await setMode("off");
     }
+});
+
+test("both backends check complete source without trimming line numbers or reopening old debt", async () => {
+    const result = await ask(study, "structural_check");
+    expect(result.retry).toBe(true);
+    expect(result.message).toContain("port.ts");
+    expect(result.message).toContain("sail");
+    expect(result.message).toMatch(/2[-–:]4/);
+    expect(result.message).toContain("harbour");
+    expect(result.message).toContain("full lessons");
+    expect(result.message).toContain("stage/step");
+
+    const { source } = organCommands.structural_check;
+    const unchanged = await ask(study, "structural_check", {
+        ...organArgs("structural_check"), before: source, source: `// tide\n${source}`,
+    });
+    expect(unchanged).toMatchObject({ retry: false, message: "" });
 });
 
 describe.if(mode === "vault")("a Vault House", () => {

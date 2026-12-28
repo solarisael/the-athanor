@@ -7,6 +7,7 @@ import { registerCommands } from "./commands.ts";
 import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
 import { execution, Session } from "./session.ts";
+import { StructureGuard } from "./structure.ts";
 import { TaskBook } from "./task-book.ts";
 import { finalAnswer, showStatus } from "./transcript.ts";
 
@@ -16,6 +17,7 @@ const orihonChoices: readonly string[] = ["status", ...orihonMode.options];
 export default function athanor(pi: ExtensionAPI) {
   const pipeline = new Pipeline();
   let session: Session | undefined;
+  let structure: StructureGuard;
   let detached = false;
   let knownRooms: string[] = [];
 
@@ -60,6 +62,7 @@ export default function athanor(pi: ExtensionAPI) {
 
   async function select(current: Session, ctx: ExtensionContext, inherited = false) {
     current.startedAt = new Date().toISOString();
+    structure = new StructureGuard();
     current.restoreLessons(ctx);
     current.fold = undefined;
     current.context = { state: "Idle" };
@@ -196,6 +199,8 @@ export default function athanor(pi: ExtensionAPI) {
       });
     });
   });
+
+  pi.on("tool_result", (event, ctx) => session && structure.result(event, ctx, session));
 
   pi.on("session_shutdown", (_, ctx) => {
     // Interrupt a pending request before joining the queue: OMP bounds teardown.

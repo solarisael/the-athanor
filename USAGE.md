@@ -87,7 +87,7 @@ A matching `block` lesson stops the call. A `remind` lesson reaches the model wi
 If the Host does not answer within five seconds, the call continues with a warning.
 
 OMP names the project from the repository. Put a single slug in a `.athanor-project` file to choose another name, or set `ATHANOR_PROJECT`.
-See [Lessons](docs/LESSONS.md) for triggers and task lessons.
+See [Lessons](docs/LESSONS.md) for triggers and [post-edit checks](docs/LESSONS.md#structural-checks-after-edits).
 
 ## Control automatic context
 
@@ -227,7 +227,7 @@ Tools marked with an asterisk are not in MCP.
 | Memory | `recall`, `remember`, `amend_memory`, `thread_memories`, `unthread_memories` |
 | Continuity | `wake`, `sleep`, `anamnesis`, `anamnesis_write` |
 | Canon and design | `canon_read`, `canon_write`, `design_doc`, `design_doc_write` |
-| Lessons | `lessons`, `update_lesson`, `delete_lesson`, `lessons_evaluate`* |
+| Lessons | `lessons`, `update_lesson`, `delete_lesson`, `lessons_evaluate`*, `structural_check`* |
 | Room | `room_state`, `set_room_state`, `recall_policy`, `set_recall_policy`, `prepare_context`, `chat_say`, `spirit_step`* |
 | Workers | `familiar_status`, `spellbook_write`, `worker_notebook_append`, `worker_notebook_read`, `familiar_continuity_read`, `familiar_continuity_write`, `familiar_continuity_prune`, `worker_step`* |
 | Orihon | `orihon`, `orihon_mode`, `task_orihon_sweep`, `orihon_status`*, `orihon_record`*, `orihon_fold_view`* |

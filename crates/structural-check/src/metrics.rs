@@ -125,6 +125,7 @@ const READS: &[&str] = &[
     "assignment_expression",
 ];
 const GUARDS: &[&str] = &[
+    "assert_statement",
     "if_expression",
     "if_statement",
     "match_expression",
@@ -132,44 +133,100 @@ const GUARDS: &[&str] = &[
     "match_statement",
 ];
 
-// A sequence of admission checks followed only by a return (e.g. a Rust
-// tail expression) is not a second phase. Look for actual work after a guard.
-const ACTIONS: &[&str] = &[
-    "expression_statement",
-    "for_statement",
-    "for_in_statement",
-    "while_statement",
-    "try_statement",
-    "with_statement",
-    "macro_invocation",
-];
+enum Phase {
+    Read,
+    Guard,
+    Act,
+}
 
-pub fn wall(function: Node<'_>, source: &str) -> bool {
-    let Some(body) = function.child_by_field_name("body") else {
-        return false;
+fn phase(statement: Node<'_>, source: &str) -> Phase {
+    let node = match statement.kind() {
+        "expression_statement" => statement.named_child(0).unwrap_or(statement),
+        _ => statement,
     };
 
-    if source[body.byte_range()]
-        .lines()
-        .any(|line| line.trim().is_empty())
-    {
-        return false;
-    }
-
-    let mut cursor = body.walk();
-    let mut statements = body.named_children(&mut cursor).map(|n| {
-        let mut kind = n.kind();
-        if kind == "expression_statement" {
-            let inner = n.named_child(0).unwrap_or(n).kind();
-
-            if GUARDS.contains(&inner) || READS.contains(&inner) {
-                kind = inner;
-            }
-        }
-        kind
+    let guard_macro = node.child_by_field_name("macro").is_some_and(|name| {
+        let ident = source[name.byte_range()]
+            .rsplit("::")
+            .next()
+            .unwrap_or_default();
+        ["ensure", "bail"].contains(&ident) || ident.starts_with("assert")
     });
 
-    statements.any(|kind| READS.contains(&kind))
-        && statements.any(|kind| GUARDS.contains(&kind))
-        && statements.any(|kind| READS.contains(&kind) || ACTIONS.contains(&kind))
+    if guard_macro
+        || GUARDS.contains(&node.kind())
+        || node.child_by_field_name("alternative").is_some()
+    {
+        return Phase::Guard;
+    }
+
+    if READS.contains(&node.kind()) {
+        return Phase::Read;
+    }
+
+    Phase::Act
+}
+
+// Count direct statements, never the fields, arguments or branches inside one.
+// A statement spanning a blank line participates once on each side.
+pub fn wall(function: Node<'_>, source: &str) -> Vec<usize> {
+    let Some(body) = function
+        .child_by_field_name("body")
+        .filter(|body| ["block", "statement_block"].contains(&body.kind()))
+    else {
+        return Vec::new();
+    };
+
+    let python = function.kind() == "function_definition";
+    let first = body.start_position().row;
+    let end = body.end_position().row + usize::from(python);
+
+    let mut cursor = body.walk();
+    let mut statements = body
+        .named_children(&mut cursor)
+        .filter(|node| !node.is_extra())
+        .filter(|node| !["attribute_item", "empty_statement"].contains(&node.kind()))
+        .peekable();
+
+    let mut walls = Vec::new();
+    let mut start = first + usize::from(!python);
+
+    let boundaries = (first..end)
+        .zip(source[body.byte_range()].lines())
+        .filter_map(|(row, line)| line.trim().is_empty().then_some(row))
+        .chain([end]);
+
+    for row in boundaries {
+        let length = row.saturating_sub(start);
+        if length >= 4 {
+            while statements
+                .peek()
+                .is_some_and(|n| n.end_position().row < start)
+            {
+                statements.next();
+            }
+
+            let mut count = 0;
+            let mut phases = 0u8;
+
+            while let Some(&node) = statements.peek().filter(|n| n.start_position().row < row) {
+                count += 1;
+                phases |= 1 << phase(node, source) as u8;
+
+                if node.end_position().row >= row {
+                    break;
+                }
+
+                statements.next();
+            }
+
+            if count >= 4 || phases.count_ones() >= 2 {
+                walls.push(length);
+            }
+        }
+
+        start = row + 1;
+    }
+
+    walls
 }

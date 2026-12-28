@@ -55,7 +55,10 @@ fn rust_matches_house_rules_including_let_else_guard_and_zero_arg_closure() {
         /* match x { if => } */ log!("if else for while loop && || ::matches!");
     }
 }"#;
-    let issue = single("runner.rs", source);
+    let issue = inspect("runner.rs", source)
+        .into_iter()
+        .find(|f| f.message.contains("decision points"))
+        .unwrap();
     assert!(
         issue
             .message
@@ -95,7 +98,10 @@ fn python_counts_real_decisions_and_isolates_nested_functions() {
         "class Runner:\n    def run(self):\n        if ready: start()\n        def work():\n{}            return True if ok else False\n        work()\n",
         "            if x and y or z: act()\n".repeat(5)
     );
-    let issue = single("batch.py", &source);
+    let issue = inspect("batch.py", &source)
+        .into_iter()
+        .find(|f| f.message.contains("decision points"))
+        .unwrap();
     assert!(issue.retry);
     assert!(
         issue
@@ -136,7 +142,7 @@ fn limits_use_inclusive_source_lines_and_do_not_charge_nested_js_bodies_twice() 
 }
 
 #[test]
-fn long_read_guard_act_needs_space_but_a_single_phase_does_not() {
+fn interior_runs_need_space_across_phases_or_after_three_statements() {
     for (path, start, guard, action, end) in [
         (
             "api.rs",
@@ -160,7 +166,7 @@ fn long_read_guard_act_needs_space_but_a_single_phase_does_not() {
             "",
         ),
     ] {
-        let actions = action.repeat(27);
+        let actions = action.repeat(2);
         let wall = format!("{start}\n{guard}\n{actions}{end}");
         let issue = single(path, &wall);
         assert!(
@@ -169,11 +175,50 @@ fn long_read_guard_act_needs_space_but_a_single_phase_does_not() {
                 && issue.message.contains("#200")
         );
         assert!(inspect(path, &format!("{start}\n   \n{guard}\n{actions}{end}")).is_empty());
-        assert!(inspect(path, &format!("{start}\n{actions}{actions}{end}")).is_empty());
+        assert!(
+            single(path, &format!("{start}\n\n{actions}{actions}{action}{end}"))
+                .message
+                .contains("5 lines with 0 blank lines")
+        );
+        assert!(inspect(path, &format!("{start}\n{guard}\n{action}{end}")).is_empty());
     }
-    let guards = "    if invalid(data) {\n        return Err(Bad);\n    }\n".repeat(9);
-    let code = format!("fn validate() {{\n    let data = read();\n{guards}    Ok(())\n}}");
-    assert!(inspect("api.rs", &code).is_empty());
+}
+
+#[test]
+fn independent_runs_keep_their_own_baselines() {
+    let long = "save();\n".repeat(7);
+    let before = format!("fn f() {{\na();\nb();\nc();\nd();\n\n{long}}}");
+    let after = before.replace("b();", "b();\n");
+    assert!(regressions("api.rs", &before, &after, Limits::default()).is_empty());
+    let two = "fn f() {\na();\nb();\nc();\nd();\n\nx();\ny();\nz();\nw();\n}";
+    assert_eq!(inspect("api.rs", two).len(), 2);
+    let switch = "function f() {\nconst x = read();\nswitch (x) {\ncase 1: break;\n}\n}";
+    assert!(single("api.ts", switch).message.contains("#200"));
+    let python = "def f():\n    assert valid(\n        value\n    )\n    return value";
+    assert!(single("api.py", python).message.contains("#200"));
+}
+
+#[test]
+fn one_multiline_statement_is_not_a_wall() {
+    for body in ["Ok(Foo {\n a,\n b,\n})", "sqlx::query(\n sql,\n)\n.await?;"] {
+        assert!(inspect("api.rs", &format!("fn save() {{\n{body}\n}}")).is_empty());
+    }
+}
+
+#[test]
+fn a_guard_and_a_read_or_exit_are_distinct_phases() {
+    for body in [
+        "let a = load();\nensure!(\n a.valid()\n);",
+        "let a = load();\nlet Some(b) = a else {\n return;\n};",
+        "assert_eq!(a, b);\nOk(Foo {\n a,\n})",
+        "match a {\n _ => (),\n}\nreturn;",
+    ] {
+        let issue = single("api.rs", &format!("fn save() {{\n{body}\n}}"));
+        assert!(
+            issue.retry && issue.message.contains("4 lines with 0 blank lines"),
+            "{issue:?}"
+        );
+    }
 }
 
 #[test]

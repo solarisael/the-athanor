@@ -270,11 +270,13 @@ test("post-edit failures reach the room and arbitrary children, with independent
       expect(await result(agent)).toBeUndefined();
     }
 
-    await Bun.write(path, source(11));
+    // Isolate decision-point advisories from the independent packed-statement rule.
+    const spaced = (n: number) => source(n).replaceAll("}\n", "}\n\n");
+    await Bun.write(path, spaced(11));
     expect(await result()).toMatchObject({
       isError: false, content: [expect.anything(), { type: "text", text: expect.stringContaining("11 decision points") }],
     });
-    await Bun.write(path, source(10));
+    await Bun.write(path, spaced(10));
     expect(await result()).toBeUndefined();
     await Bun.write(path, source(16));
     expect((await result())?.isError).toBe(true);

@@ -4,7 +4,7 @@ mod source;
 
 use metrics::{Decisions, Flags};
 pub use source::supports_path;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Node;
 
 #[derive(Clone, Copy, Debug)]
@@ -47,9 +47,9 @@ pub fn regressions(path: &str, before: &str, after: &str, limits: Limits) -> Vec
         return Vec::new();
     }
 
-    let mut previous = HashMap::<_, VecDeque<_>>::new();
-    for old in analyze(path, before, limits) {
-        previous.entry(old.key).or_default().push_back(old.value);
+    let mut previous = HashMap::<_, BTreeSet<_>>::new();
+    for (id, old) in analyze(path, before, limits).into_iter().enumerate() {
+        previous.entry(old.key).or_default().insert((old.value, id));
     }
 
     issues
@@ -57,8 +57,12 @@ pub fn regressions(path: &str, before: &str, after: &str, limits: Limits) -> Vec
         .filter(|issue| {
             previous
                 .get_mut(&issue.key)
-                .and_then(VecDeque::pop_front)
-                .is_none_or(|old| issue.value > old)
+                .and_then(|values| {
+                    // Fixing a shorter run must not make a later unchanged wall look worse.
+                    let debt = values.range((issue.value, 0)..).next().copied()?;
+                    values.take(&debt)
+                })
+                .is_none()
         })
         .map(|issue| issue.finding)
         .collect()
@@ -201,11 +205,11 @@ impl Report<'_> {
         if lines > self.limits.function_lines {
             self.record(node, "lines", lines, self.limits.function_lines, "lines");
         }
-        if lines >= 30 && metrics::wall(node, self.source) {
+        for run in metrics::wall(node, self.source) {
             self.record(
                 node,
                 "wall",
-                lines,
+                run,
                 0,
                 "lines with 0 blank lines; separate read, guard and act (Lesson #200)",
             );

@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Changed
+- Structural checks flag uninterrupted runs of four or more function body lines when they cross phases or contain at least four statements. One multiline statement is exempt (#179).
+
 ### Fixed
 - OMP checks only work from the current turn. Room state no longer triggers proof warnings. The gate and pre-commit hook read missing Host settings from `house.env` (#181).
 

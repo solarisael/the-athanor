@@ -20,15 +20,20 @@ test('Pulse reopens both subscriptions through the sandbox proxy and can recall 
 
   /** @type {WebSocket[]} */
   const sockets = [];
-  /** @type {string[]} */
-  const history = [];
   let signal = Promise.withResolvers();
-  /** @type {Panel<Projection>} */
-  const chat = new Panel(state => history.push(state.phase));
-  /** @type {Panel<Projection>} */
-  const receipts = new Panel(state => {
-    if (state.phase === 'Live' && chat.state.phase === 'Live') signal.resolve(undefined);
-  });
+  /** @type {string[][]} */
+  const history = [[], []];
+  /** @param {number} stream */
+  function watch(stream) {
+    /** @type {Panel<Projection>} */
+    const panel = new Panel(state => {
+      history[stream].push(state.phase);
+      if (history.every(events => events.at(-1) === 'Live')) signal.resolve(undefined);
+    });
+    return panel;
+  }
+  const chat = watch(0);
+  const receipts = watch(1);
   const room = connect('study', { chat, receipts }, path => {
     // The DOM constructor declaration omits Bun's custom handshake headers.
     const BunSocket = /** @type {typeof WebSocket & (new (url:string, options:{headers:HeadersInit})=>WebSocket)} */ (WebSocket);
@@ -43,7 +48,7 @@ test('Pulse reopens both subscriptions through the sandbox proxy and can recall 
     signal = Promise.withResolvers();
     sockets[0].close();
     await signal.promise;
-    expect(history).toEqual(['Loading', 'Live', 'Failed', 'Loading', 'Live']);
+    for (const events of history) expect(events).toEqual(['Loading', 'Live', 'Failed', 'Loading', 'Live']);
     expect(sockets).toHaveLength(2);
     const result = await room.request({ type: 'recall_query', query: 'lighthouse' });
     expect(result.type).toBe('recall');

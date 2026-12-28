@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { parseTool } from "../src/catalog.ts";
-import { HostClient, HostFailure } from "../src/client.ts";
+import { HostClient } from "../src/client.ts";
 import type { ServerResponse } from "../src/wire.ts";
 import { organArgs, organCommands, type OrganTool } from "./organ-commands.ts";
 
@@ -35,12 +35,12 @@ async function ask<N extends OrganTool>(
     return reply as OrganReply & { action: (typeof organCommands)[N]["action"] };
 }
 
-async function remember(args: Record<string, unknown>, host = study): Promise<number> {
+async function remember(args: Record<string, unknown>, host = study): Promise<string> {
     const reply = await host.request(parseTool("remember", args));
 
     if (reply.type !== "remember_write") throw new Error("Memory was not written");
 
-    return Number(reply.id);
+    return reply.id;
 }
 
 // The garden keeps these turns out of the study, where the adapter tests run.
@@ -51,7 +51,9 @@ test("a room's Orihon mode decides what is archived, folded and found", async ()
 
     const { end } = await ask(garden, "orihon");
     expect((await ask(garden, "orihon_status")).mode).toBe("off");
-    await expect(record("Nobody keeps this")).rejects.toBeInstanceOf(HostFailure);
+    await expect(record("Nobody keeps this")).rejects.toMatchObject({
+        failure: { class: "precondition_failed", code: "orihon_off" },
+    });
     expect((await ask(garden, "orihon")).end).toBe(end);
 
     // The Host refuses to set the mode a room already has.
@@ -59,9 +61,19 @@ test("a room's Orihon mode decides what is archived, folded and found", async ()
 
     try {
         expect((await ask(garden, "orihon_status")).mode).toBe("log");
-        expect(await record("User: Who plays the tinwhistle?\nAssistant: The harbour master.")).toMatchObject({ seq: end, folded_nodes: 0 });
-        expect((await record("User: And the drum?\nAssistant: Nobody yet.")).seq).toBe(end + 1);
+        const first = "User: Who plays the tinwhistle?\nAssistant: The harbour master.";
+        const second = "User: And the drum?\nAssistant: Nobody yet.";
+        expect(await record(first)).toMatchObject({ seq: end, folded_nodes: 0 });
+        expect((await record(second)).seq).toBe(end + 1);
         await expect(ask(garden, "orihon_fold_view")).rejects.toMatchObject({ failure: { class: "precondition_failed" } });
+
+        const range = { mode: "range", limit: 1 };
+        const page = await ask(garden, "orihon", { ...range, start: end });
+        expect(page.next).toBe(end + 1);
+        expect(page.entries).toEqual([expect.objectContaining({ kind: "unit", seq: end, text: first })]);
+        const last = await ask(garden, "orihon", { ...range, start: page.next });
+        expect(last.next).toBeNull();
+        expect(last.entries).toEqual([expect.objectContaining({ kind: "unit", seq: end + 1, text: second })]);
 
         expect((await ask(garden, "orihon", search)).entries).toEqual([
             { kind: "unit", seq: end, text: expect.stringContaining("tinwhistle"), recorded_at: expect.any(String) },
@@ -69,14 +81,15 @@ test("a room's Orihon mode decides what is archived, folded and found", async ()
         expect((await ask(study, "orihon", search)).entries).toEqual([]);
 
         await setMode("fold");
-        const folded = await record("User: Then a song.\nAssistant: At high water.");
+        const text = "User: Then a song.\nAssistant: At high water.";
+        const folded = await record(text);
         expect(folded.folded_nodes).toBeGreaterThan(0);
 
         const view = await ask(garden, "orihon_fold_view");
-        expect(view.end).toBe(folded.seq + 1);
-        expect(view.tail.map(entry => entry.kind === "unit" && entry.seq)).toEqual(
-            Array.from({ length: view.end - view.cut }, (_, index) => view.cut + index),
-        );
+        expect(view.end).toBe(end + 3);
+        expect(view.cut).toBe(end + 2);
+        expect(view.prefix).toContain("tinwhistle");
+        expect(view.tail).toEqual([expect.objectContaining({ kind: "unit", seq: folded.seq, text })]);
 
         let covered = 0;
         for (const { first, last } of view.folded_spans) {
@@ -96,8 +109,6 @@ test("both backends check complete source without trimming line numbers or reope
     expect(result.message).toContain("sail");
     expect(result.message).toMatch(/2[-–:]4/);
     expect(result.message).toContain("harbour");
-    expect(result.message).toContain("full lessons");
-    expect(result.message).toContain("stage/step");
 
     const { source } = organCommands.structural_check;
     const unchanged = await ask(study, "structural_check", {
@@ -106,27 +117,41 @@ test("both backends check complete source without trimming line numbers or reope
     expect(unchanged).toMatchObject({ retry: false, message: "" });
 });
 
-describe.if(mode === "vault")("a Vault House", () => {
-    test("recall_policy persists across modes and quiet suppresses prepared context", async () => {
-        try {
-            expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("auto");
-            expect((await ask(study, "set_recall_policy", { mode: "quiet" })).policy.requested_mode).toBe("quiet");
-            expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("quiet");
-            const quiet = await study.request(parseTool("prepare_context", { query: "lighthouse", max_bytes: 2048 }));
-            expect(quiet.type).toBe("context_prepared");
-            if (quiet.type === "context_prepared") expect(quiet.text).not.toContain("Recall (background");
-        } finally {
-            await ask(study, "set_recall_policy", { mode: "auto" });
-        }
-    });
+test("quiet suppresses recalled evidence without losing the room or turn, and auto restores it", async () => {
+    const query = "amberpetrel";
+    const payload = "The lantern is under the port bench.";
+    await remember({ kind: "memory", scope: { scope: "private" }, title: query, body: payload });
+    const prepare = async () => {
+        const reply = await study.request(parseTool("prepare_context", { query, max_bytes: 2048 }));
+        if (reply.type !== "context_prepared") throw new Error("Expected prepared context");
+        return reply.text;
+    };
 
+    expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("auto");
+    expect(await prepare()).toContain(payload);
+    try {
+        expect((await ask(study, "set_recall_policy", { mode: "quiet" })).policy.requested_mode).toBe("quiet");
+        expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("quiet");
+        const quiet = await prepare();
+        expect(quiet).toContain("study");
+        expect(quiet).toContain(query);
+        expect(quiet).not.toContain(payload);
+    } finally {
+        expect((await ask(study, "set_recall_policy", { mode: "auto" })).policy.requested_mode).toBe("auto");
+    }
+    expect(await prepare()).toContain(payload);
+});
+
+describe.if(mode === "vault")("a Vault House", () => {
     test("a commons write never turns into a local Vault note", async () => {
-        await expect(remember({ kind: "memory", room: "house", scope: { scope: "private" },
-            title: "Vault commons", body: "sandalwoodsignal" })).rejects.toMatchObject({
+        const note = { kind: "memory", scope: { scope: "private" }, body: "sandalwoodsignal" };
+        const id = await remember({ ...note, title: "Vault local" });
+        await expect(remember({ ...note, room: "house", title: "Vault commons" })).rejects.toMatchObject({
             failure: { class: "configuration", code: "postgres_required" },
         });
-        const reply = await study.request(parseTool("recall", { query: "sandalwoodsignal" }));
-        expect(reply).toMatchObject({ type: "recall", hits: [] });
+        const reply = await study.request(parseTool("recall", { query: note.body }));
+        if (reply.type !== "recall") throw new Error("Expected recall");
+        expect(reply.hits).toEqual([expect.objectContaining({ id, title: "Vault local" })]);
     });
 
     for (const name of names.filter(name => !vaultTools.includes(name))) {
@@ -137,12 +162,10 @@ describe.if(mode === "vault")("a Vault House", () => {
         });
     }
 
-    test("room state and the Orihon archive still answer", async () => {
+    test("room state has no operator in a Vault House", async () => {
         expect((await ask(study, "room_state")).state).toEqual({
             room: "study", operator: null, operator_name: null, embodied_spirit: null, lifecycle: "active",
         });
-        const page = await ask(study, "orihon");
-        expect(page.entries.length).toBeLessThanOrEqual(page.end);
     });
 });
 
@@ -155,15 +178,15 @@ describe.if(mode === "postgres")("a Postgres House", () => {
             const reply = await client.request(parseTool("recall", { query: "copperfinch" }));
             if (reply.type !== "recall") throw new Error("Expected recall");
             const ids = reply.hits.map(hit => hit.id);
-            expect(ids).toContain(String(shared));
-            expect(ids.includes(String(local))).toBe(client === study);
+            expect(ids).toContain(shared);
+            expect(ids.includes(local)).toBe(client === study);
         }
     });
 
     test("a boat, a thread and a Cabinet cycle come back as they were written", async () => {
         const note = { kind: "memory", scope: { scope: "private" }, body: "A brasswhistle marks the tide." };
-        const first = await remember({ ...note, title: "Flood", event_date: "2026-01-01" });
-        const second = await remember({ ...note, title: "Ebb", event_date: "2026-01-02" });
+        const first = Number(await remember({ ...note, title: "Flood", event_date: "2026-01-01" }));
+        const second = Number(await remember({ ...note, title: "Ebb", event_date: "2026-01-02" }));
         const thread = "door harbour";
 
         const joined = await ask(study, "thread_memories", { thread, memory_ids: [first, second] });
@@ -217,20 +240,14 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect(designs.documents).toMatchObject([{ id, values: organCommands.design_doc_write.values }]);
         expect(designs.taxonomy).toEqual([{ doc_type: "token", count: 1 }]);
 
+        const gardenPage = (await ask(garden, "familiar_status")).effective;
         expect((await ask(study, "spellbook_write")).effective).toEqual(organCommands.spellbook_write.page);
         expect((await ask(study, "familiar_status")).effective).toEqual(organCommands.spellbook_write.page);
-        expect((await ask(garden, "familiar_status")).effective.familiars).toBeUndefined();
+        expect((await ask(garden, "familiar_status")).effective).toEqual(gardenPage);
 
         const { state } = await ask(study, "set_room_state");
         expect(state).toMatchObject({ room: "study", operator: "reader", embodied_spirit: "Wick", lifecycle: "active" });
         expect((await ask(study, "room_state")).state).toEqual(state);
-        expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("auto");
-        try {
-            expect((await ask(study, "set_recall_policy", { mode: "quiet" })).policy.requested_mode).toBe("quiet");
-            expect((await ask(study, "recall_policy")).policy.requested_mode).toBe("quiet");
-        } finally {
-            expect((await ask(study, "set_recall_policy", { mode: "auto" })).policy.requested_mode).toBe("auto");
-        }
     });
 
     test("notebook pages follow entry IDs and stay inside the current room and book", async () => {
@@ -271,7 +288,7 @@ describe.if(mode === "postgres")("a Postgres House", () => {
     });
 
     test("a lesson changes and disappears only under its current title", async () => {
-        const id = await remember({ kind: "lesson", family: "coding", slug: "door-moor", title: "Moor", body: "Tie up first.", tags: ["tide"] });
+        const id = Number(await remember({ kind: "lesson", family: "coding", slug: "door-moor", title: "Moor", body: "Tie up first.", tags: ["tide"] }));
         const target = { family: "coding", id, expected_title: "Moor" };
         const { trigger } = organCommands.update_lesson.patch;
         const tag = "familiar-role:verifier";
@@ -299,7 +316,7 @@ describe.if(mode === "postgres")("a Postgres House", () => {
 
     test("a path-scoped lesson fires on the edited file it names and nowhere else", async () => {
         const lesson = { family: "coding", title: "Gulls", body: "Name the bird." };
-        const id = await remember({ kind: "lesson", slug: "door-gulls", ...lesson }, garden);
+        const id = Number(await remember({ kind: "lesson", slug: "door-gulls", ...lesson }, garden));
         await ask(garden, "update_lesson", {
             target: { family: "coding", id, expected_title: lesson.title },
             patch: {
@@ -325,24 +342,29 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         const [memory, coding, project] = candidates.map(c => c.candidate_id);
         const promote = (name: OrganTool, candidate_id: number) => ({ ...organArgs(name), candidate_id });
 
-        expect((await ask(study, "giga_promote_memory", promote("giga_promote_memory", memory))).record.kind).toBe("memory");
-        const lessons = [
-            await ask(study, "giga_promote_coding_lesson", promote("giga_promote_coding_lesson", coding)),
-            await ask(study, "giga_promote_project_lesson", promote("giga_promote_project_lesson", project)),
-        ];
-        expect(lessons.map(reply => reply.record.kind)).toEqual(["lesson", "lesson"]);
+        const saved = await ask(study, "giga_promote_memory", promote("giga_promote_memory", memory));
+        expect(saved).toMatchObject({ candidate_id: memory, record: { kind: "memory" } });
+        const recall = await study.request(parseTool("recall", { query: "turned" }));
+        if (recall.type !== "recall") throw new Error("Expected recall");
+        const { title, body } = organCommands.giga_promote_memory.target;
+        expect(recall.hits.find(hit => hit.id === String(saved.record.id))).toMatchObject({ title, excerpt: body });
+
+        const code = await ask(study, "giga_promote_coding_lesson", promote("giga_promote_coding_lesson", coding));
+        const berth = await ask(study, "giga_promote_project_lesson", promote("giga_promote_project_lesson", project));
+        expect(code).toMatchObject({ candidate_id: coding, record: { kind: "lesson" } });
+        expect(berth).toMatchObject({ candidate_id: project, record: { kind: "lesson" } });
+        const codingPage = await ask(study, "lessons", { family: "coding", ids: [code.record.id] });
+        expect(codingPage.lessons).toMatchObject([{ id: code.record.id, scope: "study", slug: "door-bounds", tags: ["loops"] }]);
+        const projectPage = await ask(study, "lessons", { family: "project", project: "harbour", ids: [berth.record.id] });
+        expect(projectPage.lessons).toMatchObject([{ id: berth.record.id, scope: "study", slug: "door-berth", project: "harbour" }]);
         await expect(study.request(parseTool("giga_promote_memory", promote("giga_promote_memory", memory)))).rejects.toMatchObject({
             failure: { class: "illegal_transition" },
         });
 
-        expect((await ask(study, "giga_candidate_list", { state: "promoted" })).candidates).toHaveLength(3);
+        const promoted = await ask(study, "giga_candidate_list", { state: "promoted" });
+        expect(promoted.candidates.map(c => c.candidate_id)).toEqual([memory, coding, project]);
         expect((await ask(study, "giga_health")).dead_letter).toBe(0);
         expect((await ask(study, "giga_queue_maintenance")).deleted).toBe(0);
-    });
-
-    test("the Orihon archive answers within its bounds", async () => {
-        const page = await ask(study, "orihon", { mode: "range", start: 0, limit: 2 });
-        expect(page.entries.length).toBeLessThanOrEqual(Math.min(2, page.end));
     });
 
     test("a claimed quest is reported by one room and settled by the other", async () => {
@@ -377,6 +399,10 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         const { spell } = await ask(study, "spell_upsert");
         expect(spell).toMatchObject({ scope: "study", enabled: true, definition: { id: "door-survey", bounceCap: 2 } });
         expect(JSON.parse(spell.definition.inputsSchema ?? "")).toEqual({ type: "object" });
+        const inputsSchema = String.raw`{"type":"object","\u0074ype":"string"}`;
+        const duplicate = parseTool("spell_upsert", { definition: { ...organCommands.spell_upsert.definition, inputsSchema } });
+        expect(duplicate).toMatchObject({ definition: { inputsSchema } });
+        await expect(study.request(duplicate)).rejects.toMatchObject({ failure: { class: "invalid_input", code: "invalid_command" } });
         expect((await ask(study, "spell_list", {})).spells).toContainEqual(spell);
 
         const { chain } = await ask(study, "spell_tier_chain_upsert");
@@ -402,42 +428,58 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect((await ask(study, "spell_eval_latest")).eval).toEqual(recorded.eval);
     });
 
-    test("task Orihon sweep, persistent familiar continuity, and bounded familiar proposals answer in-room only", async () => {
-        await ask(study, "spellbook_write", {
-            scope: "study",
-            page: {
-                version: 1,
-                collective: "Lamplighters",
-                familiars: [{ id: "gull", name: "Gull", lane: "smol-scout", description: "Survey.", persistent: true }],
-            },
-        });
-        const written = await ask(study, "familiar_continuity_write", {
-            familiar_id: "gull", kind: "craft", body: "Always verify door boundaries.",
-        });
-        expect(written.id).toBeGreaterThan(0);
-        const next = await ask(study, "familiar_continuity_write", {
-            familiar_id: "Gull", kind: "craft", body: "Second check.",
-        });
+    test("pruning a familiar keeps its newest notes and never touches the other room", async () => {
+        const page = {
+            version: 1, collective: "Lamplighters",
+            familiars: [{ id: "gull", name: "Gull", lane: "smol-scout", description: "Survey.", persistent: true }],
+        };
+        await ask(study, "spellbook_write", { scope: "study", page });
+        await ask(garden, "spellbook_write", { scope: "garden", page });
+        const write = (host: HostClient, body: string, familiar_id = "gull") =>
+            ask(host, "familiar_continuity_write", { familiar_id, kind: "craft", body });
+        const first = await write(study, "Always verify door boundaries.");
+        const second = await write(study, "Second check.", "Gull");
+        const other = await write(garden, "Garden only.");
         const read = await ask(study, "familiar_continuity_read", { familiar_id: "gull", limit: 1 });
-        expect(read).toMatchObject({ persistent: true, more: true, notes: [{ id: next.id }] });
-        const older = await ask(study, "familiar_continuity_read", { familiar_id: "gull", before: next.id });
-        expect(older).toMatchObject({ more: false, notes: [{ id: written.id, body: "Always verify door boundaries." }] });
-        const pruned = await ask(study, "familiar_continuity_prune", { familiar_id: "gull", keep_latest: 0 });
-        expect(pruned.deleted).toBeGreaterThanOrEqual(1);
+        expect(read).toMatchObject({ persistent: true, more: true, notes: [{ id: second.id }] });
+        const older = await ask(study, "familiar_continuity_read", { familiar_id: "gull", before: second.id });
+        expect(older).toMatchObject({ more: false, notes: [{ id: first.id, body: "Always verify door boundaries." }] });
 
-        const proposed = await ask(study, "familiar_propose", {
-            familiar_id: "gull", book_id: "door-task-1", summary: "Keep task books isolated from room Orihon.",
-        });
-        expect(proposed.candidate_id).toBeGreaterThan(0);
-        expect(proposed.remaining_for_book).toBe(2);
-
-        const swept = await ask(study, "task_orihon_sweep", {});
-        expect(swept.swept).toBeGreaterThanOrEqual(0);
+        const third = await write(study, "Third check.");
+        const prune = (keep_latest: number) => ask(study, "familiar_continuity_prune", { familiar_id: "gull", keep_latest });
+        expect((await prune(2)).deleted).toBe(1);
+        expect((await ask(study, "familiar_continuity_read")).notes.map(note => note.id)).toEqual([third.id, second.id]);
+        expect((await prune(0)).deleted).toBe(2);
+        expect((await ask(study, "familiar_continuity_read")).notes).toEqual([]);
+        expect((await ask(garden, "familiar_continuity_read")).notes).toEqual([
+            expect.objectContaining({ id: other.id, body: "Garden only." }),
+        ]);
     });
 
-    test("every organ tool answered, and none answers a different operator", async () => {
-        expect([...called].sort()).toEqual([...names].sort());
+    test("a task book survives a sweep when retained and has its own three-proposal limit", async () => {
+        const book_id = "door-task-1";
+        const text = "Keep task books isolated from room Orihon.";
+        const { seq } = await ask(garden, "orihon_record", { book_id, text, retain: true });
+        await ask(garden, "task_orihon_sweep");
+        const book = await ask(garden, "orihon", { mode: "range", book_id, start: seq });
+        expect(book.entries).toEqual([expect.objectContaining({ kind: "unit", seq, text })]);
 
+        const propose = (book_id: string, summary: string) => ask(garden, "familiar_propose", { familiar_id: "gull", book_id, summary });
+        expect((await propose(book_id, text)).remaining_for_book).toBe(2);
+        expect((await propose(book_id, "Check the room.")).remaining_for_book).toBe(1);
+        expect((await propose(book_id, "Check retention.")).remaining_for_book).toBe(0);
+        await expect(propose(book_id, "One more.")).rejects.toMatchObject({
+            failure: { class: "precondition_failed", code: "proposal_cap_reached" },
+        });
+        expect((await propose("door-task-2", "One more.")).remaining_for_book).toBe(2);
+    });
+
+    test("the full Postgres walkthrough exercises every organ tool", () => {
+        expect([...called].sort()).toEqual([...names].sort());
+    });
+
+    test("every organ tool refuses a different operator", async () => {
+        expect((await ask(study, "room_state")).state.room).toBe("study");
         const stranger = new HostClient({ url, token, room: "study", operator: "stranger" });
         try {
             for (const name of names) {

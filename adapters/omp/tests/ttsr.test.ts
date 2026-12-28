@@ -58,7 +58,7 @@ function open(answers: Answer[] = [], timeoutMs?: number) {
   const context = ctx as unknown as ExtensionContext;
 
   async function request(name: string, raw: unknown): Promise<ServerResponse> {
-    // The real schema refuses everything that the Host would refuse.
+    // Record what the adapter's input schema would send.
     sent.push(parseTool(name, raw) as unknown as Sent);
     const answer = answers.shift() ?? fires();
 
@@ -146,15 +146,14 @@ test.each([
   ["a byte order mark", "\uFEFF[file1.wgsl#A1B2]", "[file2.wgsl#A1B2]"],
   ["a legacy header", "¶file1.wgsl#A1B2", "¶file2.wgsl#A1B2"],
   ["a byte order mark and a legacy header", "\uFEFF¶file1.wgsl#A1B2", "[file2.wgsl#A1B2]"],
-])("%s does not hide the first file from a block lesson", async (_, first, second) => {
-  const omp = open([fires([1, "block"])]);
-  const result = await omp.call("edit", { input: `${first}\nPUT 1.=1:\n+one\n${second}\nPUT 1.=1:\n+two` });
+])("%s does not hide the first file from lesson evaluation", async (_, first, second) => {
+  const omp = open();
+  await omp.call("edit", { input: `${first}\nPUT 1.=1:\n+one\n${second}\nPUT 1.=1:\n+two` });
 
   expect(omp.sent.flatMap(({ surfaces }) => surfaces.map(({ path, text }) => [path, text]))).toEqual([
     [join(room, "file1.wgsl"), "one"],
     [join(room, "file2.wgsl"), "two"],
   ]);
-  expect(result?.block).toBe(true);
 });
 
 test("an AST rewrite checks replacements in each named repository, not the search pattern", async () => {
@@ -199,7 +198,7 @@ test("a call that names no place follows the last one touched, not the session d
 
 test("text beyond the wire limits still arrives whole", async () => {
   const omp = open();
-  const lines = "// a line of source\n".repeat(70_000);
+  const lines = Array.from({ length: 70_000 }, (_, i) => `// source line ${i}`).join("\n");
   const oneLine = `${"x".repeat(65_535)}😀 end`;
   await omp.call("write", { path: "lines.ts", content: lines });
   const linePieces = omp.sent.splice(0).flatMap(({ surfaces }) => surfaces);
@@ -207,8 +206,8 @@ test("text beyond the wire limits still arrives whole", async () => {
   await omp.call("write", { path: `/${"deep/".repeat(120)}a.wgsl`, content: "tab\tbell\x07 half \ud83d" });
   const [first, second, odd] = omp.sent.flatMap(({ surfaces }) => surfaces);
 
-  // The schema trims each piece, so compare whole lines.
-  expect(linePieces.flatMap(({ text }) => text.split("\n"))).toHaveLength(70_000);
+  // The schema trims the newline at each piece boundary.
+  expect(linePieces.map(({ text }) => text).join("\n")).toBe(lines);
   expect(first.text + second.text).toBe(oneLine);
   expect(odd.text).toBe("tab\tbell\ufffd half \ufffd");
   expect(odd.path).toEndWith("deep/a.wgsl");
@@ -270,9 +269,16 @@ describe("a failed check never blocks", () => {
   test("a block already received survives a failure on the next file", async () => {
     const omp = open([fires([1, "block"]), new Error("Host connection lost")]);
 
-    expect(await omp.call("edit", {
+    const result = await omp.call("edit", {
       input: `[${reef}/a.ts#A1B2]\nPUT 1.=1:\n+one\n[${shoal}/b.ts#A1B2]\nPUT 1.=1:\n+two`,
-    })).toMatchObject({ block: true, reason: expect.stringContaining("Body 1") });
+    });
+
+    expect(omp.sent.map(({ project, surfaces }) => [project, surfaces])).toEqual([
+      ["reef", [{ surface: "tool", name: "edit", path: join(reef, "a.ts"), text: "one" }]],
+      ["shoal", [{ surface: "tool", name: "edit", path: join(shoal, "b.ts"), text: "two" }]],
+    ]);
+    expect(omp.notices).toEqual([expect.stringContaining("lessons unavailable")]);
+    expect(result).toMatchObject({ block: true, reason: expect.stringContaining("Body 1") });
   });
 });
 
@@ -285,11 +291,4 @@ test("a reminder falling back to its title rings once without match details", as
   expect(omp.notices).toHaveLength(1);
   expect(omp.notices[0].match(/Title 1/g)).toEqual(["Title 1"]);
   expect(omp.notices[0]).not.toContain("Matched:");
-});
-
-test("a block lesson in prose, which nothing can block, still reaches the operator", async () => {
-  const omp = open([fires([1, "block"])]);
-  await omp.prose("All done.");
-
-  expect(omp.notices).toEqual([expect.stringContaining("Title 1")]);
 });

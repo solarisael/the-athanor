@@ -18,18 +18,25 @@ test('a late result cannot restore stale room contents over a failure or a newer
   });
 
   expect(panel.state.phase).toBe('Idle');
-  const stale = panel.load(async () => 'private old room');
+  const old = Promise.withResolvers();
+  const stale = panel.load(() => old.promise);
   expect(node.getAttribute('aria-busy')).toBe('true');
   await panel.load(async () => { throw new Error('room refused'); });
+  old.resolve('private old room');
   await stale;
   expect(node.dataset.phase).toBe('Failed');
+  expect(node.getAttribute('aria-busy')).toBe('false');
   expect(node.textContent).toBe('room refused');
 
   const pending = panel.load(async () => 'stale result');
   panel.set({ phase: 'Idle' });
   await pending;
   expect(node.textContent).toBe('');
+  const late = Promise.withResolvers();
+  const previous = panel.load(() => late.promise);
   await panel.load(async () => 'new room');
+  late.resolve('previous room');
+  await previous;
   expect(node.dataset.phase).toBe('Live');
   expect(node.textContent).toBe('new room');
 });
@@ -54,8 +61,12 @@ test('Host prose and refusal text cannot create markup or clickable Markdown', (
   expect(node.querySelector('article div')?.textContent).toBe(attack);
   expect(node.querySelector('img, svg, a')).toBeNull();
 
-  lines(node, { sequence: 1, events: [{ type: 'chat_delta', phase: 'settled', turn_id: crypto.randomUUID(), text: attack }] });
-  expect(node.querySelector('article div')?.textContent).toBe(attack);
+  const turn = crypto.randomUUID();
+  const chat = 'chat: ' + attack;
+  lines(node, { sequence: 1, events: [{ type: 'chat_delta', phase: 'settled', turn_id: turn, text: chat }] });
+  expect(node.querySelector('article small')?.textContent).toContain(turn);
+  expect(node.querySelector('article div')?.textContent).toBe(chat);
+  expect(node.querySelector('h3')).toBeNull();
   expect(node.querySelector('img, a')).toBeNull();
   status(node, { phase: 'Failed', reason: attack });
   expect(node.textContent).toBe(attack);

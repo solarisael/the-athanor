@@ -33,7 +33,7 @@ afterAll(() => { process.env.ATHANOR_ROOM = ATHANOR_ROOM; });
 
 afterEach(() => withOmp(newSession(), async omp => {
   await omp.command("off");
-  expect(omp.notices.at(-1)).toBe("Orihon: off");
+  expect(omp.notices.at(-1)?.message).toBe("Orihon: off");
 }));
 
 function newSession() {
@@ -82,9 +82,9 @@ async function open(session: SessionManager, url: string, child?: string) {
   runtime.appendEntry = session.appendCustomEntry.bind(session);
   const agent = child ? { kind: "sub", name: "scout", id: child, depth: 1, parentId: "Main" } as const : undefined;
   const runner = new ExtensionRunner(extensions, runtime, cwd, session, models, undefined, undefined, undefined, undefined, agent);
-  const notices: string[] = [];
+  const notices: { message: string; level: string }[] = [];
   const ui = Object.assign(Object.create(runner.getUIContext()), {
-    notify: (message: string) => { notices.push(message); },
+    notify: (message: string, level = "info") => { notices.push({ message, level }); },
   });
 
   runner.initialize(runtime, {
@@ -233,15 +233,11 @@ function utc(entry: { origin: Record<string, string> }) {
   return { ...entry, origin };
 }
 
-function typed(messages: Message[]): string[] {
-  return messages.flatMap(message =>
-    message.role === "user" && !message.synthetic && typeof message.content === "string" ? message.content : []);
-}
-
 /** The folded opening that the extension puts before OMP's own messages. */
 function opening([first]: Message[]): string | undefined {
   if (first?.role !== "user" || !first.synthetic || typeof first.content === "string") return undefined;
 
+  expect(first.attribution).toBe("agent");
   return first.content.map(block => block.type === "text" ? block.text : "").join("");
 }
 
@@ -257,13 +253,10 @@ async function child(name: string, book?: string, session = newSession(), url = 
   }
 }
 
-function checkPairs(sent: Message[]) {
-  const calls = sent.flatMap(message => message.role === "assistant"
-    ? message.content.flatMap(block => block.type === "toolCall" ? [block.id] : [])
-    : []);
-  const results = sent.flatMap(message => message.role === "toolResult" ? [message.toolCallId] : []);
-  expect(results).toEqual(calls);
-  return calls.length;
+function checkTaskTail(omp: Omp, sent: Message[], steps: number) {
+  const history = omp.history();
+  // The assignment stays first. Each step saves one assistant message and two parallel results.
+  expect(sent.slice(1)).toEqual([history[0], ...history.slice(-3 * steps)]);
 }
 
 test.if(SANDBOX_MODE === "postgres")("task capture sleeps until turn 20, then folds complete batches during a run", async () => {
@@ -271,7 +264,8 @@ test.if(SANDBOX_MODE === "postgres")("task capture sleeps until turn 20, then fo
   const session = newSession();
   const book_id = `task-${session.getSessionId()}`;
   const a = await child("Starboard", undefined, session);
-  const b = await child("Port");
+  const port = newSession();
+  const b = await child("Port", undefined, port);
   try {
     await a.assignment("Find the outer buoy.");
     await b.assignment("Find the inner buoy.");
@@ -286,15 +280,14 @@ test.if(SANDBOX_MODE === "postgres")("task capture sleeps until turn 20, then fo
     await a.step(19, "shoal");
     const first = await a.sent();
     expect(opening(first)).toContain(`book_id "${book_id}"`);
-    expect(typed(first)).toEqual(["Find the outer buoy."]);
-    expect(checkPairs(first)).toBe(24);
+    expect(first[1]).toMatchObject({ role: "user", content: "Find the outer buoy." });
+    checkTaskTail(a, first, 12);
     for (let i = 20; i < 40; i++) {
       await a.step(i, `starboard ${i}`);
       if (i === 22) expect(opening(await a.sent())).toBe(opening(first));
     }
     const sent = await a.sent();
-    expect(typed(sent)).toEqual(["Find the outer buoy."]);
-    expect(checkPairs(sent)).toBe(16);
+    checkTaskTail(a, sent, 8);
     expect(opening(sent)).not.toBe(opening(first));
     expect((await a.use("orihon", { mode: "search", book_id, query: "xylophone42f9b1" })).entries[0].seq).toBe(3);
     const original = await a.use("orihon", { mode: "unfold", book_id, level: 0, first: 3 });
@@ -303,8 +296,12 @@ test.if(SANDBOX_MODE === "postgres")("task capture sleeps until turn 20, then fo
     expect((await a.use("orihon", { mode: "range", book_id, start: 0, limit: 1 })).entries[0].text).toContain("Find the outer buoy.");
     expect(await b.sent()).toEqual(b.history());
     for (let i = 0; i < 20; i++) await b.step(i, `port ${i}`);
-    expect(opening(await b.sent())).not.toContain(book_id);
-    expect(opening(await b.sent())).not.toContain("outer buoy");
+    const portSent = await b.sent();
+    const portOpening = opening(portSent);
+    expect(portOpening).toContain(`book_id "task-${port.getSessionId()}"`);
+    expect(portOpening).not.toContain(book_id);
+    expect(portOpening).not.toContain("outer buoy");
+    checkTaskTail(b, portSent, 12);
     await a.endRun();
     await b.endRun();
     await withOmp(newSession(), async main => {
@@ -420,7 +417,8 @@ test.if(SANDBOX_MODE === "postgres")("one child claims a resume ID and an outage
     await lost.close();
   }
   const owner = await child("Signal", book_id, same);
-  const sibling = await child("Buoy", book_id);
+  const siblingSession = newSession();
+  const sibling = await child("Buoy", book_id, siblingSession);
   try {
     const page = await owner.use("orihon", { mode: "range", book_id, start: 0 });
     expect(page.end).toBe(20);
@@ -428,8 +426,10 @@ test.if(SANDBOX_MODE === "postgres")("one child claims a resume ID and an outage
     expect(opening(await owner.sent())).toContain(book_id);
     await sibling.assignment("Independent job.");
     for (let i = 0; i < 20; i++) await sibling.step(i, `independent ${i}`);
-    expect(opening(await sibling.sent())).not.toContain(book_id);
-    expect(opening(await sibling.sent())).not.toContain("lighthouse");
+    const siblingOpening = opening(await sibling.sent());
+    expect(siblingOpening).toContain(`book_id "task-${siblingSession.getSessionId()}"`);
+    expect(siblingOpening).not.toContain(book_id);
+    expect(siblingOpening).not.toContain("lighthouse");
     expect((await owner.use("orihon", { mode: "range", book_id, start: 0 })).end).toBe(20);
   } finally {
     await owner.close();
@@ -586,24 +586,26 @@ test("unfolded turns quote every line, cap future clocks and keep both ends of l
 test("fold mode replaces archived turns with their folds and keeps every other turn whole", async () => {
   const session = newSession();
   // `seq` is where the archive holds the turn. A turn without it must stay in the prompt for good.
-  const turns: { prompt: string; seq?: number }[] = [];
+  const turns: { start: number; seq?: number }[] = [];
   const openings = new Map<number, Set<string | undefined>>();
 
+  function startTurn(omp: Omp) {
+    const turn: (typeof turns)[number] = { start: omp.history().length };
+    turns.push(turn);
+    return turn;
+  }
+
   async function check(omp: Omp) {
+    const history = omp.history();
     const sent = await omp.sent();
     const { cut, prefix } = await omp.use("orihon_fold_view", foldWindow);
-    const calls = sent.flatMap(message => message.role === "assistant"
-      ? message.content.flatMap(block => block.type === "toolCall" ? block.id : [])
-      : []);
-    const results = sent.flatMap(message => message.role === "toolResult" ? message.toolCallId : []);
-    const kept = turns.filter(({ seq }) => seq === undefined || seq >= cut).map(({ prompt }) => prompt);
+    const kept = turns.flatMap(({ start, seq }, i) =>
+      seq === undefined || seq >= cut ? history.slice(start, turns[i + 1]?.start) : []);
+    const text = opening(sent);
 
-    expect(typed(sent)).toEqual(kept);
-    expect(sent.filter(({ role }) => role === "custom")).toHaveLength(kept.length);
-    expect(results).toEqual(calls);
-    if (cut) expect(opening(sent)).toContain(prefix.trimEnd());
-
-    openings.set(cut, (openings.get(cut) ?? new Set()).add(opening(sent)));
+    if (cut) expect(text).toContain(prefix.trimEnd());
+    expect(text === undefined ? sent : sent.slice(1)).toEqual(kept);
+    return { cut, text };
   }
 
   await withOmp(session, async omp => {
@@ -611,16 +613,16 @@ test("fold mode replaces archived turns with their folds and keeps every other t
     let seq = await archiveEnd(omp);
 
     for (let n = 0; n < 3 * tail_units + 2; n++) {
-      const turn: (typeof turns)[number] = { prompt: `Inspect berth ${n}.` };
-      turns.push(turn);
-      await omp.prompt(turn.prompt);
+      const turn = startTurn(omp);
+      expect(await omp.prompt(`Inspect berth ${n}.`)).not.toBe("");
       omp.work("Depth and swell. ".repeat(100));
-      await check(omp);
+      const { cut, text } = await check(omp);
+      openings.set(cut, (openings.get(cut) ?? new Set()).add(text));
 
       if (n === 1) {
         // The archive holds only the start of this answer.
         await omp.answer("The berth is sound. ".repeat(4_000));
-        expect(omp.notices.some(notice => notice.includes("shortened"))).toBe(true);
+        expect(omp.notices.some(({ message }) => message.includes("shortened"))).toBe(true);
         seq++;
       } else if (n === 3) {
         await omp.answer("The inspection was", "aborted");
@@ -637,23 +639,20 @@ test("fold mode replaces archived turns with their folds and keeps every other t
   expect(openings.size).toBeGreaterThanOrEqual(3);
   for (const variants of openings.values()) expect(variants.size).toBe(1);
 
-  turns.push({ prompt: "Is the harbour open?" });
   await withOmp(session, async omp => {
-    await omp.prompt("Is the harbour open?");
-    expect(typed(await omp.sent())).toEqual(turns.map(({ prompt }) => prompt));
+    startTurn(omp);
+    expect(await omp.prompt("Is the harbour open?")).toBe("");
+    expect(await omp.sent()).toEqual(omp.history());
   }, unreachable);
 
-  turns.push({ prompt: "And now?" });
   await withOmp(session, async omp => {
-    await omp.prompt("And now?");
-    const sent = await omp.sent();
-    const { cut } = await omp.use("orihon_fold_view", foldWindow);
-
-    expect(typed(sent)).toEqual(turns.filter(({ seq }) => seq === undefined || seq >= cut).map(({ prompt }) => prompt));
-    expect(sent.length).toBeLessThan(omp.history().length);
+    startTurn(omp);
+    expect(await omp.prompt("And now?")).not.toBe("");
+    const { cut } = await check(omp);
+    expect(turns.some(turn => turn.seq !== undefined && turn.seq < cut)).toBe(true);
 
     await omp.command("log");
-    expect(typed(await omp.sent())).toEqual(turns.map(({ prompt }) => prompt));
+    expect(await omp.sent()).toEqual(omp.history());
   });
 }, 60_000);
 
@@ -665,7 +664,7 @@ test("a lost receipt replays the original write once, even after OMP restarts", 
       await omp.command("log");
       await omp.prompt("Which way is north?");
       await omp.answer("Follow the pole star.");
-      expect(omp.notices.some(notice => notice.includes("Orihon is unreachable"))).toBe(true);
+      expect(omp.notices.some(({ message }) => message.includes("Orihon is unreachable"))).toBe(true);
     });
     await withOmp(session, async omp => {
       await omp.endRun();
@@ -931,13 +930,14 @@ test("a lost context reply does not consume the session's pickup", async () => {
 
 test("/orihon accepts the current mode, refuses unknown ones, and a new OMP process recovers the mode", async () => {
   await withOmp(newSession(), async omp => {
-    await omp.command("log");
-    await omp.command("log");
-    await omp.command("");
-    expect(omp.notices).toEqual(["Orihon: log", "Orihon: log", "Orihon: log"]);
+    for (const args of ["log", "log", ""]) {
+      const before = omp.notices.length;
+      await omp.command(args);
+      expect(omp.notices.slice(before)).toContainEqual({ message: "Orihon: log", level: "info" });
+    }
 
     await omp.command("loud");
-    expect(omp.notices.at(-1)).toContain("Usage: /orihon");
+    expect(omp.notices.at(-1)?.message).toContain("Usage: /orihon");
   });
 
   const session = newSession();
@@ -959,9 +959,14 @@ test.if(SANDBOX_MODE === "postgres")("a finished answer is checked against lesso
       patch: { trigger: { condition: ["\\bdoor_prose_bell\\b"], urgency: "block", trigger_scope: ["text"] } },
     });
 
+    const alerts = () => omp.notices.filter(({ message }) => message.includes(title));
     await omp.prompt("Ring it.");
+    await omp.answer("I rang the bell twice.");
+    expect(alerts()).toHaveLength(0);
+
+    await omp.prompt("Ring it again.");
     await omp.answer("I rang door_prose_bell once.");
-    expect(omp.notices.some(notice => notice.includes(title))).toBe(true);
+    expect(alerts()).toEqual([{ level: "warning", message: expect.stringContaining(title) }]);
   });
 });
 

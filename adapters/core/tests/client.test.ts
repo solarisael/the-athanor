@@ -25,8 +25,9 @@ test("strict M3 envelopes reject cross-command, identity and metadata contaminat
     expect(clientEnvelope.safeParse({ ...frame, meta: { ...meta, ...patch } }).success).toBeFalse();
   }
 
-  const control = { action: "control", instance_id: crypto.randomUUID(), control: { kind: "close", text: "x" } };
-  expect(portableRequest.safeParse(control).success).toBeFalse();
+  const control = { action: "control", instance_id: crypto.randomUUID(), control: { kind: "close" } } as const;
+  expect(portableRequest.parse(control)).toEqual(control);
+  expect(portableRequest.safeParse({ ...control, control: { ...control.control, text: "x" } }).success).toBeFalse();
 });
 
 // The real Host never emits a delta before its snapshot. A hostile socket can.
@@ -162,20 +163,31 @@ test("sandbox Host: typed HTTP routes, recall snapshot, live delta and unsubscri
   const config = resolveEnv({
     ATHANOR_URL: SANDBOX_URL, ATHANOR_TOKEN: SANDBOX_TOKEN, ATHANOR_ROOM: "study", ATHANOR_OPERATOR: "reader",
   });
-  const delta = Promise.withResolvers<number>();
+  const delivered: number[] = [];
+  const disconnects: Error[] = [];
+  let delta = Promise.withResolvers<void>();
   const client = new HostClient(config, {
     onEvent: (event, meta) => {
-      if (event.type === "recall_delta") delta.resolve(meta.sequence);
+      if (event.type !== "recall_delta") return;
+      delivered.push(meta.sequence);
+      delta.resolve();
     },
+    onDisconnect: error => disconnects.push(error),
   });
   const denied = new HostClient({ ...config, token: crypto.randomUUID() });
 
   try {
     expect((await client.health()).mode).toBe(SANDBOX_MODE);
     expect((await client.spirits()).rooms).toContain("study");
-    expect((await client.insulaStatus()).transitions).toBeGreaterThanOrEqual(0);
+    await client.insulaStatus();
     expect((await client.session({ action: "status" })).action).toBe("status");
     await expect(denied.spirits()).rejects.toMatchObject({ failure: { class: "unauthorized" } });
+
+    const marker = "reedwarbler";
+    const note = await client.request({
+      type: "remember_write", kind: "memory", scope: { scope: "private" }, title: marker, body: "The reedwarbler sings.",
+    });
+    if (note.type !== "remember_write") throw new Error("Missing memory receipt");
 
     const initial = await client.request(subscribe);
 
@@ -183,16 +195,26 @@ test("sandbox Host: typed HTTP routes, recall snapshot, live delta and unsubscri
 
     const query = { type: "recall_query", query: "lighthouse" } as const;
     await expect(client.request(query)).resolves.toMatchObject({ type: "recall" });
-    expect(await delta.promise).toBe(initial.sequence + 1);
+    await delta.promise;
+    expect(delivered).toEqual([initial.sequence + 1]);
     await expect(client.request({ type: "unsubscribe", topic: "recall" })).resolves.toMatchObject({ type: "unsubscribed" });
-    await client.request(query);
+    const missed = await client.request({ ...query, query: marker });
+    if (missed.type !== "recall") throw new Error("Missing recall");
+    expect(missed.hits.map(hit => hit.id)).toContain(note.id);
 
     const resumed = await client.request(subscribe);
-
     if (resumed.type !== "subscribed") throw new Error("Missing fresh snapshot");
 
+    expect(disconnects).toEqual([]);
+    expect(delivered).toEqual([initial.sequence + 1]);
     expect(resumed.sequence).toBeGreaterThanOrEqual(initial.sequence + 2);
-    expect(resumed.snapshot[0]?.type).toBe("recall_delta");
+    expect(resumed.snapshot).toEqual([{ type: "recall_delta", hits: missed.hits }]);
+
+    delta = Promise.withResolvers<void>();
+    await client.request(query);
+    await delta.promise;
+    expect(delivered).toEqual([initial.sequence + 1, resumed.sequence + 1]);
+    expect(disconnects).toEqual([]);
   } finally {
     client.close();
     denied.close();

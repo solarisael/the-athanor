@@ -28,18 +28,23 @@ async function open(cwd: string, agent?: ExtensionAgentIdentity) {
   runtime.appendEntry = session.appendCustomEntry.bind(session);
   const runner = new ExtensionRunner(extensions, runtime, cwd, session, models, undefined, undefined, undefined, undefined, agent);
 
+  let issued = 0;
+
   async function invoke(toolName: string, input: Record<string, unknown>) {
     const tool = tools.get(toolName);
 
     if (!tool) throw new Error(`Missing OMP tool: ${toolName}`);
 
     const toolCallId = crypto.randomUUID();
-    await runner.emitToolCall({ type: "tool_call", toolCallId, toolName, input });
+    issued++;
+    const decision = await runner.emitToolCall({ type: "tool_call", toolCallId, toolName, input });
 
-    return tool.definition.execute(toolCallId, input, undefined, undefined, runner.createContext());
+    if (decision?.block) throw new Error(decision.reason ?? "Tool blocked");
+
+    return tool.definition.execute(toolCallId, decision?.input ?? input, undefined, undefined, runner.createContext());
   }
 
-  return { runner, session, auth, commands, invoke };
+  return { runner, session, auth, commands, invoke, issued: () => issued };
 }
 
 test("arbitrary subagents receive shared, project and task lessons instead of personal Recall", async () => {
@@ -194,13 +199,16 @@ test("post-edit failures reach the room and arbitrary children, with independent
         const body = failure?.content?.at(-1);
 
         if (body?.type !== "text") throw new Error("Missing model-visible retry");
-        for (const part of [path, "launch", "2-19", "16", "15", "Retry", "before moving on", "full lessons",
-          "door-pier", "family: project", "Judge", "stage/step", "scouting", "shipping"]) {
-          expect(body.text).toContain(part);
-        }
+        expect(body.text).toContain(path);
+        expect(body.text).toMatch(/launch[^\n]*2-19[^\n]*\b16 decision points\b.*limit 15\b/);
+        expect(body.text).toMatch(/retry[^\n]*before moving on/i);
+        expect(body.text).toMatch(/full lessons[^\n]*door-pier[^\n]*family: project/i);
+        expect(body.text).toMatch(/judge[^\n]*stage\/step/i);
       }
 
-      expect((await result(agent))?.isError).toBe(false);
+      const released = await result(agent);
+      expect(released?.isError).toBe(false);
+      expect(released?.content?.at(-1)).toMatchObject({ text: expect.stringMatching(/retry limit.*review manually/i) });
       expect(await result(agent)).toBeUndefined();
     }
 
@@ -249,7 +257,11 @@ test("write, mixed edit and resolved AST changes check the applied files, not pr
 
     await Bun.write(path, "function move() { return; }");
     expect(await emit("resolve", resolution)).toBeUndefined();
-    const changed = { path, newText: wall, oldText: "function unload() {}" };
+    await Bun.write(path, wall);
+    expect(await emit("resolve", resolution)).toMatchObject({
+      isError: true, content: [{ type: "text", text: expect.stringContaining("#200") }],
+    });
+    const changed = { path: resolve(cwd, "second.ts"), newText: wall, oldText: "function unload() {}" };
     const mixed = await emit("edit", { perFileResults: [{ path: "other.ts", isError: true }, changed] }, true);
     expect(mixed?.content).toMatchObject([{ type: "text", text: expect.stringContaining("#200") }]);
     await Bun.write(path, flags);
@@ -261,7 +273,7 @@ test("write, mixed edit and resolved AST changes check the applied files, not pr
 });
 
 test("OMP runs the House hooks and dispatches catalog tools after a rejected call", async () => {
-  const { runner, auth, session, commands, invoke } = await open(process.cwd());
+  const { runner, auth, session, commands, invoke, issued } = await open(process.cwd());
 
   // The Host refuses to set a mode that the room already has. This command accepts it.
   const stopRecording = () => commands.get("orihon")?.handler("off", runner.createCommandContext());
@@ -274,9 +286,16 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
       customType: "athanor.context", content: expect.stringContaining("Presence: room study"),
     });
 
-    await expect(invoke("recall", { query: "lighthouse", room: "garden" })).rejects.toThrow();
-    const result = await invoke("recall", { query: "lighthouse" });
-    expect(result.details).toMatchObject({ type: "recall", hits: expect.any(Array) });
+    const body = "The amber petrel nested near the beacon.";
+    await invoke("remember", { kind: "memory", scope: { scope: "private" }, title: "Amberpetrel", body });
+    await expect(invoke("recall", { query: "amberpetrel", room: "garden" })).rejects.toThrow();
+    const result = await invoke("recall", { query: "amberpetrel" });
+    const block = result.content[0];
+
+    if (block?.type !== "text") throw new Error("Missing model-visible recall");
+    const shown = JSON.parse(block.text);
+    expect(shown).toEqual(result.details);
+    expect(shown.hits).toContainEqual(expect.objectContaining({ excerpt: expect.stringContaining(body) }));
     expect(JSON.stringify(result).includes(SANDBOX_TOKEN)).toBe(false);
 
     const mode = await invoke("orihon_mode", { mode: "log" });
@@ -299,7 +318,7 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
     }
     await runner.emit({ type: "agent_end", messages: [] });
     expect(session.getEntries().at(-1)).toMatchObject({
-      type: "custom", customType: "athanor.turn", data: { context: "Live", calls: SANDBOX_MODE === "vault" ? 6 : 7, orihon: "log" },
+      type: "custom", customType: "athanor.turn", data: { context: "Live", calls: issued(), orihon: "log" },
     });
   } finally {
     await stopRecording();

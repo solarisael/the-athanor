@@ -55,7 +55,8 @@ for (const [name, expected] of Object.entries(commands)) {
 
         expect(parseTool(name, args)).toEqual(expected);
         expect(clientCommand.parse(expected)).toEqual(expected);
-        expect(() => parseTool(name, { ...args, type })).toThrow();
+        expect(() => parseTool(name, { ...args, type })).toThrow(z.ZodError);
+        if ("action" in expected) expect(() => parseTool(name, { ...args, action: expected.action })).toThrow(z.ZodError);
         expect(clientCommand.safeParse({ ...expected, operator: "someone" }).success).toBeFalse();
     });
 }
@@ -150,11 +151,7 @@ test("prepared context accepts a familiar and project without widening slugs or 
     }
 });
 
-test("both notebook tools are shared and reads accept the full positive u16 range", () => {
-    for (const name of ["worker_notebook_append", "worker_notebook_read"]) {
-        expect(catalog.find(tool => tool.name === name)?.surfaces).toEqual(shared);
-    }
-
+test("notebook reads accept the full positive u16 range and writes count characters", () => {
     const book_id = "Harbour notes";
     expect(parseTool("worker_notebook_read", { book_id })).toEqual({
         type: "library", action: "worker_notebook_read", book_id, limit: 50,
@@ -271,13 +268,14 @@ test("an Orihon search, an even fold budget and a full batch without paths or a 
     expect(parseTool("lessons_evaluate", batch) as object).toEqual({ type: "commons", action: "lessons_evaluate", ...batch });
 });
 
-test("harness hooks and lifecycle controls reach OMP but never MCP", () => {
-    const ompOnly = catalog.filter(({ surfaces }) => surfaces.omp && !surfaces.mcp).map(({ name }) => name);
-
-    expect(ompOnly.sort()).toEqual([
+test("OMP gets the whole catalog, MCP excludes harness controls and Antigravity gets only context", () => {
+    const ompOnly = new Set([
         "lessons_evaluate", "orihon_fold_view", "orihon_record", "orihon_status",
         "restart_request", "restart_transition", "spirit_step", "structural_check", "worker_step",
     ]);
+    for (const { name, surfaces } of catalog) {
+        expect(surfaces, name).toEqual({ omp: true, mcp: !ompOnly.has(name), antigravity: name === "recall" || name === "prepare_context" });
+    }
 });
 
 function parseScope(scope: unknown) {
@@ -351,7 +349,7 @@ for (const [label, values] of Object.entries(withinLimits)) {
 
         expect(JSON.stringify(design.values)).toBe(json);
         expect(JSON.stringify(design.provenance)).toBe(json);
-        expect(() => parseSpellJson(json)).not.toThrow();
+        expectSpellAcceptance(json);
     });
 }
 
@@ -362,11 +360,15 @@ for (const [label, values] of Object.entries(beyondLimits)) {
     });
 }
 
-function parseSpellJson(json: string): void {
-    const { definition, scorecard } = { ...organCommands.spell_upsert, ...organCommands.spell_eval_record };
+function expectSpellAcceptance(json: string): void {
+    const { definition } = organCommands.spell_upsert;
+    const { scorecard } = organCommands.spell_eval_record;
+    const schemas = { inputsSchema: json, reportSchema: json };
 
-    parseTool("spell_upsert", { definition: { ...definition, inputsSchema: json, reportSchema: json } });
-    parseTool("spell_eval_record", { ...organArgs("spell_eval_record"), scorecard: { ...scorecard, evidence: json } });
+    expect(parseTool("spell_upsert", { definition: { ...definition, ...schemas } })).toMatchObject({ definition: schemas });
+    expect(parseTool("spell_eval_record", {
+        ...organArgs("spell_eval_record"), scorecard: { ...scorecard, evidence: json },
+    })).toMatchObject({ scorecard: { evidence: json } });
 }
 
 function expectSpellRefusal(json: string): void {

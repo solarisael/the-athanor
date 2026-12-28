@@ -36,9 +36,9 @@ async function open(cwd: string) {
   const models = new ModelRegistry(auth, undefined, { ignoreLocalModelConfig: true, cacheDbPath: ":memory:" });
   const session = SessionManager.inMemory(cwd);
   const runner = new ExtensionRunner(extensions, runtime, cwd, session, models);
-  const notices: string[] = [];
+  const notices: { message: string; level: string }[] = [];
   const ui = Object.assign(Object.create(runner.getUIContext()), {
-    notify: (message: string) => { notices.push(message); },
+    notify: (message: string, level = "info") => { notices.push({ message, level }); },
   });
 
   runner.initialize(runtime, {
@@ -76,7 +76,7 @@ async function open(cwd: string) {
   };
 }
 
-test("an unreachable Host never blocks an edit", async () => {
+test("an unreachable Host warns about unchecked lessons without blocking an edit", async () => {
   const url = process.env.ATHANOR_URL;
   // Nothing listens on port 1, so the connection is refused at once.
   process.env.ATHANOR_URL = "http://127.0.0.1:1";
@@ -85,7 +85,11 @@ test("an unreachable Host never blocks an edit", async () => {
     const omp = await open(reef);
 
     try {
+      const before = omp.notices.length;
       expect(await omp.call("edit", { path: depth, old_string: clean, new_string: violation })).toBeUndefined();
+      expect(omp.notices.slice(before)).toContainEqual({
+        level: "warning", message: expect.stringContaining("lessons unavailable"),
+      });
     } finally {
       await omp.close();
     }
@@ -107,6 +111,7 @@ describe.if(SANDBOX_MODE === "vault")("a Vault House", () => {
       expect(await omp.call("edit", { path: depth, old_string: clean, new_string: violation })).toBeUndefined();
       expect(await omp.call("write", { path: depth, content: violation })).toBeUndefined();
       expect(await omp.call("bash", { command: `cd ${shoal} && git status` })).toBeUndefined();
+      expect(omp.notices.some(({ message }) => message.includes("lessons unavailable"))).toBe(false);
       expect(await omp.use("recall", { query: "lighthouse" })).toMatchObject({ type: "recall" });
     } finally {
       await omp.close();
@@ -205,13 +210,13 @@ describe.if(SANDBOX_MODE === "postgres")("armed lessons", () => {
   test("a reminder never blocks and shows once inside its cooldown", async () => {
     // The parent directory does not exist yet. The project still comes from the repository above it.
     const foam = { path: join(shoal, "shaders/new/foam.wgsl"), content: "let foam_passes = 2;" };
-    const reminders = () => omp.notices.filter(notice => notice.includes(foamLesson.title));
+    const reminders = () => omp.notices.filter(({ message }) => message.includes(foamLesson.title));
 
     expect(await omp.call("write", foam)).toBeUndefined();
     expect(reminders()).toHaveLength(1);
-    expect(reminders()[0]).toContain(`${foamLesson.title} — ${foamLesson.rule}`);
-    expect(reminders()[0]).not.toContain(foamLesson.body);
-    expect(reminders()[0]).not.toContain("Matched:");
+    expect(reminders()[0].message).toContain(`${foamLesson.title} — ${foamLesson.rule}`);
+    expect(reminders()[0].message).not.toContain(foamLesson.body);
+    expect(reminders()[0].message).not.toContain("Matched:");
     expect(await omp.call("write", foam)).toBeUndefined();
     expect(reminders()).toHaveLength(1);
   });

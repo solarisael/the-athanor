@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import athanor from "../index.ts";
-import { MODE_COMMANDS } from "../commands.ts";
 
 const { SANDBOX_URL, SANDBOX_TOKEN, SANDBOX_MODE } = process.env;
 if (!SANDBOX_URL || !SANDBOX_TOKEN || (SANDBOX_MODE !== "postgres" && SANDBOX_MODE !== "vault")) {
@@ -55,11 +54,13 @@ function harness() {
   async function cmd(name: string, args = "") {
     const def = commands.get(name);
     if (!def) throw new Error(`Missing command /${name}`);
+    const before = notices.length;
     await def.handler(args, ctx);
+    expect(notices.length).toBeGreaterThan(before);
+    expect(notices.at(-1)?.level).not.toBe("error");
   }
 
   return {
-    commands,
     notices,
     fire,
     cmd,
@@ -75,10 +76,15 @@ test("recall mode RPG commands, /recall, /insula, and /spirit work cleanly", asy
   const omp = harness();
   await omp.fire("session_start");
   try {
-    // All RPG mode shortcuts + /recall work and persist on the Host.
-    for (const [word, expected] of Object.entries(MODE_COMMANDS)) {
+    // Exercise each public shortcut from a different mode, including the two conversation aliases.
+    const shortcuts = {
+      magus: "work", bard: "conversation", paladin: "mixed",
+      warlock: "conversation", rogue: "quiet", warrior: "auto",
+    };
+    for (const [word, expected] of Object.entries(shortcuts)) {
       await omp.cmd(word);
-      expect(omp.notices.at(-1)?.message).toBe(`${word}: Recall mode ${expected}`);
+      expect(omp.notices.at(-1)?.message).toContain(expected);
+      expect((await omp.call("recall_policy", {})).policy.requested_mode).toBe(expected);
       await omp.cmd("recall", "status");
       expect(omp.notices.at(-1)?.message).toBe(`Recall: ${expected}`);
     }
@@ -89,16 +95,22 @@ test("recall mode RPG commands, /recall, /insula, and /spirit work cleanly", asy
     expect(omp.notices.at(-1)).toMatchObject({ level: "warning" });
     expect(omp.notices.at(-1)?.message).toContain("Usage: /recall");
 
-    // /rogue sets quiet and suppresses automatic Recall hits while keeping the Quiet frame.
+    await omp.call("remember", {
+      kind: "memory", scope: { scope: "private" }, title: "Night watch", body: "The dusktern nests by the east pier.",
+    });
+    const context = async () => (await omp.fire("before_agent_start", { prompt: "dusktern" }))?.message?.content;
+    expect(await context()).toContain("east pier");
     await omp.cmd("rogue");
-    const quietCtx = await omp.fire("before_agent_start", { prompt: "Tell me about the lighthouse" });
-    expect(quietCtx?.message?.content).toContain("Turn (Quiet)");
-    expect(quietCtx?.message?.content).not.toContain("guides boats");
+    const quiet = await context();
+    expect(quiet).toContain("Turn (Quiet)");
+    expect(quiet).not.toContain("east pier");
     await omp.cmd("warrior");
+    expect(await context()).toContain("east pier");
 
     // /insula surfaces Host mode and transition count.
     await omp.cmd("insula");
-    expect(omp.notices.at(-1)?.message).toMatch(/^Insula \(study\): \d+ transitions · Host (vault|postgres) \(\d+ rooms\)$/);
+    expect(omp.notices.at(-1)?.message).toMatch(/^Insula \(study\): \d+ transitions/);
+    expect(omp.notices.at(-1)?.message).toContain(`Host ${SANDBOX_MODE} (2 rooms)`);
 
     // /spirit status, detach, quiet hooks while detached, reattach to another room, invalid room refusal.
     await omp.cmd("spirit");
@@ -130,7 +142,8 @@ test("recall mode RPG commands, /recall, /insula, and /spirit work cleanly", asy
     try {
       await omp.cmd("spirit", "study");
       await omp.cmd("warrior");
-    } catch {}
-    await omp.fire("session_shutdown");
+    } finally {
+      await omp.fire("session_shutdown");
+    }
   }
 });

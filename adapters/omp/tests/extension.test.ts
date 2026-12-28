@@ -91,12 +91,13 @@ test("arbitrary subagents receive shared, project and task lessons instead of pe
       if (agent && SANDBOX_MODE === "postgres") {
         await expect(invoke("set_active_project", { project: "door-harbour" })).rejects.toThrow("primary agent");
         const explicit = await invoke("prepare_context", { query: "frostpetrel", max_bytes: 8192 });
-        expect(explicit.details).toMatchObject({ text: expect.stringContaining("Share the watch") });
-        expect(explicit.details).toMatchObject({ text: expect.stringContaining("Follow the buoy") });
-        expect(explicit.details).toMatchObject({ text: expect.not.stringContaining("private logbook") });
+        const { text } = explicit.details as { text: string };
+        expect(text).toContain("Share the watch");
+        expect(text).toContain("Follow the buoy");
+        expect(text).not.toContain("private logbook");
         if (agent.name) {
-          expect(explicit.details).toMatchObject({ text: expect.stringContaining("Preserve volume") });
-          expect(explicit.details).toMatchObject({ text: expect.stringContaining("Raise the pennant") });
+          expect(text).toContain("Preserve volume");
+          expect(text).toContain("Raise the pennant");
         }
       }
 

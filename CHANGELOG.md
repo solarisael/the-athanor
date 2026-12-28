@@ -20,6 +20,12 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.9] — 2026-12-28
+
+### Fixed
+- OMP checks `.athanor-project` and Git origin before using the checkout name. The Host no longer guesses projects from file paths or shell commands. Outside Quiet mode, the primary agent gets one reminder per session if it edits without a project (#180).
+- OMP workers use `specialty` and `stage` from agent frontmatter for lessons and skills. A language filter on a pattern no longer makes the lesson relevant to every task in that language. Antigravity keeps child context when optional hints are invalid (#180).
+
 ## [0.8.0-rc.8] — 2026-12-28
 
 ### Added

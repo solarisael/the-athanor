@@ -143,6 +143,9 @@ pub async fn turn_lessons(
              SELECT l.id, l.family, coalesce(l.trigger_spec->'tags', '[]') AS tags,
                     l.trigger_spec->>'stage' AS stage,
                     coalesce(l.trigger_spec->'trigger'->'language_keys', '[]') AS languages,
+                    -- A pattern's language fence is not a general lesson about that language.
+                    coalesce(l.trigger_spec->'trigger'->'condition'->0,
+                             l.trigger_spec->'trigger'->'ast_condition'->0) IS NULL AS unpatterned,
                     coalesce(hit.score, 0) +
                     CASE WHEN $4 OR cardinality($5)=0 THEN ts_rank(
                         setweight(to_tsvector('english', concat_ws(' ', l.title, l.rule,
@@ -158,7 +161,7 @@ pub async fn turn_lessons(
              SELECT s.*,
                     tags ? ('specialty-' || $8::text) OR tags ? ('familiar-role:' || $8) AS specialty,
                     stage=$9::text OR tags ? ('stage-' || $9) AS at_stage,
-                    $4 AND (tags ?| topics OR languages ?| topics) AS topical
+                    $4 AND (tags ?| topics OR (unpatterned AND languages ?| topics)) AS topical
              FROM scored s CROSS JOIN prompt
          ), candidates AS (
              SELECT id, score, topical,

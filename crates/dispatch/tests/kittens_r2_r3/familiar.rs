@@ -284,6 +284,41 @@ async fn busy_wake_keeps_notes_and_each_lesson_group_inside_one_budget(pool: PgP
 }
 
 #[sqlx::test(migrations = false)]
+async fn worker_topics_distinguish_language_lessons_from_pattern_fences(
+    pool: PgPool,
+) -> Result<()> {
+    install(&pool).await?;
+    let h = backend(&pool, "alpha", "op_a")?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,body,trigger_spec) VALUES
+           ('coding','house','engine','Engine','Check scene bindings.',
+            '{"tags":["type-landmine"],"trigger":{"language_keys":["rust"],"condition":["gdext"]}}'),
+           ('coding','house','hypermedia','Hypermedia','Check swaps.',
+            '{"trigger":{"language_keys":["typescript"],"ast_condition":["swap($A)"]}}'),
+           ('coding','house','ownership','Ownership','Check lifetimes.',
+            '{"tags":["rust"],"trigger":{"language_keys":["rust"],"condition":["borrow"]}}'),
+           ('coding','house','typing','Typing','Narrow unions.',
+            '{"trigger":{"language_keys":["typescript"],"condition":[],"ast_condition":[],"urgency":"remind"}}')"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let mut request = wake("worker");
+    request["query"] = json!("Inspect src/parser.rs and src/parser.ts");
+    let response = run(&h, request).await?;
+    let text = response["text"].as_str().unwrap();
+    assert!(
+        text.contains("Check lifetimes.") && text.contains("Narrow unions."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Check scene bindings.") && !text.contains("Check swaps."),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn worker_stances_add_to_task_project_stage_and_shared_lessons(pool: PgPool) -> Result<()> {
     install(&pool).await?;
     let h = backend(&pool, "alpha", "op_a")?;

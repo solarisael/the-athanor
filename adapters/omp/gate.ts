@@ -12,7 +12,7 @@ const fileTools = new Set(["edit", "write", "ast_edit"]);
 
 /** Blocks unproved commits and pushes. Works without a House session, because the CLI is the authority. */
 export function registerGate(pi: ExtensionAPI) {
-  // Where the agent worked since each repository was last clean or proved.
+  // Only work from this turn can trigger a warning.
   const worked = new Map<string, Site>();
   const pending = new Map<string, string>();
   let problem = "";
@@ -33,13 +33,12 @@ export function registerGate(pi: ExtensionAPI) {
 
     // OMP can switch sessions during the check.
     const id = ctx.sessionManager.getSessionId();
-    const sites = [{ directory: ctx.cwd }, ...worked.values()];
+    const sites = [...worked.values()];
     worked.clear();
 
     const { unverified, problems } = await unverifiedEdits(sites);
     const text = unverified.map(({ warning }) => warning).join("\n\n");
 
-    for (const { root } of unverified) worked.set(siteName(root), root);
     if (text) {
       ctx.ui.notify(text, "warning");
       pending.set(id, text);
@@ -63,7 +62,7 @@ export function registerGate(pi: ExtensionAPI) {
   });
 }
 
-/** The directories outside the session's own that a finished call worked in. */
+/** Only successful work in this turn creates a watch. */
 function workedSites(event: Call, cwd: string): Site[] {
   const { command } = event.input as Record<string, unknown>;
 

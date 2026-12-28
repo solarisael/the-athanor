@@ -250,10 +250,14 @@ describe("turn end", () => {
   afterAll(() => rmSync(join(repo, "new.ts"), { force: true }));
 
   test("warns the operator and the next request while a dirty tree has no proof", async () => {
-    const { notices, end, context } = session(repo);
+    const { notices, end, context, emit } = session(repo);
     await end();
-    expect(asked()).toEqual([`${repo}|gate status --worktree|bypass=`]);
-    rmSync(join(root, "asked"));
+    await emit("tool_result", { toolName: "read", input: { path: "new.ts" } });
+    await emit("tool_result", { toolName: "bash", input: { command: "git status" } });
+    await emit("tool_result", { toolName: "bash", input: { command: "git branch --show-current" } });
+    await end();
+    expect(asked()).toEqual([]);
+    await emit("tool_result", { toolName: "bash", input: { command: "touch new.ts" } });
 
     writeFileSync(join(repo, "new.ts"), "1");
     answer(1, "tree abc · tests ✗");
@@ -267,10 +271,11 @@ describe("turn end", () => {
     expect(await context()).toBe("null");
 
     await end();
-    expect(notices).toHaveLength(2);
+    expect(notices).toHaveLength(1);
     answer(0, "tree abc ✓");
+    await emit("tool_result", { toolName: "write", input: { path: "new.ts" } });
     await end();
-    expect(notices).toHaveLength(2);
+    expect(notices).toHaveLength(1);
   });
 
   test("covers repositories the agent edited elsewhere, and stays quiet outside one", async () => {
@@ -296,9 +301,36 @@ describe("turn end", () => {
     expect(remote.notices).toEqual([expect.stringContaining(`in tower:${repo}\n`)]);
   });
 
+  test("state roots and nested marked rooms are not code watches", async () => {
+    const old = process.env.ATHANOR_STATE_DIR;
+    const marker = join(repo, ".athanor-room.json");
+    mkdirSync(join(repo, "nested"), { recursive: true });
+    const watch = async () => {
+      const s = session(repo);
+      await s.emit("tool_result", { toolName: "write", input: { path: join(repo, "nested/file.ts") } });
+      await s.end();
+    };
+    try {
+      process.env.ATHANOR_STATE_DIR = repo;
+      await watch();
+      process.env.ATHANOR_STATE_DIR = plain;
+      writeFileSync(marker, "{}");
+      await watch();
+      expect(asked()).toEqual([]);
+      rmSync(marker);
+      await watch();
+      expect(asked()).toEqual([`${repo}|gate status --worktree|bypass=`]);
+    } finally {
+      rmSync(marker, { force: true });
+      if (old === undefined) delete process.env.ATHANOR_STATE_DIR;
+      else process.env.ATHANOR_STATE_DIR = old;
+    }
+  });
+
   test("reports a missing gate once", async () => {
     answer(2);
-    const { notices, end } = session(repo);
+    const { notices, end, emit } = session(repo);
+    await emit("tool_result", { toolName: "bash", input: { command: "touch new.ts" } });
     await end();
     await end();
     expect(notices).toEqual([expect.stringMatching(/gate unavailable/i)]);

@@ -14,6 +14,7 @@ export type Command = {
   words: Word[];
   /** A here-document or here-string. */
   input?: string;
+  output?: boolean;
   /** A subshell or substitution. Its directory changes end with it. */
   group?: Command[];
 };
@@ -93,6 +94,7 @@ class Reader {
     this.#take(/[ \t]+/y);
     const { text } = this.#word(commands);
 
+    if (operator.includes(">") && !operator.endsWith(">&") && text !== "/dev/null") command.output = true;
     if (operator.endsWith("<<<")) command.input = text;
     else if (operator.includes("<<")) this.#documents.push({ command, tag: text, tabs: operator.endsWith("-") });
 

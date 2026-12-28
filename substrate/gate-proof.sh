@@ -86,10 +86,23 @@ reject 'tests ✗' git commit -qm stale
 reject 'tree changed during proof' athanor gate run --kind tests -- sh -c 'printf " " >>logic.ts'
 git add logic.ts
 athanor gate run --kind tests -- grep -q 'n = 1' logic.ts >/dev/null
-git commit -qm proven
+# A login shell and Git hook need neither exported value. Never use the operator's config.
+export HOME="$SANDBOX_DIR/gate-home"
+mkdir -p "$HOME/.config/athanor" "$repo/evidence/config/athanor"
+printf 'ATHANOR_URL=%s\nATHANOR_TOKEN="%s"\n' "$ATHANOR_URL" "$ATHANOR_TOKEN" >"$HOME/.config/athanor/house.env"
+chmod 600 "$HOME/.config/athanor/house.env"
+env -u ATHANOR_URL -u ATHANOR_TOKEN -u XDG_CONFIG_HOME git commit -qm proven
+cp "$HOME/.config/athanor/house.env" evidence/config/athanor/house.env
+rm "$HOME/.config/athanor/house.env"
+(
+    export XDG_CONFIG_HOME="$repo/evidence/config"
+    env -u ATHANOR_URL -u ATHANOR_TOKEN athanor gate check --tree HEAD
+    printf 'ATHANOR_URL=http://127.0.0.1:1\nATHANOR_TOKEN=bad\n' >evidence/config/athanor/house.env
+    athanor gate check --tree HEAD
+)
 athanor gate check --tree HEAD
 
-mkdir evidence
+mkdir -p evidence
 for file in style.css page.astro; do
     echo '/* change */' >"$file"
     git add "$file"

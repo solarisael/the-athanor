@@ -190,6 +190,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "dotenvy",
  "install-engine",
  "omp-keeper",
  "proof-gate",

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { redact } from "./turns.ts";
@@ -84,8 +85,19 @@ export async function repositoryRoot(site: Site): Promise<Site | undefined> {
   throw unavailable(site, stderr.trim());
 }
 
+function roomState(directory: string): boolean {
+  const state = resolve(process.env.ATHANOR_STATE_DIR ||
+    resolve(process.env.XDG_STATE_HOME || resolve(homedir(), ".local/state"), "athanor"));
+
+  for (let here = resolve(directory); here !== dirname(here); here = dirname(here)) {
+    if (here === state || existsSync(resolve(here, ".athanor-room.json"))) return true;
+  }
+  return false;
+}
+
 /** The repository whose edits an agent answers for. */
 export async function watchedRoot(site: Site): Promise<Site | undefined> {
+  if (!site.host && roomState(site.directory)) return undefined;
   const root = await repositoryRoot(site);
 
   if (!root || root.directory === dirname(root.directory)) return undefined;

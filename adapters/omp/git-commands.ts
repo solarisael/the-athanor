@@ -27,6 +27,7 @@ const fileCommands = new Set(["touch", "rm", "mv", "cp", "tee", "truncate", "ins
 const reading = new Set([
   "status", "diff", "log", "show", "rev-parse", "rev-list", "ls-files", "ls-remote", "ls-tree", "fetch", "remote",
   "describe", "blame", "grep", "cat-file", "merge-base", "shortlog", "version", "help",
+  "for-each-ref", "check-ignore", "show-ref",
 ]);
 
 /**
@@ -72,8 +73,8 @@ class Walk {
         // Only the shell knows if a guarded or piped `cd` moves the commands after it.
         const guarded = /^\|/.test(command.op) || /^[|&]$/.test(commands[index + 1]?.op);
         place = guarded ? { ...place, directory: undefined } : moved(place, words);
-        this.#visit(place);
       } else if (!quoting.has(name)) this.#run(command, words, place);
+      if (command.output || (name === "sed" && words.some(word => word.text.startsWith("-i")))) this.#visit(place);
     }
   }
 
@@ -94,7 +95,10 @@ class Walk {
     const at = words.findIndex((word, index) => launchers.has(programName(word)) ||
       (word.dynamic && /^(?:commit|push)$/.test(words[index + 1]?.text)));
 
-    if (at < 0) return;
+    if (at < 0) {
+      if (words.length && !["pwd", "true", "false", "stat", "du", "df", "which", "whoami", "hostname", "uname", "tree", "fd"].includes(programName(words[0]))) this.#visit(place);
+      return;
+    }
 
     const rest = words.slice(at + 1);
 
@@ -121,14 +125,14 @@ class Walk {
     // Nothing here says whether this is a commit.
     if (subcommand.dynamic || alias) throw new Refusal(unreadable);
 
-    this.#visit(place);
+    if (reading.has(subcommand.text)) return;
+    if (!["branch", "tag", "config"].includes(subcommand.text)) this.#visit(place);
 
     switch (subcommand.text) {
       case "commit":
       case "push": return this.#publish(subcommand.text, rest, place, hooks);
     }
 
-    if (reading.has(subcommand.text)) return;
     if (rest.some(({ text }) => text.startsWith("--no-veri"))) throw new Refusal(selfBypass);
     this.#changed.add(place.host);
   }

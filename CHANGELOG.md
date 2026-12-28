@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Fixed
+- OMP checks only work from the current turn. Room state no longer triggers proof warnings. The gate and pre-commit hook read missing Host settings from `house.env` (#181).
+
 ### Added
 - `athanor gate` records proof against exact Git trees in Vault or PostgreSQL, checks structural regressions and project requirements, and installs an optional pre-commit hook. OMP checks commits and pushes; OMP and Antigravity warn about unverified edits (#181).
 

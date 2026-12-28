@@ -4,8 +4,37 @@ use anyhow::{Context, Result, anyhow, ensure};
 use reqwest::{Url, blocking::Client, redirect, retry};
 use serde::{Serialize, de::DeserializeOwned};
 
+fn connection() -> Result<(String, String)> {
+    let mut url = env::var("ATHANOR_URL").ok();
+    let mut token = env::var("ATHANOR_TOKEN").ok();
+
+    if url.is_none() || token.is_none() {
+        let dir = env::var_os("XDG_CONFIG_HOME")
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| env::home_dir().map(|home| home.join(".config")));
+        if let Some(path) = dir.map(|p| p.join("athanor/house.env"))
+            && path.try_exists()?
+        {
+            for item in dotenvy::from_path_iter(path)? {
+                let (key, value) = item.map_err(|_| anyhow!("invalid house.env entry"))?;
+                match key.as_str() {
+                    "ATHANOR_URL" if url.is_none() => url = Some(value),
+                    "ATHANOR_TOKEN" if token.is_none() => token = Some(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok((
+        url.unwrap_or_else(|| "http://127.0.0.1:4174".into()),
+        token.context("set ATHANOR_TOKEN in the environment or house.env")?,
+    ))
+}
+
 pub(super) fn post<T: DeserializeOwned>(route: &str, payload: &impl Serialize) -> Result<T> {
-    let origin = env::var("ATHANOR_URL").unwrap_or_else(|_| "http://127.0.0.1:4174".into());
+    let (origin, token) = connection()?;
     let mut url = Url::parse(&origin).map_err(|_| anyhow!("invalid ATHANOR_URL"))?;
 
     ensure!(
@@ -22,8 +51,6 @@ pub(super) fn post<T: DeserializeOwned>(route: &str, payload: &impl Serialize) -
         .map_err(|_| anyhow!("invalid Host scheme"))?;
     url.set_path(&format!("/v1/proof/{route}"));
 
-    let token =
-        env::var("ATHANOR_TOKEN").context("set ATHANOR_TOKEN to contact the proof store")?;
     let response = Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())

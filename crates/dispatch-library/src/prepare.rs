@@ -1,10 +1,12 @@
 //! Select the evidence source before doing any personal retrieval.
 use crate::F;
 use dispatch_context::{require_active_spirit, sql, storage};
-use hearth_ids::{HarnessSession, RoomKey, Slug};
+use hearth_ids::{HarnessSession, RoomKey};
 use jev_client::TurnJudge;
 use orihon::Entry;
-use presence::{LessonCard, Mode, PastTurn, PresenceFrame, RecallProfile, recall::Intent};
+use presence::{
+    FamiliarLesson, LessonCard, Mode, PastTurn, PresenceFrame, RecallProfile, recall::Intent,
+};
 use protocol::{RecallHit, commands::PrepareContext};
 use std::{future::Future, num::NonZeroU16};
 
@@ -121,69 +123,124 @@ where
 }
 
 // A staged project scopes retrieval but is not by itself evidence of work.
-// In Auto, look for a task verb rather than an incidental mention in conversation.
 fn task_request(query: &str) -> bool {
-    const VERBS: &[&str] = &[
+    const TASKS: &[&str] = &[
         "build",
         "code",
-        "debug",
         "design",
         "draft",
         "edit",
         "fix",
-        "implement",
         "investigate",
-        "optimize",
-        "refactor",
+        "make",
+        "patch",
         "review",
         "rewrite",
         "test",
+        "verify",
         "write",
     ];
-    query
-        .split_whitespace()
-        .find(|word| {
-            !["can", "could", "you", "please"]
-                .iter()
-                .any(|s| word.eq_ignore_ascii_case(s))
+    const TECHNICAL: &[&str] = &[
+        "codebase",
+        "compiler",
+        "debug",
+        "diff",
+        "implement",
+        "migration",
+        "optimize",
+        "project",
+        "refactor",
+        "repo",
+        "repository",
+        "tests",
+        "workspace",
+    ];
+    let query = query.to_ascii_lowercase();
+    let words = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+
+    if query.split_whitespace().any(code_reference)
+        || words.clone().any(|word| TECHNICAL.contains(&word))
+    {
+        return true;
+    }
+
+    // Allow a conversational preamble, but don't mistake "my driving test" for a request.
+    let mut imperative = true;
+    let mut previous = "";
+
+    for word in words.take(10) {
+        if imperative && TASKS.contains(&word) {
+            return true;
+        }
+
+        imperative = match word {
+            "we" | "you" => ["can", "could", "should", "will", "would"].contains(&previous),
+            "s" => previous == "let",
+            _ => ["go", "gotta", "hey", "lets", "now", "please", "to"].contains(&word),
+        };
+        previous = word;
+    }
+
+    false
+}
+
+fn code_reference(token: &str) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "c", "cpp", "cs", "css", "go", "h", "html", "java", "js", "json", "jsx", "md", "mjs", "py",
+        "rb", "rs", "sh", "sql", "toml", "ts", "tsx", "yaml", "yml",
+    ];
+    let token = token.trim_matches(['`', '"', '\'', ',', '.', '?', '!']);
+
+    token.contains("::")
+        || token.contains("()")
+        || token.split_once('_').is_some_and(|(head, tail)| {
+            head.ends_with(char::is_alphabetic) && tail.starts_with(char::is_alphabetic)
         })
-        .is_some_and(|word| VERBS.iter().any(|verb| word.eq_ignore_ascii_case(verb)))
+        || ["src/", "crates/", "tests/", "./", "../", "/"]
+            .iter()
+            .any(|prefix| token.starts_with(prefix))
+        || token
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| EXTENSIONS.contains(&ext.split(':').next().unwrap_or_default()))
 }
 
 pub async fn cards(
     pool: &sqlx::PgPool,
-    room: &RoomKey,
+    actor: &akasha::Actor,
     request: &PrepareContext,
     mode: Mode,
     vector: Option<&akasha::recall::QueryVector<'_>>,
 ) -> F<Vec<LessonCard>> {
-    match (mode, vector) {
-        (Mode::Work | Mode::Mixed, Some(vector)) => {
-            lessons::store::cards(pool, room, request.project.as_ref(), vector)
-                .await
-                .map_err(sql)
-        }
-        _ => Ok(Vec::new()),
+    if !matches!(mode, Mode::Work | Mode::Mixed) {
+        return Ok(Vec::new());
     }
+
+    let rows = turn_lessons(pool, actor, request, vector).await?;
+
+    Ok(rows.into_iter().map(|r| (r.id, r.title, r.rule)).collect())
 }
 
-fn role(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "cisma-kitten" | "faro-dragonling" | "caliper-fledgling" | "smol-scout" | "scout" => {
-            Some("familiar-role:scout")
-        }
-        "sutura-kitten" | "talha-dragonling" | "kerf-fledgling" | "smol-executor" | "executor" => {
-            Some("familiar-role:executor")
-        }
-        "tempera-kitten" | "crisol-dragonling" | "burr-fledgling" | "tester" => {
-            Some("familiar-role:tester")
-        }
-        "prumo-kitten" | "fiel-dragonling" | "plumb-fledgling" | "verifier" => {
-            Some("familiar-role:verifier")
-        }
-        "forja-kitten" | "lavra-dragonling" | "builder" => Some("familiar-role:builder"),
-        _ => None,
-    }
+async fn turn_lessons(
+    pool: &sqlx::PgPool,
+    actor: &akasha::Actor,
+    request: &PrepareContext,
+    vector: Option<&akasha::recall::QueryVector<'_>>,
+) -> F<Vec<lessons::store::TurnLesson>> {
+    let mut tx = pool.begin().await.map_err(sql)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(sql)?;
+    require_active_spirit(&mut *tx, actor, true).await?;
+
+    let rows = lessons::store::turn_lessons(&mut tx, &actor.room, request, vector)
+        .await
+        .map_err(sql)?;
+    tx.commit().await.map_err(sql)?;
+
+    Ok(rows)
 }
 
 pub async fn lessons(
@@ -191,42 +248,31 @@ pub async fn lessons(
     actor: &akasha::Actor,
     name: &str,
     request: &PrepareContext,
+    client: Option<&akasha::EmbedClient>,
 ) -> F<String> {
-    let mut tx = pool.begin().await.map_err(sql)?;
-    require_active_spirit(&mut *tx, actor, true).await?;
-    // Interleave shared, specialist and project rows so one large family cannot
-    // monopolize the frame. A multi-tag lesson is still a single row.
-    let rows = sqlx::query_as::<_, (i64, String, String)>(
-        "WITH candidates AS (
-             SELECT id, title, body, CASE WHEN family='project' THEN 2
-                    WHEN trigger_spec->'tags' ? 'familiar-role:shared' THEN 0 ELSE 1 END AS lane
-             FROM lessons WHERE scope IN ('house', $1) AND authority_state='active'
-               AND octet_length(title) + octet_length(body) <= $4
-               AND ((family='coding' AND (trigger_spec->'tags' ? 'familiar-role:shared'
-                                          OR trigger_spec->'tags' ? $2))
-                    OR (family='project' AND project=$3))
-         ) SELECT id, title, body FROM candidates
-           ORDER BY row_number() OVER (PARTITION BY lane ORDER BY id), lane LIMIT 48",
-    )
-    .bind(actor.room.as_str())
-    .bind(role(name))
-    .bind(request.project.as_ref().map(Slug::as_str))
-    .bind(i32::from(request.max_bytes.get()))
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(sql)?;
-    tx.commit().await.map_err(sql)?;
+    let vector = akasha::recall::QueryVector::optional(client, &request.query).await;
+    let rows = turn_lessons(pool, actor, request, vector.as_ref()).await?;
+
     let max = usize::from(request.max_bytes.get());
-    let mut rendered = PresenceFrame::room(&actor.room).render_lessons(&rows, max);
-    let remaining = max.saturating_sub(rendered.len());
+    let note_budget = if rows.is_empty() { max } else { max / 2 };
     let notes = familiar_continuity::render_wake_notes(
         pool,
         &actor.room,
         name,
         request.project.as_ref(),
-        remaining,
+        note_budget,
     )
     .await;
+    let groups = rows.iter().take_while(|r| r.first_in_group).count();
+    let lessons = rows.iter().map(|r| FamiliarLesson {
+        id: r.id,
+        title: &r.title,
+        body: r.body.as_deref(),
+        rule: r.rule.as_deref(),
+    });
+    let mut rendered =
+        PresenceFrame::room(&actor.room).render_lessons(lessons, groups, max - notes.len());
     rendered.push_str(&notes);
+
     Ok(rendered)
 }

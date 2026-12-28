@@ -65,7 +65,7 @@ If the endpoint fails, Recall falls back to words and `remember` still saves the
 | Client | When | Budget |
 |---|---|---|
 | OMP, main agent | Before each prompt | 8,192 bytes |
-| OMP, subagent | Before each prompt; [role and project lessons](./LESSONS.md#familiar-role-lessons) only | 8,192 bytes |
+| OMP, subagent | Before each prompt; [lessons and its own wake notes](./LESSONS.md#familiar-lessons) | 8,192 bytes |
 | Antigravity | At session start and on the first model call for a prompt | 4,096 bytes |
 | MCP | When the client calls `prepare_context` | `max_bytes` |
 
@@ -81,7 +81,7 @@ Antigravity sends `opening` when a conversation starts. OMP sends it with the fi
 
 Read the room's mode with `recall_policy` and change it with `set_recall_policy`. The modes are `auto`, `conversation`, `work`, `mixed` and `quiet`.
 
-Only `quiet` changes what the room receives. It stops automatic Recall, archive excerpts, turns from other sessions, familiar lessons and OMP lesson checks. The other modes currently change only the label in prepared context. Manual `recall` works the same in every mode.
+In `auto`, a work request can start with a greeting. A file path or a task in the opening clause can also signal work. Work and mixed turns can include lesson cards. A project name alone does not turn conversation into work. The `quiet` mode stops automatic Recall, archive excerpts, turns from other sessions, familiar lessons and lesson triggers. Manual `recall` works the same in every mode.
 
 ## Save and correct memories
 

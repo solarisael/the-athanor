@@ -133,7 +133,7 @@ The project has not yet published a controlled net token-savings study; see
 
 ## A test for the distinction
 
-Write a memory, then amend it. A manual search should return the original excerpt and its corrections. A short prompt should favor the latest correction. A familiar asking for role lessons should receive neither. The same record has three different uses; putting it in every prompt would be a bug.
+Write a memory, then amend it. A manual search should return the original excerpt and its corrections. A short prompt should favor the latest correction. A familiar asking for task lessons should receive neither. The same record has three different uses; putting it in every prompt would be a bug.
 
 The [architecture](ARCHITECTURE.md) describes the boundaries. [Evidence](EVIDENCE.md) points to the tests. [Hippocampus](HIPPOCAMPUS.md) explains why an ordinary conversation does not automatically populate the review queue.
 

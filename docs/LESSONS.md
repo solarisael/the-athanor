@@ -92,8 +92,8 @@ An edit to a commons lesson affects every room. `delete_lesson` takes `family`, 
 
 OMP checks new text against armed lessons in the room and the commons. It checks `write`, `edit`, `ast_edit`, `bash` and `eval` calls before they run, and the main agent's final answers after they are written.
 
-- `block` stops the tool call and shows the lesson. In a final answer it can only show a warning.
-- `remind` shows the lesson and lets the call continue.
+- `block` stops the tool call and shows the lesson. It cannot retract a final answer.
+- `remind` lets the call continue. OMP gives the lesson to the model, including subagents, and shows a notice. A lesson that fires on final prose can only inform a later turn.
 
 Arm a lesson with `update_lesson`:
 
@@ -130,23 +130,11 @@ Project lessons fire only for their own project. OMP takes the project from the 
 
 The check is a guide, not access control. If the Host does not answer in five seconds, OMP shows a warning and the call continues. Quiet Recall mode turns off all lesson checks, including blocks. MCP and Antigravity do not run them, so query `lessons` there.
 
-## Familiar role lessons
+## Familiar lessons
 
-An OMP subagent receives lessons instead of the room's memories and past conversation. OMP sends the subagent's name and project to `prepare_context`, which selects:
+Give each subagent a specific task. With `familiar` set, `prepare_context` selects coding lessons tagged `familiar-role:shared`, lessons for the active project, and coding and project lessons that match the task. The name does not decide which lessons apply. Without a project, the Host searches coding lessons only. Without embeddings, it uses words.
 
-- coding lessons tagged `familiar-role:shared`, for every subagent;
-- coding lessons with the tag for its role;
-- project lessons, when OMP finds a project.
-
-| Role tag | Subagent names |
-|---|---|
-| `familiar-role:scout` | `scout`, `smol-scout`, `cisma-kitten`, `faro-dragonling`, `caliper-fledgling` |
-| `familiar-role:executor` | `executor`, `smol-executor`, `sutura-kitten`, `talha-dragonling`, `kerf-fledgling` |
-| `familiar-role:tester` | `tester`, `tempera-kitten`, `crisol-dragonling`, `burr-fledgling` |
-| `familiar-role:verifier` | `verifier`, `prumo-kitten`, `fiel-dragonling`, `plumb-fledgling` |
-| `familiar-role:builder` | `builder`, `forja-kitten`, `lavra-dragonling` |
-
-Any other name gets the shared and project lessons. The Host takes lessons from each group in turn and includes only whole lessons that fit. OMP allows 8,192 bytes, so keep role lessons short. Quiet mode, Vault and an empty selection add nothing, and the subagent still starts.
+OMP allows 8,192 bytes. Short cards can stand in for long lessons. The familiar can also receive its own wake notes, never personal Recall or past conversation. Quiet mode and Vault do not supply familiar lessons.
 
 For work that spans several passes, a room and its subagents can share a notebook through `worker_notebook_append` and `worker_notebook_read`. It is optional and needs PostgreSQL.
 

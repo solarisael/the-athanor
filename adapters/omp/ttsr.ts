@@ -1,9 +1,10 @@
-import { dirname } from "node:path";
-import type { ExtensionContext, ToolCallEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { createHash } from "node:crypto";
+import type { ExtensionContext, ToolCallEvent, ToolResultEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { HostFailure } from "../core/src/client.ts";
 import { printable, redact } from "../core/src/turns.ts";
 import type { ServerResponse } from "../core/src/wire.ts";
-import { absolutePath, commandDirectory, namedPath, ProjectFinder } from "./project.ts";
+import { directoryPath, plannedActions, type Action } from "./actions.ts";
+import { ProjectFinder } from "./project.ts";
 
 const maxTextLength = 65_536;
 const maxPathLength = 512;
@@ -17,14 +18,20 @@ type Surface =
   | { surface: "tool"; name: string; path: string | undefined; text: string };
 type ProjectSurfaces = Map<string | undefined, Surface[]>;
 
-/** Checks agent output against the House lessons. Keep one guard for each OMP extension instance. */
+/** Checks agent output against the House lessons. Keep one guard per agent and session. */
 export class LessonGuard {
   #session?: string;
   #projects = new ProjectFinder();
   #lastTouched?: Place;
   #warned = false;
+  readonly #pending = new Map<string, string>();
 
-  constructor(private readonly timeoutMs = 5_000) {}
+  readonly #cooldownId?: string;
+
+  constructor(subagentExecution?: string, private readonly timeoutMs = 5_000) {
+    // Advisors share the runner's session ID. Keep their Host cooldown separate from the primary.
+    if (subagentExecution) this.#cooldownId = `sub:${createHash("sha256").update(subagentExecution).digest("hex")}`;
+  }
 
   /** Blocks a call that breaks a `block` lesson. Shows `remind` lessons without blocking. */
   async tool(
@@ -52,14 +59,41 @@ export class LessonGuard {
 
       return surfaces;
     });
-    const blocks = fired.filter(({ urgency }) => urgency === "block");
-    showLessons(ctx, fired.filter(({ urgency }) => urgency === "remind"), "info");
+    const blocked = fired.some(({ urgency }) => urgency === "block");
+    const reminder = showLessons(ctx, fired.filter(({ urgency }) => urgency === "remind"), "info");
 
-    return blocks.length ? { block: true, reason: `Athanor blocked this call.\n\n${describe(blocks)}` } : undefined;
+    // Blocked calls never emit tool_result. Deliver the entire decision in the refusal.
+    if (blocked) return { block: true, reason: `Athanor blocked this call.\n\n${describe(fired)}` };
+    if (!reminder) return;
+
+    // Nested calls return to their caller, not the model. Keep their reminders on the outer result.
+    const id = event.parentToolCallId ?? event.toolCallId;
+    const previous = this.#pending.get(id);
+    this.#pending.set(id, previous ? `${previous}\n\n${reminder}` : reminder);
   }
 
-  /** Final prose is already written, so even a `block` lesson can only be shown. */
-  async prose(text: string, ctx: ExtensionContext, request: Request): Promise<void> {
+  result(event: ToolResultEvent) {
+    const text = this.#pending.get(event.toolCallId);
+
+    if (!text) return;
+
+    this.#pending.delete(event.toolCallId);
+
+    return { content: [...event.content, { type: "text" as const, text }] };
+  }
+
+  /** A later gate can veto a call without emitting a result. The next provider request is the fallback. */
+  takeUndelivered() {
+    if (!this.#pending.size) return;
+
+    const text = Array.from(this.#pending.values()).join("\n\n");
+    this.#pending.clear();
+
+    return text;
+  }
+
+  /** Final prose is already written. Return both severities for the next model request. */
+  async prose(text: string, ctx: ExtensionContext, request: Request) {
     const fired = await this.#check(ctx, request, async () => {
       const project = await this.#recentProject(ctx.cwd);
       const surfaces: Surface[] = Array.from(pieces(text), text => ({ surface: "prose", text }));
@@ -67,7 +101,7 @@ export class LessonGuard {
       return new Map([[project, surfaces]]);
     });
 
-    showLessons(ctx, fired, fired.some(({ urgency }) => urgency === "block") ? "warning" : "info");
+    return showLessons(ctx, fired, fired.some(({ urgency }) => urgency === "block") ? "warning" : "info");
   }
 
   /** OMP blocks the call when a hook throws or hangs. A failure here must never do that, so it becomes a notice. */
@@ -119,11 +153,12 @@ export class LessonGuard {
   #enter(session: string): string {
     if (session !== this.#session) {
       this.#session = session;
+      this.#pending.clear();
       this.#projects = new ProjectFinder();
       this.#lastTouched = undefined;
     }
 
-    return session.slice(0, 128);
+    return this.#cooldownId ?? session.slice(0, 128);
   }
 
   /** Remembers each local place that a call names. A call that names none continues at the last one. */
@@ -148,158 +183,6 @@ export class LessonGuard {
 }
 
 type Place = { path: string; project: string | undefined };
-
-/** New text that a tool call is about to write or run. */
-type Action = { text: string } & (
-  /** The project search starts at the directory. A URL has none. */
-  | { named: true; path: string; directory?: string }
-  /** A command still runs in the session directory. An edit without a path has nothing to give. */
-  | { named: false; path?: string }
-);
-
-function plannedActions(event: ToolCallEvent, cwd: string): Action[] {
-  const input = event.input as Record<string, unknown>;
-
-  switch (event.toolName) {
-    case "write": return [fileAction(namedPath(input), textOf(input.content), cwd)];
-    case "edit": return editActions(input, cwd);
-    case "ast_edit": {
-      const ops = Array.isArray(input.ops) ? input.ops : [];
-      const text = ops.map(op => textOf(fieldsOf(op).out)).filter(Boolean).join("\n");
-      const paths = Array.isArray(input.paths) ? input.paths : [namedPath(input)];
-
-      return paths.map(path => fileAction(textOf(path), text, cwd));
-    }
-    case "bash": {
-      const command = textOf(input.command);
-      const target = commandDirectory(command);
-      const directory = target && absolutePath(target, cwd);
-
-      return [directory
-        ? { text: command, named: true, path: directoryPath(directory), directory }
-        : { text: command, named: false, path: directoryPath(cwd) }];
-    }
-    case "eval": return [{ text: textOf(input.code), named: false, path: directoryPath(cwd) }];
-    default: return [];
-  }
-}
-
-/** Only new text counts. An edit that removes a violation still quotes it as old text. */
-function editActions(input: Record<string, unknown>, cwd: string): Action[] {
-  const sharedPath = namedPath(input);
-  const patch = input.input ?? input._input;
-
-  if (typeof patch === "string") {
-    return patchSections(patch).map(({ path, added }) => fileAction(path ?? sharedPath, added.join("\n"), cwd));
-  }
-
-  const edits = Array.isArray(input.edits) ? input.edits.map(fieldsOf) : [];
-  const files = new Map<string | undefined, string[]>();
-
-  for (const edit of [input, ...edits]) {
-    const path = namedPath(edit) ?? sharedPath;
-    const added = writtenText(edit);
-
-    if (path || added.length) files.set(path, [...files.get(path) ?? [], ...added]);
-  }
-
-  return Array.from(files, ([path, added]) => fileAction(path, added.join("\n"), cwd));
-}
-
-function writtenText({ new_string, newText, diff, op }: Record<string, unknown>): string[] {
-  const added = op === "create" ? textOf(diff) : diffText(textOf(diff));
-
-  return [textOf(new_string), textOf(newText), added].filter(Boolean);
-}
-
-/** Keeps the added lines of a diff. Text without any diff marks is all new. */
-function diffText(diff: string): string {
-  if (!/^(?:@@|[+-])/m.test(diff)) return diff;
-
-  return diff.split(/\r?\n/)
-    // `+++ ` names the new file in a unified diff.
-    .filter(line => line.startsWith("+") && !line.startsWith("+++ "))
-    .map(line => line.slice(1))
-    .join("\n");
-}
-
-function fileAction(path: string | undefined, text: string, cwd: string): Action {
-  if (!path) return { text, named: false };
-
-  const file = absolutePath(path, cwd);
-
-  return file ? { text, named: true, path: file, directory: dirname(file) } : { text, named: true, path };
-}
-
-// Without the final slash, a directory such as three.js reads as a script and `**/three.js/**` does not match it.
-function directoryPath(directory: string): string {
-  return directory.endsWith("/") ? directory : `${directory}/`;
-}
-
-type PatchFormat = {
-  /** Names the file that the next lines change. Until another marker, `+` starts each new line. */
-  file: RegExp;
-  /** Every line after this is new text. */
-  text?: RegExp;
-  /** Lines after this are old text, or the action has none. */
-  skip?: RegExp;
-};
-
-const patchFormats: PatchFormat[] = [
-  // @@:open, @@:find, @@:rep
-  { file: /^@@:open[ \t]+(.+)$/, text: /^@@:(?:repn?|before|after)\b/, skip: /^@@:[a-z]/ },
-  // *** Edit File:, *** Find, *** Replace
-  {
-    file: /^[ \t]*\*{3}[ \t]+Edit[ \t]+File:(.+)$/i,
-    text: /^[ \t]*\*{3}[ \t]+(?:Replace|Insert[ \t]+(?:Before|After))(?:[ \t]+Block:.*|[ \t]*)$/i,
-    skip: /^[ \t]*\*{3}[ \t]+(?:Find(?:[ \t]+all)?[ \t]*$|(?:Cut|Paste|Delete[ \t]+Block|End[ \t]+Patch)\b)/i,
-  },
-  // *** Add File:, *** Update File:
-  { file: /^\*{3} (?:Add|Update) File:(.+)$/, skip: /^\*{3} Delete File:/ },
-  // [path#TAG] or the legacy ¶path#TAG, PUT 1.=2:
-  { file: /^(?:\[(.+?)(?:#[0-9A-F]{4})?\]|\s*¶+(?!¶)(.+?)(?:#[0-9A-F]{4})?)\s*$/i },
-];
-
-/**
- * Splits a raw patch into the new text for each file. The first marker decides the format.
- * enough: a magic-mode edit describes its change in words, and a second model writes the code after
- * this hook. Only that description is checked until OMP exposes the final patch.
- */
-function patchSections(input: string): { path?: string; added: string[] }[] {
-  // OMP ignores a leading byte order mark, which would hide the first header here.
-  const patch = input.replace(/^\uFEFF/, "");
-  // Text before the first file header has no path of its own.
-  const sections: { path?: string; added: string[] }[] = [{ added: [] }];
-  let format: PatchFormat | undefined;
-  let lines: "marked" | "new" | "old" = "marked";
-
-  for (const line of patch.split(/\r?\n/)) {
-    format ??= patchFormats.find(({ file, text, skip }) => file.test(line) || text?.test(line) || skip?.test(line));
-
-    if (!format) continue;
-
-    const header = format.file.exec(line);
-    const path = header?.[1] ?? header?.[2];
-
-    if (path) {
-      sections.push({ path: path.trim().replace(/^(["'])(.+)\1$/, "$2"), added: [] });
-      lines = "marked";
-    } else if (format.text?.test(line)) {
-      lines = "new";
-    } else if (format.skip?.test(line)) {
-      lines = "old";
-    } else if (lines === "new") {
-      // A literal row that looks like an @@: marker carries one more backslash.
-      sections.at(-1)?.added.push(line.replace(/^\\(?=\\*@@:)/, ""));
-    } else if (lines === "marked" && line.startsWith("+")) {
-      sections.at(-1)?.added.push(line.slice(1));
-    }
-  }
-
-  if (!format) return [{ added: [diffText(patch)] }];
-
-  return sections.filter(({ path, added }) => path || added.length);
-}
 
 /** Splits text at line ends to fit the wire, which also refuses blank text, control characters and lone surrogates. */
 function* pieces(text: string): Generator<string> {
@@ -340,14 +223,6 @@ function hasText(text: string): boolean {
   return /[^\p{White_Space}\u200b-\u200d\ufeff]/u.test(text);
 }
 
-function fieldsOf(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? { ...value } : {};
-}
-
-function textOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 function describe(fires: Fire[]): string {
   return fires.map(({ lesson_id, title, urgency, matched_pattern, body }) => {
     if (urgency === "block") return `Lesson ${lesson_id}: ${title}\nMatched: ${matched_pattern}\n\n${body}`;
@@ -357,6 +232,11 @@ function describe(fires: Fire[]): string {
   }).join("\n\n");
 }
 
-function showLessons(ctx: ExtensionContext, fires: Fire[], type: "info" | "warning"): void {
-  if (fires.length) ctx.ui.notify(`Athanor reminder\n\n${describe(fires)}`, type);
+function showLessons(ctx: ExtensionContext, fires: Fire[], type: "info" | "warning") {
+  if (!fires.length) return;
+
+  const text = `Athanor reminder\n\n${describe(fires)}`;
+  ctx.ui.notify(text, type);
+
+  return text;
 }

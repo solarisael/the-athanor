@@ -32,6 +32,6 @@ The Host owns the backend. A harness sends a command, not a database query. The 
 
 `recall` returns ranked evidence. For a memory, `crates/dispatch/src/postgres.rs` forwards ordered corrections and optionally thread neighbors. Canon and Vault hits carry no corrections. A supplied manual read `limit` uses a nonzero 16-bit integer where the schema offers it; that does not enlarge automatic prompt budgets.
 
-`prepare_context` renders through `crates/presence/src/frame.rs`. A normal turn can include Recall and past turns. Corrections appear newest first, on the same line as the memory, before its original excerpt. A familiar request instead selects complete shared, role and project lessons. [Worker notes](../USAGE.md#work-with-task-notebooks) require an explicit read; they are not a hidden prompt or a separate identity.
+`prepare_context` renders through `crates/presence/src/frame.rs`. A normal turn can include Recall and past turns. Corrections appear newest first, on the same line as the memory, before its original excerpt. A familiar receives shared, project and task-related lessons and its own wake notes instead. [Worker notebooks](../USAGE.md#work-with-task-notebooks) require an explicit read.
 
 `recall_policy` and `set_recall_policy` govern automatic context. `orihon_mode` independently governs capture. In `fold` mode, `ExtractiveCondenser` in `crates/orihon-fold/src/condense.rs` selects text deterministically. No summarization model or provider credential is needed. [Originals remain available](state-machines/orihon-mode.md#live-view).

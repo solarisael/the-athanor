@@ -647,7 +647,7 @@ async fn lesson_vectors_follow_edits_and_never_outlive_a_failed_refresh(
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id.get(), id);
         let text = context(fallback, "lantern").await?;
-        assert!(!text.contains("## Relevant lessons"), "{text}");
+        assert_eq!(cards(&text), [format!("[{id}] Pruning — Keep it lit")]);
         assert!(!text.contains("beside the gate"), "{text}");
 
         let fresh = lesson(
@@ -661,6 +661,85 @@ async fn lesson_vectors_follow_edits_and_never_outlive_a_failed_refresh(
         ollama.recover();
         assert!(search(&semantic, distant.clone()).await?.is_empty());
         let text = context(&semantic, DISTANT).await?;
+        assert!(!text.contains("## Relevant lessons"), "{text}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn familiar_task_uses_vectors_and_keeps_word_matches_during_outage(
+    pool: PgPool,
+) -> Result<()> {
+    install(&pool).await?;
+    let ollama = Ollama::start().await?;
+    let north = house(&pool, Some(patient(ollama.address)?))?;
+    lesson(
+        &north,
+        json!({"slug":"tree","title":"Tree","body":LESSON_BODY}),
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO lessons(family,scope,slug,title,body)
+         VALUES ('coding','house','local','Local rule','zqxv in a longer task')",
+    )
+    .execute(&pool)
+    .await?;
+
+    for healthy in [true, false] {
+        if !healthy {
+            ollama.fail_with(503, "{}");
+        }
+
+        let request = json!({
+            "type":"prepare_context","familiar":"explore","query":DISTANT,"max_bytes":1024
+        });
+        let R::ContextPrepared { text } = ask(&north, request).await? else {
+            bail!("missing context")
+        };
+
+        assert_eq!(text.contains(LESSON_BODY), healthy, "{text}");
+        assert!(text.contains("zqxv in a longer task"), "{text}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn auto_recognizes_natural_work_without_treating_chat_as_a_task(pool: PgPool) -> Result<()> {
+    install(&pool).await?;
+    let north = house(&pool, None)?;
+    lesson(
+        &north,
+        json!({"slug":"quests","title":"Quest state","body":"Resuming a quest after a parser test",
+               "rule":"Keep the previous state"}),
+    )
+    .await?;
+
+    for query in [
+        "hey let's fix the quest state",
+        "gotta make quests",
+        "gotta make a parser",
+        "could you make a faster parser?",
+        "why is quest state missing in src/main.rs:12?",
+        "what happens to quests in Store::load()?",
+        "our repo lost the quest state",
+    ] {
+        let text = context(&north, query).await?;
+        assert!(text.contains("Turn (Work):"), "{text}");
+        assert!(
+            text.contains("Quest state — Keep the previous state"),
+            "{text}"
+        );
+        assert!(!text.contains("Resuming a quest"), "{text}");
+    }
+
+    for query in [
+        "how are you today?",
+        "I passed my driving test!",
+        "you make me happy",
+        "we played side quests",
+    ] {
+        let text = prepare(&north, query, Some("orchard")).await?;
+        assert!(text.contains("Turn (Conversation):"), "{text}");
         assert!(!text.contains("## Relevant lessons"), "{text}");
     }
     Ok(())

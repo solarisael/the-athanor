@@ -53,8 +53,10 @@ async fn page<'db>(
         ));
     }
 
-    let default = if ids.is_empty() { 12 } else { ids.len() };
-    let limit = request.limit.map_or(default, |n| usize::from(n.get()));
+    // The ID filter already caps a short list. Expand the default page only for longer lists.
+    let limit = request
+        .limit
+        .map_or(ids.len().max(12), |n| usize::from(n.get()));
 
     let mut lessons: Vec<Lesson> = sqlx::query_as(
         "SELECT l.* FROM lessons l

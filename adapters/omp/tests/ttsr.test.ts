@@ -46,7 +46,7 @@ function fires(...lessons: [id: number, urgency: "block" | "remind"][]): Evaluat
 
 /** One OMP session in the room. The Host gives the listed answers in order, then finds nothing. */
 function open(answers: Answer[] = [], timeoutMs?: number) {
-  const guard = new LessonGuard(timeoutMs);
+  const guard = new LessonGuard(undefined, timeoutMs);
   const sent: Sent[] = [];
   const notices: string[] = [];
   const ctx = {
@@ -138,7 +138,7 @@ test("each file in one edit is checked against its own project, and a shared les
     ["shoal", [`${shoal}/new/b.wgsl`]],
   ]);
   expect(result?.block).toBe(true);
-  expect(Array.from(result?.reason.matchAll(/Title \d/g) ?? [], ([title]) => title)).toEqual(["Title 1", "Title 2"]);
+  expect(Array.from(result?.reason.matchAll(/Title \d/g) ?? [], ([title]) => title)).toEqual(["Title 1", "Title 2", "Title 3"]);
   expect(omp.notices).toEqual([expect.stringContaining("Title 3 — Body 3")]);
 });
 

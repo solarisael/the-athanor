@@ -5,6 +5,7 @@ use akasha::{
     recall::{Hits, QueryVector, score_rows},
 };
 use hearth_ids::{RoomKey, Slug};
+use protocol::commands::PrepareContext;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 fn passage(row: &Lesson) -> String {
@@ -95,24 +96,69 @@ pub(super) async fn scores(
     score_rows(rows, vector.values(), minimum).await
 }
 
-/// Task cards never fetch bodies, even for an imported lesson with no rule.
-pub async fn cards(
-    pool: &PgPool,
+#[derive(sqlx::FromRow)]
+pub struct TurnLesson {
+    pub id: i64,
+    pub title: String,
+    pub rule: Option<String>,
+    pub body: Option<String>,
+    pub first_in_group: bool,
+}
+
+/// The caller holds a repeatable-read snapshot. Only familiar requests receive bodies.
+/// A primary turn keeps the calibrated semantic ranking when it has hits.
+pub async fn turn_lessons(
+    db: &mut PgConnection,
     room: &RoomKey,
-    project: Option<&Slug>,
-    vector: &QueryVector<'_>,
-) -> Result<Vec<(i64, String, Option<String>)>, sqlx::Error> {
-    let mut tx = snapshot(pool).await?;
-    let hits = scores(&mut tx, room, project, None, vector, 0.30).await?;
-    let rows = sqlx::query_as(
-        "SELECT l.id, left(l.title, 240), l.rule FROM lessons l
-         JOIN unnest($1::bigint[], $2::float8[]) AS hit(id, score) USING(id)
-         ORDER BY hit.score DESC, l.id LIMIT 3",
+    request: &PrepareContext,
+    vector: Option<&QueryVector<'_>>,
+) -> Result<Vec<TurnLesson>, sqlx::Error> {
+    let project = request.project.as_ref();
+    let hits = match vector {
+        Some(v) => scores(db, room, project, None, v, 0.30).await?,
+        None => Hits::default(),
+    };
+
+    // Natural prompts aren't search expressions: match any stem, not every filler word.
+    // One row per lesson, even when both retrieval methods and a shared tag agree.
+    sqlx::query_as(
+        "WITH prompt AS (
+             SELECT websearch_to_tsquery('english',
+                 regexp_replace($3, '[^[:alnum:]]+', ' OR ', 'g')) AS wanted
+         ), ranked AS (
+             SELECT l.id,
+                    CASE WHEN NOT $4 THEN 0
+                         WHEN l.family='project' THEN 1
+                         WHEN l.trigger_spec->'tags' ? 'familiar-role:shared' THEN 0
+                         ELSE 2 END AS lane,
+                    coalesce(hit.score, 0) +
+                    CASE WHEN $4 OR cardinality($5)=0 THEN ts_rank(
+                        setweight(to_tsvector('english', concat_ws(' ', l.title, l.rule,
+                            l.slug, l.trigger_spec->>'tags')), 'A') ||
+                        to_tsvector('english', l.body), prompt.wanted)
+                    ELSE 0 END AS score
+             FROM lessons l LEFT JOIN unnest($5::bigint[], $6::float8[]) AS hit(id, score) USING(id)
+             CROSS JOIN prompt
+             WHERE l.scope IN ('house',$1) AND l.authority_state='active'
+               AND (l.project=$2 OR (l.family<>'project' AND l.project IS NULL))
+               AND (NOT $4 OR l.family IN ('coding','project'))
+         ), selected AS (
+             SELECT id, lane, row_number() OVER (PARTITION BY lane ORDER BY score DESC, id) AS slot
+             FROM ranked WHERE score > 0 OR ($4 AND lane IN (0,1))
+             ORDER BY slot, lane LIMIT CASE WHEN $4 THEN 48 ELSE 3 END
+         )
+         SELECT l.id, left(l.title,240) AS title, l.rule,
+                CASE WHEN $4 AND octet_length(l.body) <= $7 THEN l.body END AS body,
+                slot=1 AS first_in_group
+         FROM selected JOIN lessons l USING(id) ORDER BY slot, lane",
     )
+    .bind(room.as_str())
+    .bind(project.map(Slug::as_str))
+    .bind(request.query.as_str())
+    .bind(request.familiar.is_some())
     .bind(hits.ids)
     .bind(hits.scores)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(rows)
+    .bind(i32::from(request.max_bytes.get()))
+    .fetch_all(db)
+    .await
 }

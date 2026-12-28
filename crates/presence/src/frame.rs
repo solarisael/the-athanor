@@ -7,6 +7,13 @@ use protocol::RecallHit;
 /// ID, title and optional rule. This channel cannot carry a lesson body.
 pub type LessonCard = (i64, String, Option<String>);
 
+pub struct FamiliarLesson<'a> {
+    pub id: i64,
+    pub title: &'a str,
+    pub body: Option<&'a str>,
+    pub rule: Option<&'a str>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Capability {
     RoomState,
@@ -81,18 +88,38 @@ impl<'a> PresenceFrame<'a> {
         })
     }
 
-    /// A familiar gets whole lessons only, never a clipped rule or personal evidence.
-    pub fn render_lessons(&self, lessons: &[(i64, String, String)], max_bytes: usize) -> String {
+    /// Give each group's first lesson a share. Fall back to the whole rule or title,
+    /// never a clipped instruction. Count the escaped text the model actually sees.
+    pub fn render_lessons<'b>(
+        &self,
+        lessons: impl Iterator<Item = FamiliarLesson<'b>>,
+        mut groups: usize,
+        max_bytes: usize,
+    ) -> String {
         let mut out = String::new();
         section(
             &mut out,
             &format!("Presence: room {}\nFamiliar lessons:", self.room),
             lessons,
             max_bytes,
-            |out, (id, title, body)| {
-                let _ = write!(out, "\n- [lesson {id}] {title:?}: {body:?}");
+            |out, lesson| {
+                let end = out.len() + max_bytes.saturating_sub(out.len()) / groups.max(1);
+                groups = groups.saturating_sub(1);
+                let _ = write!(out, "\n- [lesson {}] {:?}", lesson.id, lesson.title);
+                let title_end = out.len();
+
+                for text in [lesson.body, lesson.rule].into_iter().flatten() {
+                    let _ = write!(out, ": {text:?}");
+
+                    if out.len() <= end {
+                        break;
+                    }
+
+                    out.truncate(title_end);
+                }
             },
         );
+
         out
     }
 
@@ -198,25 +225,22 @@ impl<'a> PresenceFrame<'a> {
 fn section<T>(
     out: &mut String,
     heading: &str,
-    rows: &[T],
+    rows: impl IntoIterator<Item = T>,
     budget: usize,
-    render: impl Fn(&mut String, &T),
+    mut render: impl FnMut(&mut String, T),
 ) {
-    if rows.is_empty() {
-        return;
-    }
-    let start = out.len();
-    out.push_str(heading);
-    let header = out.len();
+    let mut pending = Some(heading);
+
     for row in rows {
         let before = out.len();
+        out.push_str(pending.unwrap_or_default());
         render(out, row);
+
         if out.len() > budget {
             out.truncate(before);
+        } else {
+            pending = None;
         }
-    }
-    if out.len() == header {
-        out.truncate(start);
     }
 }
 

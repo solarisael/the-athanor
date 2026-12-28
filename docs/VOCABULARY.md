@@ -16,7 +16,7 @@
 | Bell / Striatum (TTSR) | Lesson alert / deterministic checks against text and tool input | `lessons_evaluate`, `adapters/omp/ttsr.ts`; [trigger rules](LESSONS.md#automatic-delivery-in-omp) |
 | Hallway / Knock | Shared message channel / time-limited request to another room | `hallway_post`, `hallway_knock_create`; [delivery](state-machines/hallway-knock.md) |
 | Docket | Durable work board with leases, attempts, evidence and acceptance decisions | `quest_board`, `quest_evidence`, `quest_report`; [states](state-machines/docket.md) |
-| Familiar (kitten, dragonling, fledgling) | Named subagent with a task role | `familiar_status`, `prepare_context`; [role lessons](LESSONS.md#familiar-role-lessons) |
+| Familiar (kitten, dragonling, fledgling) | Named subagent with a task role | `familiar_status`, `prepare_context`; [familiar lessons](LESSONS.md#familiar-lessons) |
 | Worker Notebook | Optional room-scoped, append-only task log | `worker_notebook_append`, `worker_notebook_read`; `crates/worker-store/src/notebooks.rs` |
 | Pulse | Browser operator console and local reverse proxy | `pulse/`, `crates/pulse-proxy` |
 | Anamnesis | Curated observations and recurring patterns, not authoritative facts | `anamnesis`, `anamnesis_write`; `crates/anamnesis` |

@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Fixed
+- Subagents receive shared, project and task-related lessons regardless of name. OMP reminders reach the model as well as the operator. Natural work requests can now bring in lesson cards after a greeting or without embeddings (#178).
+
 ## [0.8.0-rc.6] — 2026-12-27
 
 ### Fixed

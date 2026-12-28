@@ -205,10 +205,10 @@ impl PgHouse {
         &self,
         request: &protocol::commands::PrepareContext,
     ) -> F<String> {
-        let actor = self.actor()?;
-        let profile = dispatch_library::recall_profile(&self.pool, &actor).await?;
+        let actor = &self.actor()?;
+        let profile = dispatch_library::recall_profile(&self.pool, actor).await?;
         let opening =
-            dispatch_library::prepare::opening(&self.pool, &actor, request, &profile).await?;
+            dispatch_library::prepare::opening(&self.pool, actor, request, &profile).await?;
         let request = &opening.rest;
         let query = &request.query;
         let jev = self.jev_client.as_deref().map(JevClient::turn);
@@ -217,7 +217,15 @@ impl PgHouse {
             request,
             profile,
             jev,
-            |name| dispatch_library::prepare::lessons(&self.pool, &actor, name, request),
+            |name| {
+                dispatch_library::prepare::lessons(
+                    &self.pool,
+                    actor,
+                    name,
+                    request,
+                    self.embed_client(),
+                )
+            },
             |bound, mode, jev| async move {
                 let vector = QueryVector::optional(self.embed_client(), query).await;
                 let hits = self
@@ -232,7 +240,7 @@ impl PgHouse {
                     .await?;
                 let cards = dispatch_library::prepare::cards(
                     &self.pool,
-                    &self.identity.room,
+                    actor,
                     request,
                     mode,
                     vector.as_ref(),

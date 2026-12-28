@@ -339,9 +339,11 @@ pub async fn render_wake_notes(
     let Ok(Some(familiar)) = spellbook::resolve(pool, room, familiar_id).await else {
         return String::new();
     };
+
     if !familiar.persistent {
         return String::new();
     }
+
     let rows = sqlx::query_as::<_, (String, String)>(
         "SELECT kind, body FROM familiar_notes WHERE room=$1 AND familiar_id=$2
            AND (project IS NULL OR project=$3) AND octet_length(body) <= $4
@@ -353,14 +355,18 @@ pub async fn render_wake_notes(
     .bind(i64::try_from(budget).unwrap_or(i64::MAX))
     .fetch_all(pool)
     .await;
+
     let Ok(rows) = rows else {
         return String::new();
     };
+
     let header = format!("\n\n## Familiar continuity ({familiar_id})\n");
     let mut out = String::new();
+
     for (kind, body) in rows {
         let prefix = if out.is_empty() { header.as_str() } else { "" };
         let body = body.trim();
+
         if out.len() + prefix.len() + kind.len() + body.len() + 6 <= budget {
             out.push_str(prefix);
             out.push_str("- [");
@@ -370,6 +376,7 @@ pub async fn render_wake_notes(
             out.push('\n');
         }
     }
+
     out
 }
 

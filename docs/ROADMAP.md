@@ -8,7 +8,7 @@ Implemented in source. This is not a release or deployment receipt.
 |---|---|
 | #162 · Commons corrections | `update_lesson` checks family, ID and current title. Commons lessons cannot be deleted through the room tool. The original operator can amend active commons memories at any scope (#176). Recall and prepared context now expose corrections. |
 | #164 · Manual read limits (#6073) | Callers can choose `limit` from 1 through 65,535 on paged reads that expose it. Omission keeps the tool's default. Automatic context and transport bounds remain separate. |
-| #165 · Familiar context | `prepare_context` accepts `familiar` and `project`. Workers get whole lessons, with optional room notebooks for explicit handoffs. |
+| #165 · Familiar context | `prepare_context` accepts `familiar` and `project`. Workers get lessons for their task, with optional room notebooks for explicit handoffs. |
 | #168 · Documentation | [Technical aliases](VOCABULARY.md), current [runtime contracts](ARCHITECTURE.md) and [verification commands](EVIDENCE.md). |
 
 ## Wave 2

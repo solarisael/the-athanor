@@ -4,7 +4,7 @@ mod search;
 mod semantic;
 
 pub use search::{Page, search, search_semantic};
-pub use semantic::{cards, embed, embed_batch};
+pub use semantic::{TurnLesson, embed, embed_batch, turn_lessons};
 
 use crate::{Error, triggers::TriggerSpec};
 use hearth_ids::{CommonsOrRoomKey, LessonTag, NonEmptyText, PositiveId, Slug};

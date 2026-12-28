@@ -56,29 +56,39 @@ export function evidenceOnly(prepared: string): string {
   return start >= 0 ? prepared.slice(start) : "";
 }
 
-async function contextFor(host: HostClient, input: Hook, opening: HarnessSession | undefined, token: string) {
+async function contextFor(host: HostClient, input: Hook, session: HarnessSession, token: string, child: boolean) {
   const query = bounded(redact(await queryFor(input), token), 512).trim();
 
   if (!query) return "";
 
   const project = slug.safeParse(process.env.ATHANOR_PROJECT?.trim()).data;
-  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes, project, opening }));
+  // The hook supplies a conversation ID, not a reusable agent definition. Never open the parent's history.
+  const familiar = child ? bounded(`antigravity:${redact(input.conversationId, token)}`, 128) : undefined;
+  const opening = !child && input.hookEventName === "SessionStart" ? session : undefined;
+  const response = await host.request(parseTool("prepare_context", { query, max_bytes: contextBytes, project, familiar, opening }));
 
   if (response.type !== "context_prepared") throw new Error("Expected House context");
 
-  const text = opening ? response.text : evidenceOnly(response.text);
+  const text = opening || child ? response.text : evidenceOnly(response.text);
 
   return text ? redact(text, token) : "";
 }
 
+// Even a malformed Stop event must receive permission to stop.
+function isStop(raw: unknown) {
+  return typeof raw === "object" && raw !== null && "hookEventName" in raw && raw.hookEventName === "Stop";
+}
+
 async function handleHook(raw: unknown): Promise<Output> {
-  const stop = typeof raw === "object" && raw !== null && "hookEventName" in raw && raw.hookEventName === "Stop";
+  const stop = isStop(raw);
   const output: Output = stop ? { decision: "allow" } : {};
 
   try {
     const input = event.parse(raw);
 
-    if (input.rootConversationId && input.rootConversationId !== input.conversationId) return output;
+    const child = !!input.rootConversationId && input.rootConversationId !== input.conversationId;
+
+    if (child && stop) return output;
     if (input.hookEventName === "PreInvocation" && input.invocationNum !== 0) return output;
 
     const room = process.argv[2];
@@ -93,8 +103,7 @@ async function handleHook(raw: unknown): Promise<Output> {
         return output;
       }
 
-      const opening = input.hookEventName === "SessionStart" ? session : undefined;
-      const text = await contextFor(host, input, opening, config.token);
+      const text = await contextFor(host, input, session, config.token, child);
       const systemMessage = bounded(text, contextBytes);
 
       if (systemMessage) output.injectSteps = [{ systemMessage: { systemMessage } }];

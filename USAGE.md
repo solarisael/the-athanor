@@ -83,11 +83,11 @@ New lessons belong to the current room. A room can also read and edit commons le
 Editing and deleting both require the current title. A lesson that has fired cannot be deleted; disarm its trigger instead.
 
 OMP checks new text before an edit, a write or a shell command.
-A matching `block` lesson stops the call. A `remind` lesson only shows a notice.
+A matching `block` lesson stops the call. A `remind` lesson reaches the model without stopping the call.
 If the Host does not answer within five seconds, the call continues with a warning.
 
 OMP names the project from the repository. Put a single slug in a `.athanor-project` file to choose another name, or set `ATHANOR_PROJECT`.
-See [Lessons](docs/LESSONS.md) for triggers and role tags.
+See [Lessons](docs/LESSONS.md) for triggers and task lessons.
 
 ## Control automatic context
 
@@ -143,10 +143,10 @@ Orihon masks common credential formats, but it cannot recognize every secret.
 Start workers with OMP's `task` tool. A worker gets its own lessons instead of your memories and conversation:
 
 - coding lessons tagged `familiar-role:shared`;
-- coding lessons tagged for its role, such as `familiar-role:tester`;
+- coding and project lessons that match its task, regardless of its name;
 - lessons for the project in its working folder.
 
-Whole lessons are added until the context is full. If none match, the worker starts without them.
+The Host uses a rule or title when a whole lesson does not fit. Antigravity child conversations also receive [familiar lessons](docs/LESSONS.md#familiar-lessons). They do not enter the room archive.
 `familiar_status` shows the room's familiars, and `spellbook_write` replaces its page.
 
 ### Work with task notebooks

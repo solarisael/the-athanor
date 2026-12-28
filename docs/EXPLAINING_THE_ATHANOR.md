@@ -15,6 +15,6 @@ A session ends. The next one needs to know which deployment worked, what changed
 
 The Host prepares a bounded selection, not a database dump. A search score says how well something matched, not whether it is still true. Check [canon](RETRIEVAL.md#read-canon) directly for current facts. A [GIGA candidate](HIPPOCAMPUS.md) is only a proposal.
 
-A familiar gets whole role and project lessons through `prepare_context`, not the room's personal Recall and conversation excerpts. Give it the task explicitly. Use a [Worker Notebook](../USAGE.md#work-with-task-notebooks) if another worker needs its notes.
+A familiar gets shared, project and task-related lessons through `prepare_context`, not the room's personal Recall and conversation excerpts. Give it the task explicitly. Use a [Worker Notebook](../USAGE.md#work-with-task-notebooks) if another worker needs its notes.
 
 For a local folder without shared authority, use Vault. For a persistent room with handoffs, use PostgreSQL. Neither choice makes a model infallible or makes local access a person-level login. See [limitations](LIMITATIONS.md).

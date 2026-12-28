@@ -14,7 +14,7 @@ pub mod lessons;
 pub mod recall;
 pub mod routing;
 
-pub use frame::{Capability, LessonCard, Material, PresenceFrame, Role, Viewport};
+pub use frame::{Capability, FamiliarLesson, LessonCard, Material, PresenceFrame, Role, Viewport};
 pub use recall::{Mode, RecallProfile};
 
 // Dispatch checks this against Origami at the boundary where both crates are available.

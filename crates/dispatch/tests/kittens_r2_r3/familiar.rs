@@ -232,6 +232,38 @@ async fn wake_filters_before_limiting_and_skips_oversize_notes(pool: PgPool) -> 
 }
 
 #[sqlx::test(migrations = false)]
+async fn busy_wake_keeps_notes_and_each_lesson_group_inside_one_budget(pool: PgPool) -> Result<()> {
+    let h = setup(&pool).await?;
+    run(&h, note("cisma", "Keep the garden map")).await?;
+    sqlx::raw_sql(
+        r#"INSERT INTO lessons(family,scope,slug,title,rule,body,trigger_spec) VALUES
+           ('coding','house','shared','Shared','Keep it safe',repeat('灯',120),
+            '{"tags":["familiar-role:shared"]}'),
+           ('coding','alpha','map','Map','Keep the scale',repeat('灯',250),NULL);
+           INSERT INTO lessons(family,scope,slug,title,project,body)
+           SELECT 'project','house','distractor-' || i,'General advice','garden',repeat('x',80)
+           FROM generate_series(1,50) AS i;
+           INSERT INTO lessons(family,scope,slug,title,project,body)
+           VALUES ('project','alpha','paths','Map paths','garden','Follow the green path')"#,
+    )
+    .execute(&pool)
+    .await?;
+    let mut request = wake("Census");
+    request["project"] = json!("garden");
+    request["max_bytes"] = json!(400);
+    let response = run(&h, request).await?;
+    let text = response["text"].as_str().unwrap();
+
+    assert!(text.len() <= 400, "{text}");
+    assert!(text.contains("Keep the garden map"), "{text}");
+    assert!(text.contains("Keep it safe"), "{text}");
+    assert!(text.contains("Keep the scale"), "{text}");
+    assert!(text.contains("Follow the green path"), "{text}");
+    assert!(!text.contains('灯'), "{text}");
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
 async fn byte_bounded_pages_resume_and_null_will_not_prune(pool: PgPool) -> Result<()> {
     let h = setup(&pool).await?;
     let body = "𝄞".repeat(8192);

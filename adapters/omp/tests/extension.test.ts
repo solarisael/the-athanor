@@ -42,7 +42,7 @@ async function open(cwd: string, agent?: ExtensionAgentIdentity) {
   return { runner, session, auth, commands, invoke };
 }
 
-test("only subagents wake with their definition's role and working project's lessons instead of personal Recall", async () => {
+test("arbitrary subagents receive shared, project and task lessons instead of personal Recall", async () => {
   const cwd = resolve(SANDBOX_DIR, "context-worktree");
   await Bun.write(resolve(cwd, ".athanor-project"), "door-harbour\n");
 
@@ -57,8 +57,12 @@ test("only subagents wake with their definition's role and working project's les
         });
         if (SANDBOX_MODE === "postgres") {
           await invoke("remember", {
-            kind: "lesson", family: "coding", slug: "door-scout", tags: ["familiar-role:scout"],
-            title: "Survey the shore", body: "Survey the shore before landing.",
+            kind: "lesson", family: "coding", slug: "door-shared", tags: ["familiar-role:shared"],
+            title: "Share the watch", body: "Share the watch at sea.",
+          });
+          await invoke("remember", {
+            kind: "lesson", family: "coding", slug: "door-sextant",
+            title: "Survey the shore", body: "Survey the shore with a sextant before landing.",
           });
           await invoke("remember", {
             kind: "lesson", family: "project", project: "door-harbour", slug: "door-harbour-marker",
@@ -66,7 +70,15 @@ test("only subagents wake with their definition's role and working project's les
           });
         }
       }
-      const prepared = await runner.emitBeforeAgentStart("frostpetrel", undefined, []);
+      const query = agent ? "Complete assignment thoroughly:\n\nRepair the frostpetrel sextant" : "frostpetrel";
+      const prepared = await runner.emitBeforeAgentStart(query, undefined, []);
+
+      if (agent?.name && SANDBOX_MODE === "postgres") {
+        const explicit = await invoke("prepare_context", { query: "frostpetrel", max_bytes: 8192 });
+        expect(explicit.details).toMatchObject({ text: expect.stringContaining("Share the watch") });
+        expect(explicit.details).toMatchObject({ text: expect.not.stringContaining("private logbook") });
+      }
+
       const message = prepared?.messages?.[0];
       if (!message) return;
       if (typeof message !== "object" || !("content" in message) || typeof message.content !== "string") {
@@ -79,7 +91,7 @@ test("only subagents wake with their definition's role and working project's les
     }
   }
 
-  const sub = { kind: "sub", id: "0-Lookout", name: "cisma-kitten", depth: 0, parentId: "Main" } as const;
+  const sub = { kind: "sub", id: "0-Lookout", name: "worker-alpha", depth: 0, parentId: "Main" } as const;
   const main = await wake();
   expect(main).toContain("private logbook");
   expect(main).not.toContain("Survey the shore");
@@ -88,6 +100,7 @@ test("only subagents wake with their definition's role and working project's les
   const worker = await wake(sub);
   if (SANDBOX_MODE === "postgres") {
     expect(worker).not.toContain("private logbook");
+    expect(worker).toContain("Share the watch");
     expect(worker).toContain("Survey the shore");
     expect(worker).toContain("Follow the buoy");
   } else {
@@ -95,6 +108,63 @@ test("only subagents wake with their definition's role and working project's les
   }
   expect(await wake({ ...sub, name: "" })).toBeUndefined();
 });
+
+for (const agent of [undefined, { kind: "sub", id: "8-Sun", name: "worker-alpha", depth: 1, parentId: "Main" }] as const) {
+  test.skipIf(SANDBOX_MODE !== "postgres")(`${agent?.name ?? "Main"} sees lessons in the tool result and next model context`, async () => {
+    const { runner, auth, session, invoke } = await open(SANDBOX_DIR, agent);
+    const lane = agent ? "child" : "main";
+    const tool = `door-sunrise-${lane}`;
+    const prose = `door-nightfall-${lane}`;
+    const input = { path: "sky.txt", content: tool };
+    const call = (toolCallId: string) => runner.emitToolCall({ type: "tool_call", toolName: "write", toolCallId, input });
+    const result = (toolCallId: string, actor?: ExtensionAgentIdentity) => runner.emitToolResult({
+      type: "tool_result", toolName: "write", toolCallId, input, details: undefined, isError: false,
+      content: [{ type: "text", text: "Wrote the forecast" }],
+    }, actor);
+
+    try {
+      await runner.emit({ type: "session_start" });
+      for (const [slug, title, scope] of [[tool, "Watch the sunrise", "tool"], [prose, "Check the tide", "text"]]) {
+        const { details } = await invoke("remember", { kind: "lesson", family: "coding", slug, title, body: title });
+        await invoke("update_lesson", {
+          target: { family: "coding", id: Number((details as { id: number }).id), expected_title: title },
+          patch: { trigger: { condition: [slug], trigger_scope: [scope], urgency: "remind", repeat_cooldown_secs: 3600 } },
+        });
+      }
+
+      expect(await call("first")).toBeUndefined();
+      const other = { kind: "sub", id: "advisor", name: "advisor", depth: 0, parentId: "Main" } as const;
+      expect(await result("first", other)).toBeUndefined();
+      expect(await result("unrelated")).toBeUndefined();
+      expect((await result("first"))?.content).toEqual([
+        { type: "text", text: "Wrote the forecast" },
+        { type: "text", text: expect.stringContaining("Watch the sunrise") },
+      ]);
+      expect(await call("repeat")).toBeUndefined();
+      expect(await result("repeat")).toBeUndefined();
+      expect(await runner.emitContext([])).toEqual([]);
+
+      await runner.emit({ type: "agent_end", messages: [{
+        role: "assistant", content: [{ type: "text", text: prose }], stopReason: "stop", timestamp: Date.now(),
+        api: "anthropic-messages", provider: "anthropic", model: "lighthouse",
+        usage: {
+          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      }] });
+      const resume = () => runner.emit({ type: "session_switch", reason: "resume", previousSessionFile: session.getSessionFile() });
+      await resume();
+      expect(await runner.emitContext([])).toMatchObject([{
+        role: "user", attribution: "agent", synthetic: true, content: [{ type: "text", text: expect.stringContaining("Check the tide") }],
+      }]);
+      await resume();
+      expect(await runner.emitContext([])).toEqual([]);
+    } finally {
+      await runner.emit({ type: "session_shutdown" });
+      auth.close();
+    }
+  });
+}
 
 test("OMP runs the House hooks and dispatches catalog tools after a rejected call", async () => {
   const { runner, auth, session, commands, invoke } = await open(process.cwd());

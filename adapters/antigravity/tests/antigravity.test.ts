@@ -74,6 +74,14 @@ test("session and new turn inject context, but Stop only allows the agent to sto
       }));
 
       expect(receipt.type).toBe("remember_write");
+      await host.request(parseTool("remember", {
+        kind: "lesson", family: "coding", slug: "agy-riverkestrel", title: "Riverkestrel inspection",
+        body: "Inspect the downstream bank first.",
+      }));
+      await host.request(parseTool("remember", {
+        kind: "lesson", family: "project", project: "estuary", slug: "agy-estuary", title: "Estuary rules",
+        body: "Mark the flood tide.",
+      }));
     } finally {
       host.close();
     }
@@ -85,7 +93,19 @@ test("session and new turn inject context, but Stop only allows the agent to sto
 
   expect(before.text).toContain(evidence);
   expect((await run({ ...turn, invocationNum: 1 })).reply).toEqual({});
-  expect((await run({ ...turn, rootConversationId: "parent" })).reply).toEqual({});
+  const childEnv = { ...env, ATHANOR_PROJECT: "estuary" };
+  const child = await run({ ...turn, rootConversationId: "parent" }, childEnv);
+
+  if (pg) {
+    expect(child.text).toContain("Riverkestrel inspection");
+    expect(child.text).toContain("Estuary rules");
+    expect(child.text).not.toContain(evidence);
+    const start = await run({ hookEventName: "SessionStart", rootConversationId: "parent" }, childEnv);
+    expect(start.text).toContain("Estuary rules");
+    expect(start.text).not.toContain("Picked up from other sessions");
+  } else {
+    expect(child.reply).toEqual({});
+  }
 
   const dir = mkdtempSync(join(tmpdir(), "agy-turn-"));
   try {

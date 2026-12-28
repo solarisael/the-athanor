@@ -147,7 +147,7 @@ async fn vault_recovers_controls_and_refuses_remote_authority() -> Result<()> {
     let id = memory(&backend).await?;
     assert!(std::fs::read_to_string(dir.path().join("north").join(id))?.contains("beacon lit"));
     assert!(
-        familiar_context(&backend, "cisma-kitten", 8192)
+        familiar_context(&backend, "worker-alpha", Some("harbour"), 8192)
             .await?
             .is_empty()
     );
@@ -225,12 +225,17 @@ async fn setup(pool: &PgPool) -> Result<HouseBackend> {
     postgres(pool, "north")
 }
 
-async fn familiar_context(backend: &HouseBackend, name: &str, budget: u16) -> Result<String> {
+async fn familiar_context(
+    backend: &HouseBackend,
+    name: &str,
+    project: Option<&str>,
+    budget: u16,
+) -> Result<String> {
     let request = frame(
         "north",
         json!({
             "type":"prepare_context","query":"lighthouse","max_bytes":budget,
-            "familiar":name,"project":"harbour"
+            "familiar":name,"project":project
         }),
     )?;
     let R::ContextPrepared { text } = backend.execute(&request).await? else {
@@ -254,33 +259,36 @@ async fn familiar_context_replaces_memory_and_archive_with_scoped_lessons(
     sqlx::raw_sql(
         r#"INSERT INTO lessons(family,scope,slug,title,body,trigger_spec) VALUES
         ('coding','house','common','Compass','Shared rule','{"tags":["familiar-role:shared"]}'),
-        ('coding','north','map','Map','Scout rule','{"tags":["familiar-role:scout"]}'),
-        ('coding','house','forge','Forge','Builder rule','{"tags":["familiar-role:builder"]}'),
+        ('coding','north','map','Map','Hidden rule','{"tags":["familiar-role:scout"]}'),
+        ('coding','house','forge','Forge','Lighthouse lens','{"tags":["familiar-role:builder"]}'),
         ('coding','south','private','Foreign','Hidden rule','{"tags":["familiar-role:shared"]}'),
-        ('coding','north','local','Untagged','Hidden rule',NULL);
+        ('coding','north','local','Untagged','Check lighthouse optics',NULL),
+        ('writing','north','writing','Lighthouse','Hidden rule',NULL);
         INSERT INTO lessons(family,scope,project,slug,title,body) VALUES
         ('project','house','harbour','pier','Pier','Harbour rule'),
-        ('project','north','other','other','Other','Hidden rule'),
-        ('project','south','harbour','private','Foreign','Hidden rule')"#,
+        ('project','north','harbour','lamp','Lighthouse','Replace lamp'),
+        ('project','north','other','other','Lighthouse','Hidden rule'),
+        ('project','south','harbour','private','Lighthouse','Hidden rule')"#,
     )
     .execute(&pool)
     .await?;
 
-    for (name, scout, builder) in [
-        ("cisma-kitten", true, false),
-        ("caliper-fledgling", true, false),
-        ("smol-scout", true, false),
-        ("forja-kitten", false, true),
-        ("north-kitten", false, false),
-        ("unknown", false, false),
+    for (name, project) in [
+        ("worker-alpha", Some("harbour")),
+        ("explore", Some("harbour")),
+        ("cisma-kitten", Some("harbour")),
+        ("worker-alpha", None),
     ] {
-        let text = familiar_context(&north, name, 8192).await?;
-        assert!(
-            text.contains("Shared rule") && text.contains("Harbour rule"),
-            "{text}"
+        let text = familiar_context(&north, name, project, 8192).await?;
+
+        assert!(text.contains("Shared rule"), "{text}");
+        assert!(text.contains("Check lighthouse optics"), "{text}");
+        assert!(text.contains("Lighthouse lens"), "{text}");
+        assert_eq!(text.contains("Harbour rule"), project.is_some(), "{text}");
+        assert_eq!(
+            text.matches("Replace lamp").count(),
+            usize::from(project.is_some())
         );
-        assert_eq!(text.contains("Scout rule"), scout, "{text}");
-        assert_eq!(text.contains("Builder rule"), builder, "{text}");
         assert!(
             !text.contains("Hidden rule")
                 && !text.contains("beacon lit")
@@ -289,7 +297,7 @@ async fn familiar_context_replaces_memory_and_archive_with_scoped_lessons(
         );
     }
     assert!(
-        familiar_context(&north, "cisma-kitten", 8)
+        familiar_context(&north, "worker-alpha", Some("harbour"), 8)
             .await?
             .is_empty()
     );
@@ -300,7 +308,7 @@ async fn familiar_context_replaces_memory_and_archive_with_scoped_lessons(
         )?)
         .await?;
     assert!(
-        familiar_context(&north, "cisma-kitten", 8192)
+        familiar_context(&north, "worker-alpha", Some("harbour"), 8192)
             .await?
             .is_empty()
     );

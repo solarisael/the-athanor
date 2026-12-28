@@ -237,7 +237,8 @@ function session(cwd: string) {
     cwd, sessionManager: { getSessionId: () => "one" }, ui: { notify: (text: string) => { notices.push(text); } },
   };
   registerGate({ on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler) } as unknown as ExtensionAPI);
-  const emit = async (name: string, event: object) => handlers.get(name)?.(event, ctx);
+  const emit = async (name: string, event: object, id = "one") =>
+    handlers.get(name)?.(event, { ...ctx, sessionManager: { getSessionId: () => id } });
 
   return {
     notices, emit,
@@ -245,6 +246,107 @@ function session(cwd: string) {
     context: async () => JSON.stringify(await emit("context", { messages: [] }) ?? null),
   };
 }
+
+const cell = (code: string) => ({ toolName: "eval", input: { code } });
+const submit = `await d.commit("ship")`;
+const installed = "#!/bin/sh\nexec athanor gate check --staged\n";
+
+test.each([
+  `await d.commit("ship", no_verify=True)`,
+  `await d.commit("ship", no_verify=flag)`,
+  `await d.commit("ship", no_verify=False or True)`,
+  `await d.commit("ship", { noVerify: true })`,
+  `await d.commit("ship", { "noVerify": 0.1 })`,
+  `options = {"no_verify": 1}`,
+  `env = {"ATHANOR_GATE_BYPASS": "1"}`,
+  `subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit"])`,
+  `subprocess.run(["git",\n "commit",\n "--no-verify"])`,
+  `subprocess.run(["git",\n "commit",\n "-n"])`,
+  `subprocess.run(["git",\n "push",\n "--no-veri"])`,
+])("eval refuses bypass: %s", async code => {
+  expect(await refusal(cell(code), plain)).toContain("only the operator");
+});
+
+test.each([`sh("git push")`, `run(["git", "-C", root,\n "push", "origin", "HEAD"])`])(
+  "eval routes pushes to bash: %s", async code => {
+    expect(await refusal(cell(code), plain)).toMatch(/bash.*HEAD.*refspec/);
+  },
+);
+
+describe("the private draft index needs the repository's own hook", () => {
+  let gated: string;
+  let hook: string;
+
+  beforeEach(() => {
+    gated = mkdtempSync(join(root, "draft repo-"));
+    git(gated, "init", "-q");
+    git(gated, "commit", "-q", "--allow-empty", "-m", "base");
+
+    hook = join(gated, ".git/hooks/pre-commit");
+    writeFileSync(join(gated, ".athanor-proof.toml"), "");
+  });
+
+  test("only commit requires the executable staged check, not inspection", async () => {
+    const { emit } = session(gated);
+    const run = (code: string) => emit("tool_call", cell(code));
+
+    expect(await run("d = await commit.draft(); await d.show(); await d.diff()")).toBeUndefined();
+    expect(await run(submit)).toMatchObject({ block: true, reason: expect.stringContaining("athanor gate install-hook") });
+    expect(await run(`sh("git commit -m ship")`)).toMatchObject({ block: true });
+
+    writeFileSync(hook, installed, { mode: 0o644 });
+    expect(await run(submit)).toMatchObject({ block: true });
+
+    chmodSync(hook, 0o755);
+    writeFileSync(hook, "#!/bin/sh\n# exec athanor gate check --staged\nexit 0\n");
+    expect(await run(submit)).toMatchObject({ block: true });
+
+    writeFileSync(hook, installed);
+    for (const value of ["False", "None", "0"]) {
+      expect(await run(`await d.commit("ship", no_verify=${value})`)).toBeUndefined();
+    }
+
+    for (const value of ["false", "null", "undefined", "0"]) {
+      expect(await run(`await d.commit("ship", { noVerify: ${value} })`)).toBeUndefined();
+    }
+  });
+
+  test.each(["work", "draft", "variable", "remote"])("remembers %s across turns outside cwd", async source => {
+    const { emit, end } = session(plain);
+    const run = (code: string) => emit("tool_call", cell(code));
+
+    if (source === "work" || source === "remote") {
+      const path = (source === "remote" ? "ssh://tower" : "") + join(gated, "a.ts");
+      await emit("tool_result", { toolName: "write", input: { path, content: "1" } });
+    } else if (source === "variable") {
+      await run(`root = '${gated}'`);
+      await run("d = await commit.draft(repo=root)");
+    } else {
+      await run(`const d = await commit.draft({ repo: "${gated}" })`);
+    }
+
+    await end();
+    expect(await run(submit)).toMatchObject({ block: true, reason: expect.stringContaining(gated) });
+    expect(await emit("tool_call", cell(submit), "two")).toBeUndefined();
+
+    writeFileSync(hook, installed, { mode: 0o755 });
+    expect(await run(submit)).toBeUndefined();
+  });
+
+  test("linked worktrees follow shared hooks and core.hooksPath changes", async () => {
+    const linked = join(root, "linked");
+    git(gated, "worktree", "add", "-q", "--detach", linked);
+    writeFileSync(join(linked, ".athanor-proof.toml"), "");
+
+    expect(await refusal(cell(submit), linked)).toContain("install-hook");
+    writeFileSync(hook, installed, { mode: 0o755 });
+    expect(await refusal(cell(submit), linked)).toBeUndefined();
+
+    git(gated, "config", "core.hooksPath", "custom");
+    expect(await refusal(cell(submit), linked)).toContain("install-hook");
+    expect(await refusal(cell(submit), repo)).toBeUndefined();
+  });
+});
 
 describe("turn end", () => {
   afterAll(() => rmSync(join(repo, "new.ts"), { force: true }));

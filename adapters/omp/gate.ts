@@ -2,7 +2,8 @@ import { posix } from "node:path";
 import type { ExtensionAPI, ToolCallEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { gate, GateUnavailable, git, repositoryRoot, siteName, unverifiedEdits, type Site } from "../core/src/gate.ts";
 import { plannedActions } from "./actions.ts";
-import { readScript, Refusal, selfBypass, type Check } from "./git-commands.ts";
+import { EvalGate } from "./eval-gate.ts";
+import { readScript, Refusal, type Check } from "./git-commands.ts";
 import { into } from "./place.ts";
 import { reminderMessage } from "./reminder.ts";
 
@@ -10,22 +11,48 @@ type Call = Pick<ToolCallEvent, "toolName" | "input">;
 
 const fileTools = new Set(["edit", "write", "ast_edit"]);
 
+class Session {
+  readonly drafts = new EvalGate();
+  readonly worked = new Map<string, Site>();
+
+  record(sites: Site[]) {
+    for (const site of sites) {
+      this.worked.set(siteName(site), site);
+      this.drafts.remember(site);
+    }
+  }
+}
+
+function sessionLookup() {
+  const sessions = new Map<string, Session>();
+
+  return (id: string) => {
+    const known = sessions.get(id);
+    if (known) return known;
+
+    const state = new Session();
+    sessions.set(id, state);
+    return state;
+  };
+}
+
 /** Blocks unproved commits and pushes. Works without a House session, because the CLI is the authority. */
 export function registerGate(pi: ExtensionAPI) {
-  // Only work from this turn can trigger a warning.
-  const worked = new Map<string, Site>();
+  const session = sessionLookup();
   const pending = new Map<string, string>();
   let problem = "";
 
   pi.on("tool_call", async (event, ctx) => {
-    const reason = await refusal(event, ctx.cwd);
+    const drafts = event.toolName === "eval" ? session(ctx.sessionManager.getSessionId()).drafts : undefined;
+    const reason = await refusal(event, ctx.cwd, drafts);
 
     return reason ? { block: true, reason } : undefined;
   });
 
   pi.on("tool_result", (event, ctx) => {
     if (event.isError) return;
-    for (const site of workedSites(event, ctx.cwd)) worked.set(siteName(site), site);
+
+    session(ctx.sessionManager.getSessionId()).record(workedSites(event, ctx.cwd));
   });
 
   pi.on("agent_end", async (event, ctx) => {
@@ -33,6 +60,8 @@ export function registerGate(pi: ExtensionAPI) {
 
     // OMP can switch sessions during the check.
     const id = ctx.sessionManager.getSessionId();
+    const { worked } = session(id);
+
     const sites = [...worked.values()];
     worked.clear();
 
@@ -80,11 +109,11 @@ function workedSites(event: Call, cwd: string): Site[] {
 }
 
 /** Why the call must not run, or nothing. */
-export async function refusal(event: Call, cwd: string): Promise<string | undefined> {
+export async function refusal(event: Call, cwd: string, drafts?: EvalGate): Promise<string | undefined> {
   const { command, code } = event.input as Record<string, unknown>;
 
   try {
-    if (event.toolName === "eval" && typeof code === "string") refuseEvalBypass(code);
+    if (event.toolName === "eval" && typeof code === "string") return await (drafts ?? new EvalGate()).check(code, cwd);
     if (event.toolName !== "bash" || typeof command !== "string") return;
 
     const cards = await Promise.all(readScript(command, cwd).checks.map(failure));
@@ -93,13 +122,6 @@ export async function refusal(event: Call, cwd: string): Promise<string | undefi
   } catch (error) {
     if (error instanceof Refusal || error instanceof GateUnavailable) return error.message;
     throw error;
-  }
-}
-
-/** Eval commands reach Git without a bash call. Its hook still checks them, unless the code turns that off. */
-function refuseEvalBypass(code: string) {
-  if (/ATHANOR_GATE_BYPASS["'`]?\]?\s*(?:=(?!=)|[:,])|\bgit\b.*\b(?:commit|push)\b.*--no-veri/.test(code)) {
-    throw new Refusal(selfBypass);
   }
 }
 
@@ -134,9 +156,11 @@ async function customPush(site: Site, implicit: boolean): Promise<string | undef
   if (code) throw new GateUnavailable("Athanor gate unavailable: cannot read push settings.");
 
   const extra = /^(?:remote\..*\.mirror|push\.followtags)(?:\s|$)/i;
+
   if (stdout.split("\n").some(line => extra.test(line) && !/ (?:false|no|off|0)?$/i.test(line))) {
     return "Athanor blocked this call: mirror or follow-tags settings can publish refs other than HEAD.";
   }
+
   if (implicit && /^(remote\..*\.push |push\.default matching$)/im.test(stdout)) {
     return "Athanor blocked this call: custom push defaults can publish other refs. Push an explicit HEAD refspec.";
   }

@@ -20,6 +20,13 @@ the exact implementation record.
 
 ## [Unreleased]
 
+## [0.8.0-rc.12] — 2026-12-29
+
+### Fixed
+- **Per-item Recall dedup & drawer-boundary Anamnesis wake (`#144`):** OMP now deduplicates unchanged Recall/canon entries per visible compaction/reset epoch without mutating saved history, and Anamnesis `wake` reads stop at whole drawer boundaries within an exact 8 KiB correlated JSON envelope while reporting `omitted_drawers` and `omitted_unverifiable`.
+- **Hallway `reply_to` and linked Knock acknowledgement (`#142`):** `hallway_post` accepts `reply_to` and `hallway_knock_create` accepts `message_sequence` (delivering the linked letter on `claim` and acknowledging it on `settle_completed`), clearing answered letters from `hallway_inbox` and unread `hallway_read` without hiding older or newer unread letters. Existing PostgreSQL Houses should apply idempotent `crates/origami/sql/install.sql` before restarting `athanor-host`.
+- **Proof gate noise on vanished temp worktrees:** `watchedRoot` now skips removed temporary worktrees/subdirectories and `git worktree`/`git clone` admin commands no longer flag untouched parent checkouts at `agent_end`.
+
 ## [0.8.0-rc.11] — 2026-12-28
 
 ### Fixed

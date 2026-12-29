@@ -776,6 +776,8 @@ dependencies = [
  "orihon-pickup",
  "presence",
  "protocol",
+ "serde",
+ "serde_json",
  "sqlx",
 ]
 

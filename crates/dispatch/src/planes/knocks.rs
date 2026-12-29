@@ -8,7 +8,7 @@ use hearth_ids::UuidLower;
 use origami::{Room, hallways};
 use protocol::{
     Failure, FailureClass,
-    commands::hallway::{HallwayKnockCreate, HallwayKnockStep},
+    commands::hallway::{HallwayKnockCreate, HallwayKnockStep, KnockLetter},
 };
 
 pub(super) async fn create(
@@ -32,9 +32,12 @@ pub(super) async fn advance(house: &PgHouse, room: &Room<'_>, command: &HallwayK
     let result = step(house, room, command, &mut changes).await;
     house.record(&changes).await?;
 
+    let (status, letter) = result?;
+
     Ok(Response::HallwayKnockStep {
         knock_id: command.knock_id,
-        status: result?,
+        status,
+        letter,
     })
 }
 
@@ -43,10 +46,10 @@ async fn step(
     room: &Room<'_>,
     command: &HallwayKnockStep,
     changes: &mut Vec<Transition>,
-) -> Result<HallwayKnockStatus, Failure> {
+) -> Result<(HallwayKnockStatus, Option<KnockLetter>), Failure> {
     let id = command.knock_id;
     let mut held = house.claims.knocks.lock().await;
-    let change = match command.event {
+    let (change, letter) = match command.event {
         KnockEvent::Claim => {
             let delivery = hallways::claim_knock(room, Some(id), changes)
                 .await
@@ -55,7 +58,14 @@ async fn step(
             let now = Utc::now();
             held.retain(|_, (_, expiry)| *expiry > now);
             held.insert(id, (delivery.claim_token, delivery.expires_at));
-            delivery.transition
+            let letter = delivery.letter.map(|m| KnockLetter {
+                sequence: m.sequence,
+                hallway: m.hallway,
+                from_room: m.from_room,
+                thread: m.thread,
+                body: m.body,
+            });
+            (delivery.transition, letter)
         }
         KnockEvent::Expire => {
             return Err(refuse(
@@ -74,13 +84,13 @@ async fn step(
                 held.remove(&id);
             }
 
-            change
+            (change, None)
         }
     };
     let status = HallwayKnockStatus::parse(change.to);
     changes.push(change);
 
-    status.ok_or_else(invalid_state)
+    Ok((status.ok_or_else(invalid_state)?, letter))
 }
 
 fn not_held() -> Failure {

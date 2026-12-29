@@ -1,3 +1,4 @@
+import { proveHallwayReceipts } from "./hallway-receipts.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { parseTool } from "../src/catalog.ts";
 import { HostClient } from "../src/client.ts";
@@ -280,12 +281,7 @@ describe.if(mode === "postgres")("a Postgres House", () => {
         expect((await inbox())?.unread).toBe(0);
 
         expect(await ask(study, "hallway_knock_policy")).toMatchObject({ from_room: "garden", allow: true });
-        const knock = await garden.request(parseTool("hallway_knock_create", { target_room: "study", prompt: "Look up.", ttl_secs: 60 }));
-
-        if (knock.type !== "hallway_knock_create") throw new Error("Knock was not created");
-
-        const { knocks } = await ask(study, "hallway_inbox");
-        expect(knocks).toMatchObject([{ knock_id: knock.knock_id, from_room: "garden" }]);
+        await proveHallwayReceipts(garden, study, hallway);
     });
 
     test("a lesson changes and disappears only under its current title", async () => {

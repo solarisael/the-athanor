@@ -22,10 +22,10 @@ const definitions = [
             summary: text(16_384), scope: visibilityScope, supersedes: positiveId.nullish(),
         })),
 
-    tool("hallway_post", "Post a Hallway message, optionally in a thread.", shared,
-        { type: "hallway_post" }, z.strictObject({ hallway: slug, body: text(16_384), thread: slug.nullish() })),
-    tool("hallway_knock_create", "Request a turn in another room before the knock expires.", shared,
-        { type: "hallway_knock_create" }, z.strictObject({ target_room: room, prompt: text(8_192), ttl_secs: z.uint32().positive() })),
+    tool("hallway_post", "Post a Hallway message. Set reply_to to acknowledge exactly that sequence in this Hallway.", shared,
+        { type: "hallway_post" }, z.strictObject({ hallway: slug, body: text(16_384), thread: slug.nullish(), reply_to: positiveId.nullish() })),
+    tool("hallway_knock_create", "Request a turn. Link your shared letter by message_sequence to deliver it on claim and acknowledge it on completion.", shared,
+        { type: "hallway_knock_create" }, z.strictObject({ target_room: room, prompt: text(8_192), ttl_secs: z.uint32().positive(), message_sequence: positiveId.nullish() })),
     tool("hallway_knock_step", "Claim, settle or expire a Hallway knock.", shared,
         { type: "hallway_knock_step" }, z.strictObject({
             knock_id: uuid, event: z.enum(["claim", "settle_started", "settle_completed", "settle_failed", "expire"]),

@@ -18,8 +18,8 @@ export function promptQuery(prompt: string, token: string) {
   return text.match(/^.{0,512}/su)?.[0];
 }
 
-export function contextMessage(content: string) {
-  return { message: { customType: "athanor.context", content, display: false } };
+export function contextMessage(content: string, epoch: string) {
+  return { message: { customType: "athanor.context", content, display: false, details: epoch } };
 }
 
 export function showStatus(ctx: ExtensionContext, panel: PanelState<string>) {

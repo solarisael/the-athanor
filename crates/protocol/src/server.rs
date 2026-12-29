@@ -150,6 +150,8 @@ pub enum ServerResponse {
     HallwayKnockStep {
         knock_id: UuidLower,
         status: HallwayKnockStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter: Option<crate::commands::hallway::KnockLetter>,
     },
     Docket {
         quest_id: i64,

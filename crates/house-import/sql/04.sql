@@ -127,9 +127,9 @@ INSERT INTO import_archive(rel,doc,reason)
 SELECT 'hallway_knocks',doc,'invalid lifetime or missing matching authored, addressed prompt'
 FROM import_knocks WHERE expires_at<=created_at OR prompt IS NULL;
 
-INSERT INTO hallway_knocks(knock_id,from_room,to_room,prompt,created_at,expires_at,updated_at)
+INSERT INTO hallway_knocks(knock_id,from_room,to_room,prompt,created_at,expires_at,updated_at,message_sequence)
 SELECT knock_id,pg_temp.import_room(doc->>'from_room'),pg_temp.import_room(doc->>'recipient_room'),
-       prompt,created_at,expires_at,created_at
+       prompt,created_at,expires_at,created_at,(doc->>'message_id')::bigint
 FROM import_knocks WHERE expires_at>created_at AND prompt IS NOT NULL;
 
 -- A legacy session is not a v1 bearer capability. Fence it with a fresh,

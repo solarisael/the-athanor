@@ -1,20 +1,24 @@
 use anamnesis::{Error, Notes};
 use dispatch_context::{Context, inactive_spirit, refuse, sql, storage};
-use hearth_ids::{CommonsOrRoomKey, NonEmptyText, PositiveId};
+use hearth_ids::{CommonsOrRoomKey, NonEmptyText};
 use presence::anamnesis as plan;
 use protocol::{
-    Failure, FailureClass,
+    CommandMeta, Failure, FailureClass, ServerEnvelope, ServerResponse,
     commands::continuity::{
         AnamnesisActivation as Activation, AnamnesisAppend, AnamnesisDrawer, AnamnesisEntry,
         AnamnesisEntryRep, AnamnesisFidelity as Fidelity, AnamnesisKind as Kind,
         AnamnesisMode as Mode, AnamnesisRep, AnamnesisWrite, Reply,
     },
 };
-use std::num::{NonZeroU16, NonZeroU32};
+use std::{
+    io,
+    num::{NonZeroU16, NonZeroU32},
+};
 
 use crate::{date, id};
 
 const DEFAULT_LIMIT: u32 = 10;
+const WAKE_BYTES: usize = 8 * 1024;
 
 pub(crate) async fn read(
     ctx: &Context<'_>,
@@ -39,18 +43,90 @@ pub(crate) async fn read(
         .await
         .map_err(failure)?;
 
+    page(&ctx.frame.meta, shelf, mode == plan::ReadMode::Wake)
+}
+
+// Measure escaped JSON, not source characters. Keep the ranked prefix: a
+// repetition, verification note or source path must never be cut off.
+fn page(meta: &CommandMeta, shelf: anamnesis::Shelf, wake: bool) -> Result<Reply, Failure> {
+    let mut omitted_drawers = usize::try_from(shelf.matching()).map_err(storage)?;
+    let mut omitted_unverifiable = usize::try_from(shelf.unverifiable_count).map_err(storage)?;
+
+    let mut entries = Vec::new();
+    let mut unverifiable = Vec::new();
+    let mut size = Bytes(0);
+
+    if wake {
+        let empty = Reply::AnamnesisRead {
+            entries: Vec::new(),
+            unverifiable: Vec::new(),
+            omitted_drawers,
+            omitted_unverifiable,
+        };
+        let frame = ServerEnvelope::response(meta, ServerResponse::Continuity(empty));
+        serde_json::to_writer(&mut size, &frame).map_err(storage)?;
+    }
+
+    for drawer in shelf.drawers {
+        let row = entry(drawer)?;
+        if wake && !size.admit(&row, entries.is_empty(), omitted_drawers)? {
+            break;
+        }
+        entries.push(row);
+        omitted_drawers -= 1;
+    }
+
+    for raw in shelf.unverifiable {
+        let warning = id(raw)?;
+        if !size.admit(&warning, unverifiable.is_empty(), omitted_unverifiable)? {
+            break;
+        }
+        unverifiable.push(warning);
+        omitted_unverifiable -= 1;
+    }
+
     Ok(Reply::AnamnesisRead {
-        entries: shelf
-            .drawers
-            .into_iter()
-            .map(entry)
-            .collect::<Result<_, _>>()?,
-        unverifiable: shelf
-            .unverifiable
-            .into_iter()
-            .map(id)
-            .collect::<Result<Vec<PositiveId>, _>>()?,
+        entries,
+        unverifiable,
+        omitted_drawers,
+        omitted_unverifiable,
     })
+}
+
+struct Bytes(usize);
+
+impl Bytes {
+    fn admit(
+        &mut self,
+        row: &impl serde::Serialize,
+        first: bool,
+        omitted: usize,
+    ) -> Result<bool, Failure> {
+        let mut next = Self(self.0 + usize::from(!first));
+        serde_json::to_writer(&mut next, row).map_err(storage)?;
+
+        // The count loses a digit at 10 -> 9, 100 -> 99, etc.
+        if omitted.ilog10() > (omitted - 1).max(1).ilog10() {
+            next.0 -= 1;
+        }
+        if next.0 > WAKE_BYTES {
+            return Ok(false);
+        }
+
+        *self = next;
+        Ok(true)
+    }
+}
+
+impl io::Write for Bytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) async fn write(ctx: &Context<'_>, write: &AnamnesisWrite) -> Result<Reply, Failure> {

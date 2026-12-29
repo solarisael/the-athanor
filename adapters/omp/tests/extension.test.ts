@@ -425,3 +425,52 @@ test("OMP runs the House hooks and dispatches catalog tools after a rejected cal
 
   await expect(invoke("recall", { query: "lighthouse" })).rejects.toThrow("not active");
 });
+
+test("the provider sees each recalled item once until OMP compacts, even with a retained tail", async () => {
+  const { runner, auth, session, invoke } = await open(SANDBOX_DIR!);
+  const query = "windlassbeacon";
+  const first = "windlassbeacon bronze vane marks the northern pier.";
+  const second = "windlassbeacon canvas flags mark the winter berth.";
+  const remember = (body: string) => invoke("remember", {
+    scope: { scope: "private" }, kind: "memory", title: `${query} ${body.split(" ")[1]}`, body,
+  });
+  let clock = Date.now();
+  async function turn(prompt = query) {
+    const prepared = await runner.emitBeforeAgentStart(prompt, undefined, []);
+    const id = session.appendMessage({ role: "user", content: prompt, timestamp: ++clock });
+    let original: string | undefined;
+    for (const row of prepared?.messages ?? []) {
+      if (typeof row === "string" || row.customType !== "athanor.context") continue;
+      if (typeof row.content !== "string") throw new Error("Missing prepared text");
+      original = row.content;
+      session.appendCustomMessageEntry(row.customType, row.content, row.display, row.details, "user", ++clock);
+    }
+    const history = session.buildSessionContext().messages;
+    const visible = await runner.emitContext(history);
+    const latest = visible.findLast(row => row.role === "custom" && row.customType === "athanor.context");
+    if (latest?.role !== "custom") throw new Error("Missing provider context");
+    if (!original) throw new Error("Missing new prepared context");
+    return { id, content: latest.content, original };
+  }
+
+  try {
+    await runner.emit({ type: "session_start" });
+    await remember(first);
+    const initial = await turn();
+    expect(initial.content).toContain(first);
+    await remember(second);
+    const shifted = await turn();
+    expect(shifted.content).toContain(second);
+    expect(shifted.original).toContain(first);
+    expect(shifted.content).not.toContain(first);
+    session.appendCompaction("Earlier work", undefined, initial.id, 500);
+    const restored = await turn();
+    expect(restored.content).toContain(first);
+    expect(restored.content).toContain(second);
+    const unrelated = await turn("quartzite");
+    expect(unrelated.original).toContain('): "quartzite"');
+  } finally {
+    await runner.emit({ type: "session_shutdown" });
+    auth.close();
+  }
+});

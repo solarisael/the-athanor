@@ -160,7 +160,8 @@ async fn hallway_membership_and_knock_holder_are_independent(pool: PgPool) -> Re
         west.execute(&complete).await?,
         Reply::HallwayKnockStep {
             knock_id,
-            status: HallwayKnockStatus::Completed
+            status: HallwayKnockStatus::Completed,
+            letter: None
         }
     );
     assert!(west.execute(&complete).await.is_err());

@@ -26,6 +26,7 @@ pub async fn post(room: &Room<'_>, request_id: UuidLower, post: &HallwayPost) ->
     let sender = room.key.as_str();
     let thread = post.thread.as_ref().map(Slug::as_str);
     let body = post.body.as_str();
+    let reply_to = post.reply_to.map(|id| id.get());
     let id = request_id.into_inner();
 
     // Serialize sequence allocation through commit so a reader's cursor cannot skip a late commit.
@@ -41,30 +42,36 @@ pub async fn post(room: &Room<'_>, request_id: UuidLower, post: &HallwayPost) ->
     .context("hallway membership required")?;
 
     sqlx::query(
-        "INSERT INTO hallway_messages (hallway, from_room, request_id, thread, body)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (from_room, request_id) DO NOTHING",
+        "INSERT INTO hallway_messages (hallway, from_room, request_id, thread, body, reply_to)
+         SELECT $1,$2,$3,$4,$5,$6::bigint
+         WHERE $6 IS NULL OR EXISTS (SELECT FROM hallway_messages
+             WHERE sequence=$6 AND hallway=$1)
+         ON CONFLICT (from_room, request_id) DO NOTHING",
     )
     .bind(hallway)
     .bind(sender)
     .bind(id)
     .bind(thread)
     .bind(body)
+    .bind(reply_to)
     .execute(&mut *tx)
     .await?;
 
     let message = sqlx::query_as(
         "SELECT sequence, hallway, from_room, thread, body FROM hallway_messages
          WHERE hallway=$1 AND from_room=$2 AND request_id=$3
-           AND thread IS NOT DISTINCT FROM $4 AND body=$5",
+           AND thread IS NOT DISTINCT FROM $4 AND body=$5 AND reply_to IS NOT DISTINCT FROM $6",
     )
     .bind(hallway)
     .bind(sender)
     .bind(id)
     .bind(thread)
     .bind(body)
+    .bind(reply_to)
     .fetch_optional(&mut *tx)
     .await?
     .context("hallway post retry identity conflicts")?;
+
     tx.commit().await?;
     Ok(message)
 }
@@ -96,13 +103,19 @@ pub async fn create_knock(
     let target = command.target_room.as_str();
     let prompt = command.prompt.as_str();
     let ttl = i64::from(command.ttl_secs.get());
+    let sequence = command.message_sequence.map(|id| id.get());
 
     // Lock both rooms and the grant before starting the TTL or looking up a retry.
     require_admission(&mut tx, sender, target).await?;
+
+    if let Some(seq) = sequence {
+        require_shared_letter(&mut tx, seq, sender, target).await?;
+    }
+
     let inserted = sqlx::query(
-        "INSERT INTO hallway_knocks (knock_id, from_room, to_room, prompt, created_at, expires_at)
+        "INSERT INTO hallway_knocks (knock_id, from_room, to_room, prompt, created_at, expires_at, message_sequence)
          VALUES ($1,$2,$3,$4,statement_timestamp(),
-                 statement_timestamp() + $5::bigint * interval '1 second')
+                 statement_timestamp() + $5::bigint * interval '1 second', $6)
          ON CONFLICT (knock_id) DO NOTHING",
     )
     .bind(id.into_inner())
@@ -110,25 +123,49 @@ pub async fn create_knock(
     .bind(target)
     .bind(prompt)
     .bind(ttl)
+    .bind(sequence)
     .execute(&mut *tx)
     .await?;
 
     if inserted.rows_affected() == 0 {
         sqlx::query(
             "SELECT 1 FROM hallway_knocks WHERE knock_id=$1 AND from_room=$2 AND to_room=$3
-               AND prompt=$4 AND expires_at=created_at + $5::bigint * interval '1 second'",
+               AND message_sequence IS NOT DISTINCT FROM $6 AND prompt=$4
+               AND expires_at=created_at + $5::bigint * interval '1 second'",
         )
         .bind(id.into_inner())
         .bind(sender)
         .bind(target)
         .bind(prompt)
         .bind(ttl)
+        .bind(sequence)
         .fetch_optional(&mut *tx)
         .await?
         .context("knock retry identity conflicts")?;
     }
+
     tx.commit().await?;
     Ok(id)
+}
+
+async fn require_shared_letter(
+    tx: &mut sqlx::PgConnection,
+    sequence: i64,
+    sender: &str,
+    target: &str,
+) -> Result<()> {
+    sqlx::query(
+        "SELECT 1 FROM hallway_messages m JOIN hallway_members recipient USING (hallway)
+         WHERE m.sequence=$1 AND m.from_room=$2 AND recipient.room=$3 FOR SHARE OF recipient",
+    )
+    .bind(sequence)
+    .bind(sender)
+    .bind(target)
+    .fetch_optional(tx)
+    .await?
+    .context("knock requires a shared letter by the sender")?;
+
+    Ok(())
 }
 
 /// An unsettled claim can be recovered after 30 seconds. A started Knock is never redelivered.
@@ -137,9 +174,28 @@ pub struct Delivery {
     pub knock_id: UuidLower,
     pub from_room: String,
     pub prompt: String,
+    pub letter: Option<Message>,
     pub expires_at: DateTime<Utc>,
     pub claim_token: UuidLower,
     pub transition: Transition,
+}
+
+async fn linked_letter(
+    tx: &mut sqlx::PgConnection,
+    sequence: i64,
+    recipient: &str,
+    sender: &str,
+) -> Result<Message> {
+    Ok(sqlx::query_as(
+        "SELECT m.sequence,m.hallway,m.from_room,m.thread,m.body FROM hallway_messages m
+         JOIN hallway_members recipient USING (hallway)
+         WHERE m.sequence=$1 AND recipient.room=$2 AND m.from_room=$3 FOR SHARE OF recipient",
+    )
+    .bind(sequence)
+    .bind(recipient)
+    .bind(sender)
+    .fetch_one(tx)
+    .await?)
 }
 
 /// Poll the authenticated recipient's queue, optionally for a specific Knock.
@@ -150,8 +206,8 @@ pub async fn claim_knock(
 ) -> Result<Option<Delivery>> {
     swept.extend(expire_overdue(room.pool).await?);
     let mut tx = room.pool.begin().await?;
-    let candidate = sqlx::query_as::<_, (Uuid, String, String, String, DateTime<Utc>)>(
-        "SELECT k.knock_id,k.status,k.from_room,k.prompt,k.expires_at FROM hallway_knocks k
+    let candidate = sqlx::query_as::<_, (Uuid, String, String, String, DateTime<Utc>, Option<i64>)>(
+        "SELECT k.knock_id,k.status,k.from_room,k.prompt,k.expires_at,k.message_sequence FROM hallway_knocks k
          JOIN active_hallway_knock_admission a USING (to_room, from_room)
          WHERE k.to_room=$1 AND ($2::uuid IS NULL OR k.knock_id=$2)
            AND k.expires_at>clock_timestamp()
@@ -165,7 +221,7 @@ pub async fn claim_knock(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((id, status, from_room, prompt, expires_at)) = candidate else {
+    let Some((id, status, from_room, prompt, expires_at, sequence)) = candidate else {
         return Ok(None);
     };
 
@@ -180,7 +236,13 @@ pub async fn claim_knock(
     .fetch_optional(&mut *tx)
     .await?
     .context("knock expired before claim")?;
+
+    let letter = match sequence {
+        Some(seq) => Some(linked_letter(&mut tx, seq, room.key.as_str(), &from_room).await?),
+        None => None,
+    };
     let delivery = Delivery {
+        letter,
         knock_id: UuidLower::parse(&id.to_string())?,
         from_room,
         prompt,

@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "continuity/cabinet_budget.rs"]
+mod cabinet_budget;
+
 async fn setup(pool: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("../../../substrate/schema_v1.sql"))
         .execute(pool)
@@ -296,6 +299,7 @@ async fn cabinet_round_trips_drawers_and_repetitions(pool: PgPool) -> Result<()>
         let Reply::AnamnesisRead {
             entries,
             unverifiable,
+            ..
         } = ask(&north, read.clone()).await?
         else {
             bail!("missing counsel");

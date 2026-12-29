@@ -112,6 +112,7 @@ function continuity<Tag extends z.ZodRawShape>(tag: Tag) {
   return z.discriminatedUnion("action", [
     z.strictObject({
       ...tag, type, action: z.literal("anamnesis_read"), entries: anamnesisEntry.array(), unverifiable: positiveId.array(),
+      omitted_drawers: count.default(0), omitted_unverifiable: count.default(0),
     }),
     z.strictObject({
       ...tag, type, action: z.literal("anamnesis_write"), drawer_id: positiveId, title: z.string(),

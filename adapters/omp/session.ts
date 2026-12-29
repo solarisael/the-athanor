@@ -107,7 +107,10 @@ export class Session {
       if (first) this.opened = id;
       this.context = { state: "Live", value: this.config.room };
 
-      if (reply.text) return contextMessage(reply.text);
+      if (reply.text) {
+        const reset = ctx.sessionManager.getBranch().findLast(entry => entry.type === "compaction" || entry.type === "reset_boundary");
+        return contextMessage(reply.text, JSON.stringify([this.config.room, execution(ctx), reset?.id]));
+      }
     } catch (error) {
       this.context = { state: "Failed", reason: "Context unavailable" };
       throw error;

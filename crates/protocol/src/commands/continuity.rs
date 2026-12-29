@@ -147,6 +147,12 @@ pub enum Reply {
         entries: Vec<AnamnesisEntry>,
         /// Wake cycles withheld because they carry no verification note.
         unverifiable: Vec<PositiveId>,
+        /// Matching drawers outside the row or wake byte limit.
+        #[serde(default)]
+        omitted_drawers: usize,
+        /// Verification warnings outside the same limits, not eligible drawers.
+        #[serde(default)]
+        omitted_unverifiable: usize,
     },
     AnamnesisWrite {
         drawer_id: PositiveId,

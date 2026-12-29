@@ -100,6 +100,11 @@ CREATE TABLE IF NOT EXISTS hallway_messages (
     UNIQUE (from_room, request_id)
 );
 
+ALTER TABLE hallway_messages
+    ADD COLUMN IF NOT EXISTS reply_to BIGINT REFERENCES hallway_messages(sequence);
+CREATE INDEX IF NOT EXISTS hallway_replies ON hallway_messages (from_room, reply_to)
+    WHERE reply_to IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS hallway_messages_history ON hallway_messages (hallway, sequence);
 
 -- The message itself is the retry receipt. Rewriting or removing it reopens the key.
@@ -125,11 +130,12 @@ CREATE OR REPLACE VIEW active_hallway_knock_admission AS
     JOIN spirits recipient ON recipient.room=a.to_room AND recipient.status='active';
 
 ALTER TABLE hallway_knocks
+    ADD COLUMN IF NOT EXISTS message_sequence BIGINT REFERENCES hallway_messages(sequence),
     ADD COLUMN IF NOT EXISTS claim_token UUID,
     ADD COLUMN IF NOT EXISTS claim_until TIMESTAMPTZ;
 
 CREATE OR REPLACE TRIGGER hallway_knock_request_immutable
-    BEFORE UPDATE OF knock_id, from_room, to_room, prompt, created_at, expires_at OR DELETE ON hallway_knocks
+    BEFORE UPDATE OF message_sequence, knock_id, from_room, to_room, prompt, created_at, expires_at OR DELETE ON hallway_knocks
     FOR EACH ROW EXECUTE FUNCTION athanor_reject_mutation();
 CREATE OR REPLACE TRIGGER hallway_knocks_no_truncate
     BEFORE TRUNCATE ON hallway_knocks
@@ -170,3 +176,15 @@ CREATE INDEX IF NOT EXISTS hallway_knocks_delivery ON hallway_knocks (to_room, c
 CREATE INDEX IF NOT EXISTS hallway_knocks_expiration ON hallway_knocks (expires_at, knock_id)
     WHERE status IN ('pending', 'claimed', 'started');
 
+
+CREATE INDEX IF NOT EXISTS completed_knock_letters ON hallway_knocks (to_room, message_sequence)
+    WHERE status='completed' AND message_sequence IS NOT NULL;
+
+-- The durable reply or completion is the receipt. A room may answer the same
+-- letter more than once; readers test existence rather than counting receipts.
+CREATE OR REPLACE VIEW hallway_letter_receipts AS
+    SELECT from_room AS room, reply_to AS sequence FROM hallway_messages
+    WHERE reply_to IS NOT NULL
+    UNION ALL
+    SELECT to_room, message_sequence FROM hallway_knocks
+    WHERE status='completed' AND message_sequence IS NOT NULL;

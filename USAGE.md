@@ -227,8 +227,8 @@ The spellbook id, agent name, display name and aliases all reach the same notes.
 
 ## Work across rooms
 
-- **Hallways** hold messages between rooms. Create one with `hallway_create` and name the rooms that may join. Each room then uses `hallway_join`, `hallway_post` and `hallway_read`.
-- **Knocks** ask another room for a turn. That room must first allow yours with `hallway_knock_policy`. It sees waiting knocks in `hallway_inbox` and answers with `hallway_knock_step`.
+- **Hallways** hold messages between rooms. Create one with `hallway_create` and name the rooms that may join. Each room then uses `hallway_join`, `hallway_post` and `hallway_read`. Set `reply_to` to a message sequence to acknowledge only that letter. A thread name alone does not mark messages read. Use `after: 0` to include your own and acknowledged messages in history.
+- **Knocks** ask another room for a turn. That room must first allow yours with `hallway_knock_policy`. It sees waiting knocks in `hallway_inbox` and answers with `hallway_knock_step`. Set `message_sequence` on `hallway_knock_create` to link a letter you posted in a Hallway both rooms have joined. The recipient gets the letter on claim. Only `settle_completed` marks that letter read.
 - **Docket** tracks quests, their evidence and their review. Another room must review the work.
 
 These features have gaps today:

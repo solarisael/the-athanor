@@ -120,11 +120,13 @@ fn client_command_samples_round_trip_through_serde_json() {
             supersedes: None,
         }),
         ClientCommand::HallwayPost(HallwayPost {
+            reply_to: None,
             hallway: Slug::parse("family-hallway").unwrap(),
             body: NonEmptyText::parse("hello").unwrap(),
             thread: None,
         }),
         ClientCommand::HallwayKnockCreate(HallwayKnockCreate {
+            message_sequence: None,
             target_room: RoomKey::parse("kodo").unwrap(),
             prompt: NonEmptyText::parse("wake up").unwrap(),
             ttl_secs: NonZeroU32::new(60).unwrap(),
@@ -354,7 +356,10 @@ fn failure_redacts_wrapped_and_multiline_secrets_and_enforces_retryable() {
         ("https://api.example.com/v1?api_key=qsecret9", "qsecret9"),
     ] {
         let out = redact_secrets(&format!("start {raw} end"));
-        assert!(out.starts_with("start ") && out.ends_with(" end"), "lost context: {out}");
+        assert!(
+            out.starts_with("start ") && out.ends_with(" end"),
+            "lost context: {out}"
+        );
         assert!(
             !out.contains(must_hide),
             "leaked {must_hide} from `{raw}` -> `{out}`"

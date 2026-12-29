@@ -164,6 +164,8 @@ pub async fn read(room: &Room<'_>, request: &HallwayRead) -> Result<Page, Error>
            ON p.hallway=m.hallway AND p.room=$2 AND p.thread=coalesce(m.thread,'')
          WHERE m.hallway=$1 AND ($3::text IS NULL OR m.thread=$3)
            AND m.sequence > coalesce($4::bigint, p.sequence, 0)
+           AND ($4 IS NOT NULL OR (m.from_room<>$2 AND NOT EXISTS (
+               SELECT FROM hallway_letter_receipts r WHERE r.room=$2 AND r.sequence=m.sequence)))
          ORDER BY m.sequence LIMIT $5",
     )
     .bind(hallway)
@@ -226,7 +228,9 @@ pub async fn inbox(room: &Room<'_>) -> Result<Vec<Summary>, Error> {
     let summaries = sqlx::query_as(
         "SELECT h.hallway, h.joined,
                 count(m.sequence) FILTER
-                  (WHERE m.from_room<>$1 AND m.sequence>coalesce(p.sequence,0)) AS unread,
+                  (WHERE m.from_room<>$1 AND m.sequence>coalesce(p.sequence,0)
+                   AND NOT EXISTS (SELECT FROM hallway_letter_receipts r
+                                   WHERE r.room=$1 AND r.sequence=m.sequence)) AS unread,
                 max(m.sequence) AS latest_sequence
          FROM (SELECT hallway, bool_or(joined) AS joined FROM (
                  SELECT hallway, true AS joined FROM hallway_members WHERE room=$1

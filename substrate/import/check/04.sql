@@ -39,6 +39,7 @@ BEGIN
         JOIN hallway_knocks k ON k.knock_id=('40000000-0000-4000-8000-00000000'||expected.id)::uuid
         WHERE m.hallway='crossing' AND m.thread='night-watch' AND m.from_room='study'
           AND k.from_room=m.from_room AND k.to_room='garden' AND k.prompt=m.body AND k.status=expected.state
+          AND k.message_sequence=m.sequence
           AND k.created_at='2026-03-01 06:00Z' AND k.expires_at='2026-03-01 06:02Z'
           AND (k.claim_token IS NULL)=(expected.state='expired')
           AND k.claim_until IS NOT DISTINCT FROM CASE WHEN expected.state<>'expired' THEN '2026-03-01 06:00:30Z'::timestamptz END

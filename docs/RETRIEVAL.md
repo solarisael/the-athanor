@@ -70,6 +70,8 @@ If the endpoint fails, Recall falls back to words and `remember` still saves the
 | MCP | When the client calls `prepare_context` | `max_bytes` |
 
 The main agent's context holds up to five Recall hits and up to four excerpts from the Orihon archive. OMP searches with the first 512 characters of the prompt. Short replies such as "ok" or "thanks" do not search. Call `recall` yourself when an answer depends on older facts.
++
++OMP sends each unchanged canon or memory entry once while it remains in the model's context. A different excerpt or a correction can appear again. After compaction or a session reset, OMP can send the entry again. This filter does not change manual tool results. Antigravity does not report which entries remain in context, so it can repeat entries.
 
 Pass `session_id` on each `prepare_context` call for [project continuity](LESSONS.md#select-a-project). `project` identifies the repository. `stage` selects a work step. With `familiar`, the Host returns lessons and the worker's own notes, never personal memories or past turns. `specialty` adds role guidance without changing the worker's identity.
 
@@ -177,7 +179,9 @@ The Anamnesis Cabinet keeps counsel from repeated experience. A pillar is a stan
 - `anamnesis` with `mode: "consult"` and a `query` searches this room's drawers and the commons.
 - `anamnesis_write` adds a drawer, or appends a repetition to a cycle in this room by its exact title.
 
-Reads return 10 drawers by default, each with its three newest repetitions. The Cabinet needs PostgreSQL.
+Reads return up to 10 drawers by default, each with its three newest repetitions. A wake reply fits in 8 KiB including the response envelope. It stops before the first drawer that would not fit, even if that is the first drawer. Use `consult` with a distinctive title to read a large drawer in full.
+
+`omitted_drawers` counts eligible matches left out by the row or byte limit. Wake cycles without a verification note are counted separately: `unverifiable` lists their IDs and `omitted_unverifiable` counts IDs that did not fit. The Cabinet needs PostgreSQL.
 
 ## When a search misses
 

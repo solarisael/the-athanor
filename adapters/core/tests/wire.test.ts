@@ -30,6 +30,15 @@ test("HTTP results and correlated WebSocket responses have distinct strict tags"
     ]) expect(serverEnvelope.safeParse(invalid).success).toBe(false);
 });
 
+test("Cabinet omissions survive a correlated wake read without accepting invalid counts", () => {
+    const reply: ServerResponse = { type: "continuity", action: "anamnesis_read", entries: [], unverifiable: [3],
+        omitted_drawers: 11, omitted_unverifiable: 2 };
+    const frame: ServerEnvelope = { ...correlated, body: { kind: "response", ...reply } };
+    expect(serverEnvelope.parse(frame)).toEqual(frame);
+    expect(serverResponse.safeParse({ ...reply, omitted_drawers: -1 }).success).toBe(false);
+    expect(serverResponse.safeParse({ ...reply, omitted_unverifiable: 1.5 }).success).toBe(false);
+});
+
 test("snapshots and deltas reject the same malformed recall hit", () => {
     const hit = { id: "notes/example.md", title: "Beacon", excerpt: "Light", score: 2.5 };
     const meta = { projection_id: "recall", sequence: 7, state_hash: "b".repeat(64) };

@@ -7,6 +7,8 @@ use sqlx::{PgConnection, PgPool, types::Json};
 /// `room` is `None` for a commons drawer.
 #[derive(Debug, sqlx::FromRow)]
 pub struct Drawer {
+    // Count matches in the same snapshot as the ranked rows, before LIMIT.
+    matching: i64,
     pub id: i64,
     pub room: Option<String>,
     pub kind: String,
@@ -42,10 +44,18 @@ pub struct Shelf {
     pub drawers: Vec<Drawer>,
     /// Wake cycles withheld because a blank verify note leaves nothing to check against.
     pub unverifiable: Vec<i64>,
+    pub unverifiable_count: i64,
+}
+
+impl Shelf {
+    /// The read limit is positive, so an empty page always means zero matches.
+    pub fn matching(&self) -> i64 {
+        self.drawers.first().map_or(0, |drawer| drawer.matching)
+    }
 }
 
 const COLUMNS: &str = "
-    id, room, kind, fidelity, activation, active, title, shape, peak, beginning,
+    count(*) OVER () AS matching, id, room, kind, fidelity, activation, active, title, shape, peak, beginning,
     ramp, counsel, verify_note, source_paths, canon_links, tags,
     (SELECT coalesce(jsonb_agg(to_jsonb(rep) ORDER BY occurred_on NULLS FIRST, rep_number), '[]')
      FROM (SELECT rep_number, occurred_on, how_it_went, portal_pull, lighter, source_path
@@ -67,6 +77,7 @@ pub async fn read(pool: &PgPool, actor: &Actor, request: &Read<'_>) -> Result<Sh
         (ReadMode::Consult, Some(query)) => Shelf {
             drawers: consult(&mut tx, actor, query, limit).await?,
             unverifiable: Vec::new(),
+            unverifiable_count: 0,
         },
         _ => wake(&mut tx, actor, limit).await?,
     };
@@ -89,8 +100,8 @@ async fn wake(db: &mut PgConnection, actor: &Actor, limit: i64) -> Result<Shelf,
         .fetch_all(&mut *db)
         .await?;
 
-    let unverifiable = sqlx::query_scalar(
-        r"SELECT id FROM anamnesis
+    let withheld = sqlx::query_as::<_, (i64, i64)>(
+        r"SELECT id, count(*) OVER () FROM anamnesis
           WHERE (room = $1 OR room IS NULL) AND activation = 'wake'
             AND kind = 'cycle' AND active AND coalesce(verify_note, '') !~ '\S'
           ORDER BY updated_at DESC, id DESC
@@ -103,7 +114,8 @@ async fn wake(db: &mut PgConnection, actor: &Actor, limit: i64) -> Result<Shelf,
 
     Ok(Shelf {
         drawers,
-        unverifiable,
+        unverifiable_count: withheld.first().map_or(0, |row| row.1),
+        unverifiable: withheld.into_iter().map(|row| row.0).collect(),
     })
 }
 

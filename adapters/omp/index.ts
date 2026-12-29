@@ -7,6 +7,7 @@ import { registerCommands } from "./commands.ts";
 import { registerGate } from "./gate.ts";
 import { archiveTurn, chooseMode, foldContext, refreshFold, turnEntry } from "./orihon.ts";
 import { Pipeline, type Stage } from "./pipeline.ts";
+import { distinctPresence } from "./presence.ts";
 import { reminderMessage } from "./reminder.ts";
 import { execution, Session } from "./session.ts";
 import { discoverSkills, type SkillHints } from "./skills.ts";
@@ -125,6 +126,8 @@ export default function athanor(pi: ExtensionAPI) {
 
     const fold = session.currentFold(ctx);
     const folded = fold ? foldContext(messages, ctx.sessionManager.getBranch(), session.config.room, fold) : messages;
+    const visible = distinctPresence(folded);
+
     const missed = session.guards.get(execution(ctx))?.takeUndelivered();
     const prose = session.prose?.key === session.proseKey(ctx) ? session.prose : undefined;
 
@@ -135,9 +138,9 @@ export default function athanor(pi: ExtensionAPI) {
 
     const text = [missed, prose?.text].filter(Boolean).join("\n\n");
 
-    if (!text) return fold ? { messages: folded } : undefined;
+    if (!text) return visible === messages ? undefined : { messages: visible };
 
-    return { messages: [...folded, reminderMessage(text)] };
+    return { messages: [...visible, reminderMessage(text)] };
   });
 
   pi.on("before_agent_start", (event, ctx) => {

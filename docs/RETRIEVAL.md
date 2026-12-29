@@ -70,8 +70,8 @@ If the endpoint fails, Recall falls back to words and `remember` still saves the
 | MCP | When the client calls `prepare_context` | `max_bytes` |
 
 The main agent's context holds up to five Recall hits and up to four excerpts from the Orihon archive. OMP searches with the first 512 characters of the prompt. Short replies such as "ok" or "thanks" do not search. Call `recall` yourself when an answer depends on older facts.
-+
-+OMP sends each unchanged canon or memory entry once while it remains in the model's context. A different excerpt or a correction can appear again. After compaction or a session reset, OMP can send the entry again. This filter does not change manual tool results. Antigravity does not report which entries remain in context, so it can repeat entries.
+
+OMP sends each unchanged canon or memory entry once while it remains in the model's context. A different excerpt or a correction can appear again. After compaction or a session reset, OMP can send the entry again. This filter does not change manual tool results. Antigravity does not report which entries remain in context, so it can repeat entries.
 
 Pass `session_id` on each `prepare_context` call for [project continuity](LESSONS.md#select-a-project). `project` identifies the repository. `stage` selects a work step. With `familiar`, the Host returns lessons and the worker's own notes, never personal memories or past turns. `specialty` adds role guidance without changing the worker's identity.
 

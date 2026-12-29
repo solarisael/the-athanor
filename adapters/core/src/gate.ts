@@ -95,10 +95,19 @@ function roomState(directory: string): boolean {
   return false;
 }
 
+const missingDirectory = /(?:no such file or directory|can't cd to|cannot find the path)/i;
+
 /** The repository whose edits an agent answers for. */
 export async function watchedRoot(site: Site): Promise<Site | undefined> {
-  if (!site.host && roomState(site.directory)) return undefined;
-  const root = await repositoryRoot(site);
+  if (!site.host && (!existsSync(site.directory) || roomState(site.directory))) return undefined;
+
+  let root: Site | undefined;
+  try {
+    root = await repositoryRoot(site);
+  } catch (error) {
+    if (site.host && error instanceof GateUnavailable && missingDirectory.test(error.message)) return undefined;
+    throw error;
+  }
 
   if (!root || root.directory === dirname(root.directory)) return undefined;
 

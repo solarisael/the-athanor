@@ -463,4 +463,19 @@ describe("turn end", () => {
     await end();
     expect(notices).toEqual([expect.stringMatching(/gate unavailable/i)]);
   });
+
+  test("ignores vanished temp worktrees and non-editing git worktree commands", async () => {
+    const temp = join(plain, "vanished-wt");
+    git(repo, "worktree", "add", "-q", "--detach", temp);
+    answer(1, "red");
+    const { notices, end, emit } = session(plain);
+
+    await emit("tool_result", { toolName: "bash", input: { command: `git -C ${repo} worktree list` }, isError: false });
+    await emit("tool_result", { toolName: "write", input: { path: join(temp, "sub/a.ts") }, isError: false });
+    git(repo, "worktree", "remove", "--force", temp);
+
+    await end();
+    expect(notices).toEqual([]);
+    expect(asked()).toEqual([]);
+  });
 });

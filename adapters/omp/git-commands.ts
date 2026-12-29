@@ -126,7 +126,7 @@ class Walk {
     if (subcommand.dynamic || alias) throw new Refusal(unreadable);
 
     if (reading.has(subcommand.text)) return;
-    if (!["branch", "tag", "config"].includes(subcommand.text)) this.#visit(place);
+    if (!["branch", "tag", "config", "worktree", "clone"].includes(subcommand.text)) this.#visit(place);
 
     switch (subcommand.text) {
       case "commit":

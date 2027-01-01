@@ -3,7 +3,7 @@ import type { ToolCallEvent } from "@oh-my-pi/pi-coding-agent/extensibility/exte
 import { absolutePath, commandDirectory, namedPath } from "./project.ts";
 
 /** A file contact (possibly read-only) or the text a tool is about to run. */
-export type Action = { text: string } & (
+export type Action = { text: string; project?: string } & (
   /** The project search starts at the directory. A URL has none. */
   | { named: true; path: string; directory?: string }
   /** A command still runs in the session directory. An edit without a path has nothing to give. */
@@ -45,6 +45,9 @@ export function plannedActions(event: Pick<ToolCallEvent, "toolName" | "input">,
     default:
       if (/^(?:browser|playwright|mcp__playwright__)[a-z0-9_-]*$/.test(event.toolName) && event.toolName.length <= 64) {
         return [{ text: "", named: false, path: directoryPath(cwd) }];
+      }
+      if (/^mcp__blender_[a-z0-9_-]*$/.test(event.toolName) && event.toolName.length <= 64) {
+        return [blenderAction(input, cwd)];
       }
       return [];
   }
@@ -169,6 +172,22 @@ function patchSections(input: string): { path?: string; added: string[] }[] {
 
 function fieldsOf(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? { ...value } : {};
+}
+
+function blenderAction(input: Record<string, unknown>, cwd: string): Action {
+  const fields = fieldsOf(input);
+  const path = textOf(fields.filepath) || namedPath(fields) || directoryPath(cwd);
+  let text = textOf(fields.code) || textOf(fields.script);
+
+  if (!text && Object.keys(fields).length) {
+    try {
+      text = JSON.stringify(fields);
+    } catch {
+      text = "";
+    }
+  }
+
+  return { text, named: false, path, project: "blender" };
 }
 
 function textOf(value: unknown): string {

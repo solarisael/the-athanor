@@ -20,6 +20,9 @@ the exact implementation record.
 
 ## [Unreleased]
 
+### Added
+- **BlenderMCP lesson activation and stage mapping:** OMP TTSR now recognizes `mcp__blender_*` tool calls, auto-latches the `blender` project from cold rooms, forwards raw `code`/`script` or JSON arguments (with token redaction) to `lessons_evaluate`, and maps BlenderMCP tools to `start`, `build`, and `prove` stages in `lesson-triggers`.
+
 ## [0.8.0-rc.12] — 2026-12-29
 
 ### Fixed

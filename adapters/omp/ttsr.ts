@@ -185,7 +185,7 @@ export class LessonGuard {
   async #surfaces(actions: Action[], name: string, cwd: string, token: string) {
     const groups: ProjectSurfaces = [];
     for (const action of actions) {
-      const project = action.named ? await this.#projects.find(action.directory) : await this.#initialProject(cwd);
+      const project = action.project ?? (action.named ? await this.#projects.find(action.directory) : await this.#initialProject(cwd));
       this.#first = false;
       if (action.named) this.#lastPath = action.path;
 

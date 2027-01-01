@@ -304,3 +304,33 @@ test("a reminder falling back to its title rings once without match details", as
   expect(omp.notices[0].match(/Title 1/g)).toEqual(["Title 1"]);
   expect(omp.notices[0]).not.toContain("Matched:");
 });
+
+test("Blender MCP calls latch the blender project, forward code or JSON args, and redact the House token", async () => {
+  const omp = open([fires(), fires([1056, "remind"]), fires([1057, "remind"]), fires()]);
+
+  await omp.call("mcp__blender_scene", {});
+  await omp.call("mcp__blender_exec", { code: `view_transform = "AgX" # ${token}` });
+  await omp.call("mcp__blender_nodes", { material: "Hair", node: "ShaderNodeBsdfHairPrincipled" });
+  await omp.call("mcp__blender_file", { action: "open", filepath: "/srv/blender/sheep.blend" });
+
+  expect(omp.sent.map(({ project, surfaces }) => [project, surfaces])).toEqual([
+    ["blender", [{ surface: "tool", name: "mcp__blender_scene", path: `${room}/` }]],
+    ["blender", [{ surface: "tool", name: "mcp__blender_exec", path: `${room}/`, text: 'view_transform = "AgX" # [redacted]' }]],
+    ["blender", [{
+      surface: "tool",
+      name: "mcp__blender_nodes",
+      path: `${room}/`,
+      text: '{"material":"Hair","node":"ShaderNodeBsdfHairPrincipled"}',
+    }]],
+    ["blender", [{
+      surface: "tool",
+      name: "mcp__blender_file",
+      path: "/srv/blender/sheep.blend",
+      text: '{"action":"open","filepath":"/srv/blender/sheep.blend"}',
+    }]],
+  ]);
+  expect(omp.notices).toEqual([
+    expect.stringContaining("Title 1056 — Body 1056"),
+    expect.stringContaining("Title 1057 — Body 1057"),
+  ]);
+});

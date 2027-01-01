@@ -38,6 +38,18 @@ fn shell_stages(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn blender_stages(name: &str) -> &'static [&'static str] {
+    let tool = name
+        .strip_prefix("mcp__blender_")
+        .map(|rest| rest.strip_prefix('_').unwrap_or(rest))
+        .unwrap_or("");
+    match tool {
+        "scene" | "session" => &["start"],
+        "look" | "measure" | "render" | "inspect" => &["prove"],
+        _ => &["build"],
+    }
+}
+
 impl Surface<'_> {
     pub fn stage_keys(self) -> std::borrow::Cow<'static, [&'static str]> {
         use std::borrow::Cow::{Borrowed, Owned};
@@ -53,12 +65,40 @@ impl Surface<'_> {
             {
                 Borrowed(&["prove"])
             }
+            _ if name.starts_with("mcp__blender_") => Borrowed(blender_stages(name)),
             "start" | "prepare_context" => Borrowed(&["start"]),
             "plan" | "update_plan" => Borrowed(&["plan"]),
             "build" | "read" | "write" | "edit" | "apply_patch" => Borrowed(&["build"]),
             "test" | "verify" => Borrowed(&["prove"]),
             "deploy" | "publish" | "release" => Borrowed(&["ship"]),
             _ => Borrowed(&[]),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blender_mcp_tools_map_to_expected_stages() {
+        let cases = [
+            ("mcp__blender_scene", &["start"][..]),
+            ("mcp__blender_session", &["start"][..]),
+            ("mcp__blender_nodes", &["build"][..]),
+            ("mcp__blender_material", &["build"][..]),
+            ("mcp__blender__exec", &["build"][..]),
+            ("mcp__blender_render", &["prove"][..]),
+            ("mcp__blender_look", &["prove"][..]),
+            ("mcp__blender_measure", &["prove"][..]),
+        ];
+        for (name, expected) in cases {
+            let surface = Surface::Tool {
+                name,
+                path: None,
+                text: "",
+            };
+            assert_eq!(surface.stage_keys().as_ref(), expected, "tool {name}");
         }
     }
 }

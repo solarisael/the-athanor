@@ -278,10 +278,13 @@ impl PgHouse {
     ) -> F<R> {
         let mut tx = self.begin(actor).await?;
         let mut saved = None;
+
         let (id, change) = match write {
             RememberWrite::Lesson(lesson) => {
-                let scope = CommonsOrRoomKey::Room(actor.room.clone());
-                let row = lessons::store::remember(&mut tx, &scope, lesson)
+                let actor_scope = CommonsOrRoomKey::Room(actor.room.clone());
+                let target_scope = lesson_target_scope(actor, lesson.room.as_ref())?;
+
+                let row = lessons::store::remember(&mut tx, &actor_scope, &target_scope, lesson)
                     .await
                     .map_err(sql)?;
                 let id = row.id;
@@ -292,6 +295,7 @@ impl PgHouse {
                 .await
                 .map_err(failure_map::akasha)?,
         };
+
         tx.commit().await.map_err(sql)?;
         // A telemetry failure is still reported, but must not cost the memory its vector.
         let recorded = self.record(change.as_slice()).await;
@@ -367,5 +371,23 @@ impl PgHouse {
                 .map_err(sql)?;
 
         u64::try_from(count).map_err(storage)
+    }
+}
+
+fn lesson_target_scope(
+    actor: &Actor,
+    room: Option<&CommonsOrRoomKey>,
+) -> F<CommonsOrRoomKey> {
+    match room {
+        None => Ok(CommonsOrRoomKey::Room(actor.room.clone())),
+        Some(CommonsOrRoomKey::Commons) => Ok(CommonsOrRoomKey::Commons),
+        Some(CommonsOrRoomKey::Room(target)) if *target == actor.room => {
+            Ok(CommonsOrRoomKey::Room(actor.room.clone()))
+        }
+        Some(CommonsOrRoomKey::Room(_)) => Err(failure_map::refuse(
+            protocol::FailureClass::NotPermitted,
+            "lesson_wrong_room",
+            "lesson belongs to another room",
+        )),
     }
 }

@@ -155,11 +155,21 @@ fn each_language_admits_exactly_its_own_extensions() {
     }
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for ext in ["scss", "less", "vue", "json", "mdx"] {
+        let trigger = spec(json!({"condition": ["danger"], "language_keys": [ext]}));
+        let matcher = trigger
+            .compile()
+            .unwrap_or_else(|e| panic!("direct extension key {ext} should compile: {e}"));
+        assert!(hits(&matcher, "edit", Some(&format!("src/file.{ext}"))));
+        assert!(hits(&matcher, "edit", Some(&format!("src/FILE.{}", ext.to_uppercase()))));
+        assert!(!hits(&matcher, "edit", Some("src/file.txt")));
+        assert!(!hits(&matcher, "edit", Some("Makefile")));
+    }
     assert!(
-        spec(json!({"condition": ["danger"], "language_keys": ["cobol"]}))
+        spec(json!({"ast_condition": ["danger($A)"], "language_keys": ["scss"]}))
             .compile()
             .is_err(),
-        "a language without a known extension can never fire"
+        "AST conditions still require a supported Tree-sitter grammar"
     );
 }
 

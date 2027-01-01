@@ -13,13 +13,25 @@ pub enum Surface<'a> {
     },
 }
 
-impl Surface<'_> {
+impl<'s> Surface<'s> {
     fn language(self) -> Option<&'static Language> {
         let Self::Tool { name, path, .. } = self else {
             return None;
         };
+
         path.and_then(extension_language)
             .or_else(|| tool_language(name))
+    }
+
+    fn extension(self) -> Option<&'s str> {
+        let Self::Tool {
+            path: Some(path), ..
+        } = self
+        else {
+            return None;
+        };
+
+        path_extension(path)
     }
 }
 
@@ -44,16 +56,14 @@ impl<'a> CompiledTrigger<'a> {
         };
         let language = surface.language();
         let keys = language.map_or(&[][..], |entry| entry.keys);
-        if !self.spec.admits_language(keys) {
+        let extension = surface.extension();
+        if !self.spec.admits_surface_language(keys, extension) {
             return Outcome::NoMatch;
         }
         if self.spec.is_surface_only() {
             let pattern = self
                 .spec
-                .language_keys
-                .iter()
-                .map(|key| key.as_str())
-                .find(|key| keys.contains(key))
+                .matched_language(keys, extension)
                 .unwrap_or(scope);
             return Outcome::Hit(Match::Surface { pattern });
         }
@@ -151,9 +161,14 @@ pub fn language_slug(path: &str) -> Option<&'static str> {
     language_keys(path).first().copied()
 }
 
-fn extension_language(path: &str) -> Option<&'static Language> {
+fn path_extension(path: &str) -> Option<&str> {
     let name = path.trim().rsplit(['/', '\\']).next()?;
     let (_, extension) = name.rsplit_once('.')?;
+    (!extension.is_empty()).then_some(extension)
+}
+
+fn extension_language(path: &str) -> Option<&'static Language> {
+    let extension = path_extension(path)?;
     EXTENSION_LANGUAGES.iter().find(|entry| {
         entry
             .extensions

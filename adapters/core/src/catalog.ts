@@ -12,7 +12,7 @@ const definitions = [
         { type: "recall_query" }, z.strictObject({
             query: text(512), limit: nonzeroU16.nullish(), include_neighbors: z.boolean().optional(),
         })),
-    tool("remember", "Save a memory with scope here or set room to house for the Postgres commons. Lessons need family, slug, title (≤200) and body (≤16384). Project needs project, audio needs stage, only coding takes tags. Optional lesson rule: one line (≤240) for context and reminders, otherwise the title. Set supersedes to the previous memory or lesson ID to retain its history.", shared,
+    tool("remember", "Save a memory or lesson here, or set room to house for the Postgres commons. Memories need scope. Lessons need family, slug, title (≤200), and body (≤16384); project needs project, audio needs stage, and any lesson accepts optional tags and a one-line rule (≤240). Set supersedes to the previous memory or lesson ID to retain its history.", shared,
         { type: "remember_write" }, remember),
     tool("amend_memory", "Append a correction to an existing memory.", shared,
         { type: "amend_memory" }, z.strictObject({ target_id: positiveId, changed: text(4_096) })),

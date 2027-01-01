@@ -93,29 +93,59 @@ const rememberFields = z.strictObject({
 });
 
 type Fields = z.output<typeof rememberFields>;
-type Remember = Pick<Fields, "title" | "body" | "supersedes"> & (
-    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "room" | "event_date">)
-    | ({ kind: "lesson"; slug: string } & Pick<Fields, "rule"> & (
-        | { family: "coding"; tags?: string[] }
+type Remember = Pick<Fields, "room" | "title" | "body" | "supersedes"> & (
+    | ({ kind: "memory"; scope: z.output<typeof visibilityScope> } & Pick<Fields, "event_date">)
+    | ({ kind: "lesson"; slug: string } & Pick<Fields, "rule" | "tags"> & (
+        | { family: "coding" | "writing" | "design" }
         | { family: "project"; project: string }
-        | { family: "writing" | "design" }
         | { family: "audio"; stage: string }
     ))
 );
 
-export const remember = rememberFields.refine((value): value is Remember => {
-    if (value.kind === "memory") {
-        return value.scope !== undefined && value.rule === undefined && value.family === undefined && value.slug === undefined
-            && value.tags === undefined && value.project === undefined && value.stage === undefined;
+function rejectField(ctx: z.RefinementCtx, field: string, message: string) {
+    ctx.addIssue({ code: "custom", path: [field], message });
+}
+
+function validateMemory(value: Fields, ctx: z.RefinementCtx) {
+    if (value.scope === undefined) rejectField(ctx, "scope", "Memory requires scope");
+
+    for (const field of ["rule", "family", "slug", "tags", "project", "stage"] as const) {
+        if (value[field] !== undefined) rejectField(ctx, field, `Memory cannot set ${field}`);
+    }
+}
+
+function validateLesson(value: Fields, ctx: z.RefinementCtx) {
+    for (const field of ["scope", "event_date"] as const) {
+        if (value[field] !== undefined) rejectField(ctx, field, `Lesson cannot set ${field}`);
     }
 
-    if (value.room !== undefined || value.scope !== undefined || value.event_date !== undefined) return false;
-    if (!value.family || !value.slug || !withinScalars(value.title, 200) || !withinScalars(value.body, 16_384)) return false;
+    const checks: [boolean, string, string][] = [
+        [!value.family, "family", "Lesson requires family"],
+        [!value.slug, "slug", "Lesson requires slug"],
+        [!withinScalars(value.title, 200), "title", "Lesson title must be ≤200 characters"],
+        [!withinScalars(value.body, 16_384), "body", "Lesson body must be ≤16384 characters"],
+    ];
 
-    return (value.family === "project") === (value.project !== undefined)
-        && (value.family === "audio") === (value.stage !== undefined)
-        && (value.family === "coding" || value.tags === undefined);
-}, "Memory needs scope and cannot have a rule. Lessons need family and slug, title ≤200 and body ≤16384. Only project needs project, audio needs stage, and coding accepts tags.");
+    for (const [bad, field, message] of checks) {
+        if (bad) rejectField(ctx, field, message);
+    }
+
+    const needsProject = value.family === "project";
+    if (needsProject !== (value.project !== undefined)) {
+        rejectField(ctx, "project", needsProject ? "Project lesson requires project" : "Only project lessons accept project");
+    }
+
+    const needsStage = value.family === "audio";
+    if (needsStage !== (value.stage !== undefined)) {
+        rejectField(ctx, "stage", needsStage ? "Audio lesson requires stage" : "Only audio lessons accept stage");
+    }
+}
+
+export const remember: z.ZodType<Remember> = rememberFields.superRefine((value, ctx) => {
+    if (value.kind === "memory") return validateMemory(value, ctx);
+
+    validateLesson(value, ctx);
+}) as unknown as z.ZodType<Remember>;
 
 export const cast = z.strictObject({
     cast_id: uuid,

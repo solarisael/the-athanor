@@ -60,6 +60,7 @@ fn client_command_samples_round_trip_through_serde_json() {
             supersedes: Some(id1),
         }),
         ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            room: Some(CommonsOrRoomKey::Commons),
             rule: Some(NonEmptyText::parse("Keep one owner").unwrap()),
             supersedes: Some(id1),
             lesson: LessonWrite::Coding {
@@ -70,6 +71,7 @@ fn client_command_samples_round_trip_through_serde_json() {
             },
         })),
         ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            room: Some(CommonsOrRoomKey::Commons),
             rule: None,
             supersedes: None,
             lesson: LessonWrite::Project {
@@ -77,27 +79,33 @@ fn client_command_samples_round_trip_through_serde_json() {
                 slug: slug.clone(),
                 title: NonEmptyText::parse("T").unwrap(),
                 body: NonEmptyText::parse("B").unwrap(),
+                tags: vec!["specialty-3d".to_owned().try_into().unwrap()],
             },
         })),
         ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            room: None,
             rule: None,
             supersedes: None,
             lesson: LessonWrite::Writing {
                 slug: slug.clone(),
                 title: NonEmptyText::parse("T").unwrap(),
                 body: NonEmptyText::parse("B").unwrap(),
+                tags: Vec::new(),
             },
         })),
         ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            room: None,
             rule: None,
             supersedes: None,
             lesson: LessonWrite::Design {
                 slug: slug.clone(),
                 title: NonEmptyText::parse("T").unwrap(),
                 body: NonEmptyText::parse("B").unwrap(),
+                tags: Vec::new(),
             },
         })),
         ClientCommand::RememberWrite(RememberWrite::Lesson(LessonRequest {
+            room: None,
             rule: None,
             supersedes: None,
             lesson: LessonWrite::Audio {
@@ -105,6 +113,7 @@ fn client_command_samples_round_trip_through_serde_json() {
                 stage: Slug::parse("mix").unwrap(),
                 title: NonEmptyText::parse("T").unwrap(),
                 body: NonEmptyText::parse("B").unwrap(),
+                tags: Vec::new(),
             },
         })),
         ClientCommand::AmendMemory(AmendMemory {

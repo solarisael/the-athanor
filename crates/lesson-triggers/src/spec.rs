@@ -180,13 +180,8 @@ impl TriggerSpec {
             return Err("expected at most 32 trigger scopes");
         }
 
-        if self.language_keys.iter().any(|key| {
-            !EXTENSION_LANGUAGES
-                .iter()
-                .any(|entry| entry.keys.contains(&key.as_str()))
-        }) {
-            return Err("trigger language has no known file extension");
-        }
+        // Regex and surface triggers match any valid file extension directly in addition to
+        // canonical language aliases; AST triggers still require a supported grammar below.
 
         let prose_only = !self.trigger_scope.is_empty()
             && self
@@ -222,12 +217,29 @@ impl TriggerSpec {
         })
     }
 
-    pub(super) fn admits_language(&self, keys: &[&str]) -> bool {
+    pub(super) fn matched_language<'a>(
+        &'a self,
+        keys: &[&str],
+        extension: Option<&str>,
+    ) -> Option<&'a str> {
+        self.language_keys.iter().map(Slug::as_str).find(|key| {
+            keys.contains(key) || extension.is_some_and(|ext| ext.eq_ignore_ascii_case(key))
+        })
+    }
+
+    pub(super) fn admits_surface_language(&self, keys: &[&str], extension: Option<&str>) -> bool {
+        self.language_keys.is_empty() || self.matched_language(keys, extension).is_some()
+    }
+
+    fn admits_grammar_language(&self, language: &Language) -> bool {
         self.language_keys.is_empty()
-            || self
-                .language_keys
-                .iter()
-                .any(|key| keys.contains(&key.as_str()))
+            || self.language_keys.iter().any(|key| {
+                language.keys.contains(&key.as_str())
+                    || language
+                        .extensions
+                        .iter()
+                        .any(|ext| ext.eq_ignore_ascii_case(key.as_str()))
+            })
     }
 
     fn compile_ast(&self, text: &str) -> Result<Vec<(SupportLang, Pattern)>, &'static str> {
@@ -237,7 +249,7 @@ impl TriggerSpec {
                 continue;
             };
 
-            if !self.admits_language(language.keys) {
+            if !self.admits_grammar_language(language) {
                 continue;
             }
             if let Ok(pattern) = Pattern::try_new(text, grammar)

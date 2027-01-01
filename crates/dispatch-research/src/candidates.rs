@@ -134,6 +134,7 @@ fn promotion(target: &PromotionTarget) -> Promotion {
             slug,
             title,
             body,
+            tags: Vec::new(),
         }),
     }
 }

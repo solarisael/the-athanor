@@ -89,19 +89,25 @@ test("lesson families accept only their own fields and shorter text limits", () 
     const base = { kind: "lesson", slug: "optics", title: "Lens", body: "Polish" } as const;
 
     for (const fields of [
-        { family: "coding", tags: ["glass"] as string[] }, { family: "project", project: "harbor" },
-        { family: "audio", stage: "mix" }, { family: "design" }, { family: "writing" },
+        { family: "coding", tags: ["glass"] as string[] },
+        { family: "project", project: "harbor", tags: ["specialty-3d"] as string[] },
+        { family: "audio", stage: "mix", tags: ["stage-build"] as string[] },
+        { family: "design", tags: ["unsloppify"] as string[] },
+        { family: "writing", tags: ["type-taste"] as string[] },
     ] as const) {
         const lesson = { ...base, ...fields };
         expect(parseTool("remember", lesson)).toEqual({ type: "remember_write", ...lesson });
+        const commons = { ...lesson, room: "house" as const };
+        expect(parseTool("remember", commons)).toEqual({ type: "remember_write", ...commons });
         const replacement = { ...lesson, rule: "Keep the lens clean.", supersedes: 401 };
         expect(parseTool("remember", replacement)).toEqual({ type: "remember_write", ...replacement });
-        expect(() => parseTool("remember", { ...lesson, event_date: null })).toThrow();
-        expect(() => parseTool("remember", { ...lesson, room: "house" })).toThrow();
+        expect(() => parseTool("remember", { ...lesson, event_date: null })).toThrow(/event_date/);
+        expect(() => parseTool("remember", { ...lesson, room: "garden" })).toThrow();
     }
 
     for (const fields of [
-        { family: "project" }, { family: "audio" }, { family: "writing", tags: [] }, { family: "coding", tags: ["bad--slug"] },
+        { family: "project" }, { family: "audio" }, { family: "coding", tags: ["bad--slug"] },
+        { family: "writing", stage: "build" }, { family: "coding", project: "harbor" },
         { family: "design", title: "x".repeat(201) }, { family: "coding", body: "x".repeat(16_385) },
         { family: "coding", supersedes: 0 }, { family: "writing", authority_state: "active" },
     ]) expect(() => parseTool("remember", { ...base, ...fields })).toThrow();

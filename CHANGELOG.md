@@ -23,6 +23,10 @@ the exact implementation record.
 ### Added
 - **BlenderMCP lesson activation and stage mapping:** OMP TTSR now recognizes `mcp__blender_*` tool calls, auto-latches the `blender` project from cold rooms, forwards raw `code`/`script` or JSON arguments (with token redaction) to `lessons_evaluate`, and maps BlenderMCP tools to `start`, `build`, and `prove` stages in `lesson-triggers`.
 
+### Fixed
+- **House-commons lessons, uniform tags, and clear validation in `remember`:** `remember(kind="lesson")` now accepts `room: "house"` (matching memories), accepts optional `tags` on all five lesson families, and reports specific per-field Zod validation errors instead of one generic rejection.
+- **Dynamic extension matching in `lesson-triggers`:** regex and surface `language_keys` now match raw lowercase file extensions (such as `scss`, `less`, `vue`, `json`, `mdx`) in addition to canonical aliases without requiring a hardcoded allowlist entry, while AST triggers continue to require a supported Tree-sitter grammar.
+
 ## [0.8.0-rc.12] — 2026-12-29
 
 ### Fixed

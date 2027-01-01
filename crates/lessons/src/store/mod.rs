@@ -77,25 +77,33 @@ pub async fn write<'db>(
 }
 
 /// The caller owns the transaction. A replacement inherits its predecessor's
-/// scope and always gets a fresh ID, even when reusing the active slug.
+/// scope unless `request.room` targets the House commons, and always gets a fresh ID.
 pub async fn remember(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    room: &CommonsOrRoomKey,
+    actor_room: &CommonsOrRoomKey,
+    target_scope: &CommonsOrRoomKey,
     request: &LessonRequest,
 ) -> Result<Lesson, sqlx::Error> {
     let rule = request.rule.as_ref().map(NonEmptyText::as_str);
+
     let Some(old) = request.supersedes else {
-        return persist(&mut **tx, room, &request.lesson, rule, false).await;
+        return persist(&mut **tx, target_scope, &request.lesson, rule, false).await;
     };
+
     let (scope, slug): (String, String) = sqlx::query_as(
         "SELECT scope, slug FROM lessons WHERE id=$1 AND scope IN ('house',$2)
          AND authority_state='active' FOR UPDATE",
     )
     .bind(old.get())
-    .bind(room.as_str())
+    .bind(actor_room.as_str())
     .fetch_one(&mut **tx)
     .await?;
-    let scope = CommonsOrRoomKey::parse(scope).map_err(|e| sqlx::Error::Decode(e.into()))?;
+
+    let inherited = CommonsOrRoomKey::parse(scope).map_err(|e| sqlx::Error::Decode(e.into()))?;
+    let write_scope = match request.room {
+        Some(CommonsOrRoomKey::Commons) => CommonsOrRoomKey::Commons,
+        _ => inherited,
+    };
 
     // Move the active key aside until its successor exists for the authority
     // guard. Restore the historical slug in the same terminal transition.
@@ -103,7 +111,9 @@ pub async fn remember(
         .bind(old.get())
         .execute(&mut **tx)
         .await?;
-    let successor = persist(&mut **tx, &scope, &request.lesson, rule, true).await?;
+
+    let successor = persist(&mut **tx, &write_scope, &request.lesson, rule, true).await?;
+
     sqlx::query(
         "UPDATE lessons SET slug=$2, authority_state='superseded', superseded_by=$3,
          updated_at=clock_timestamp() WHERE id=$1",
@@ -113,7 +123,45 @@ pub async fn remember(
     .bind(successor.id)
     .execute(&mut **tx)
     .await?;
+
     Ok(successor)
+}
+
+struct LessonParts<'a> {
+    family: Family,
+    project: Option<&'a str>,
+    slug: &'a Slug,
+    title: &'a NonEmptyText<200>,
+    body: &'a NonEmptyText<16_384>,
+    metadata: WriteMetadata<'a>,
+}
+
+fn lesson_parts(lesson: &LessonWrite) -> LessonParts<'_> {
+    let mut metadata = WriteMetadata::default();
+    let (family, project, slug, title, body, tags) = match lesson {
+        LessonWrite::Coding { slug, title, body, tags } => {
+            (Family::Coding, None, slug, title, body, tags.as_slice())
+        }
+        LessonWrite::Project { project, slug, title, body, tags } => {
+            (Family::Project, Some(project.as_str()), slug, title, body, tags.as_slice())
+        }
+        LessonWrite::Writing { slug, title, body, tags } => {
+            (Family::Writing, None, slug, title, body, tags.as_slice())
+        }
+        LessonWrite::Design { slug, title, body, tags } => {
+            (Family::Design, None, slug, title, body, tags.as_slice())
+        }
+        LessonWrite::Audio { slug, title, body, stage, tags } => {
+            metadata.stage = Some(stage);
+            (Family::Audio, None, slug, title, body, tags.as_slice())
+        }
+    };
+
+    if !tags.is_empty() {
+        metadata.tags = Some(tags);
+    }
+
+    LessonParts { family, project, slug, title, body, metadata }
 }
 
 async fn persist<'db>(
@@ -123,35 +171,15 @@ async fn persist<'db>(
     rule: Option<&str>,
     replacing: bool,
 ) -> Result<Lesson, sqlx::Error> {
-    let mut metadata = WriteMetadata::default();
-    let (family, project, slug, title, body) = match lesson {
-        LessonWrite::Coding {
-            slug,
-            title,
-            body,
-            tags,
-        } => {
-            metadata.tags = Some(tags);
-            (Family::Coding, None, slug, title, body)
-        }
-        LessonWrite::Project {
-            project,
-            slug,
-            title,
-            body,
-        } => (Family::Project, Some(project.as_str()), slug, title, body),
-        LessonWrite::Writing { slug, title, body } => (Family::Writing, None, slug, title, body),
-        LessonWrite::Design { slug, title, body } => (Family::Design, None, slug, title, body),
-        LessonWrite::Audio {
-            slug,
-            title,
-            body,
-            stage,
-        } => {
-            metadata.stage = Some(stage);
-            (Family::Audio, None, slug, title, body)
-        }
-    };
+    let parts = lesson_parts(lesson);
+    let (family, project, slug, title, body, metadata) = (
+        parts.family,
+        parts.project,
+        parts.slug,
+        parts.title,
+        parts.body,
+        parts.metadata,
+    );
 
     sqlx::query_as(
         "INSERT INTO lessons (family, scope, project, slug, title, body, trigger_spec, rule)

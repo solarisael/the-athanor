@@ -24,7 +24,7 @@ pub enum LessonWrite {
         slug: Slug,
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tags: Vec<LessonTag>,
     },
     Project {
@@ -32,22 +32,30 @@ pub enum LessonWrite {
         slug: Slug,
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<LessonTag>,
     },
     Writing {
         slug: Slug,
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<LessonTag>,
     },
     Design {
         slug: Slug,
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<LessonTag>,
     },
     Audio {
         slug: Slug,
         stage: Slug,
         title: NonEmptyText<200>,
         body: NonEmptyText<16_384>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<LessonTag>,
     },
 }
 
@@ -65,6 +73,9 @@ pub(super) fn lesson_rule<'de, D: serde::Deserializer<'de>>(
 /// Family-specific fields (including rejection of unknown keys) belong to LessonWrite.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonRequest {
+    /// Omitted means the authenticated room. Only the House commons may be targeted remotely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<CommonsOrRoomKey>,
     #[serde(
         default,
         deserialize_with = "lesson_rule",

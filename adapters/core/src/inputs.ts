@@ -131,11 +131,13 @@ function validateLesson(value: Fields, ctx: z.RefinementCtx) {
     }
 
     const needsProject = value.family === "project";
+
     if (needsProject !== (value.project !== undefined)) {
         rejectField(ctx, "project", needsProject ? "Project lesson requires project" : "Only project lessons accept project");
     }
 
     const needsStage = value.family === "audio";
+
     if (needsStage !== (value.stage !== undefined)) {
         rejectField(ctx, "stage", needsStage ? "Audio lesson requires stage" : "Only audio lessons accept stage");
     }
